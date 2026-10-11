@@ -1,7 +1,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 
-import { overviewView, rosterView, taskView, waitingView } from '../views.mjs'
+import { overviewView, rosterView, tasksView, taskView, waitingView } from '../views.mjs'
 import { loadConfigFrom } from '../../collab/src/registry.mjs'
 
 test('view projections preserve the endpoint contract without writing', async () => {
@@ -114,4 +114,15 @@ test('a task waiting for the owner says what the owner can do now: approve a liv
   assert.equal(stale.now.recognised, false)
   assert.deepEqual([waiting.tasks[0].now.action_class, waiting.tasks[0].now.recognised], ['SECURITY_SENSITIVE', true])
   assert.equal(waiting.approvals.find((a) => a.id === 'apr_live').task_title, 'Rotate the deploy key')
+})
+
+test('the task list passes status_changed_at through and marks an older task\'s stand-in as approximate', async () => {
+  const exact = { id: 'tsk_new', title: 'New', status: 'completed', updated_at: '2026-10-10T09:00:00Z', status_changed_at: '2026-10-09T08:00:00Z' }
+  const older = { id: 'tsk_old', title: 'Old', status: 'completed', created_at: '2026-09-01T00:00:00Z', updated_at: '2026-09-20T10:00:00Z' }
+  const api = { listTasks: async () => [exact, older], listReviews: () => [], listApprovals: () => [] }
+  const [a, b] = await tasksView(api, {})
+  assert.equal(a.status_changed_at, '2026-10-09T08:00:00Z')
+  assert.equal(a.status_changed_approx, undefined)
+  assert.equal(b.status_changed_at, '2026-09-20T10:00:00Z')
+  assert.equal(b.status_changed_approx, true)
 })

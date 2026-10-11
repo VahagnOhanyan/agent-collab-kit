@@ -378,9 +378,14 @@ async function tasks(param) {
       if (e.target.checked) selected.add(t.id); else selected.delete(t.id)
       drawBar()
     } }) : null
+    const changed = t.status_changed_at ? Date.parse(t.status_changed_at) : NaN
     return {
       id: t.id,
       box,
+      status: t.status,
+      title: `${t.id} ${t.title}`.toLowerCase(),
+      owner: t.owner || '',
+      changed: Number.isNaN(changed) ? null : changed,
       text: `${t.id} ${t.title} ${t.owner || ''} ${t.working_model?.model || ''} ${t.status} ${statusText(t.status)} ${t.standstill ? `${STANDSTILL_RU[t.standstill.code] || ''} ${t.standstill.detail}` : ''}`.toLowerCase(),
       node: linkRow(`#/tasks/${encodeURIComponent(t.id)}`, [
         // The whole cell is the box's label: a click a little beside the box ticks it rather than opening the task.
@@ -392,7 +397,11 @@ async function tasks(param) {
           t.standstill && !QUIET.has(t.standstill.code)
             ? el('div', { class: 'muted small' }, STANDSTILL_RU[t.standstill.code] === statusText(t.status) ? null : [standstillPill(t.standstill), ' '], t.standstill.detail)
             : null]),
-        td(t.owner ? [el('span', { class: 'mono', text: t.owner }), t.working_model ? el('div', { class: 'muted small', title: t.working_model.model_known ? '' : 'Модель не из реестра', text: t.working_model.model_ref || t.working_model.model }) : null] : el('span', { class: 'muted', text: '—' }), 'nw')])
+        td(t.owner ? [el('span', { class: 'mono', text: t.owner }), t.working_model ? el('div', { class: 'muted small', title: t.working_model.model_known ? '' : 'Модель не из реестра', text: t.working_model.model_ref || t.working_model.model }) : null] : el('span', { class: 'muted', text: '—' }), 'nw'),
+        // A task written before the journal kept this date shows its last change instead, marked "≈".
+        td(t.status_changed_approx
+          ? el('span', { class: 'muted', title: 'Точной даты нет: задача записана до того, как журнал стал её хранить. Показано время последнего изменения задачи.', text: `≈ ${when(t.status_changed_at)}` })
+          : el('span', { text: when(t.status_changed_at) }), 'nw')])
     }
   })
   function closeSelected(outcome) {
@@ -438,17 +447,66 @@ async function tasks(param) {
   const none = el('div', { class: 'empty', text: 'Ничего не найдено', hidden: true })
   const noun = status ? `«${statusText(status)}»` : all ? 'всего' : 'открытых'
   const count = el('span', { class: 'muted small', text: `${list.length} ${noun}` })
-  const search = el('input', { type: 'search', placeholder: 'Поиск', title: 'Номер, название, исполнитель или статус', 'aria-label': 'Поиск по задачам: номер, название, исполнитель, статус', oninput: (e) => {
-    const query = e.target.value.trim().toLowerCase()
+  // The search and the column filters narrow the same rows together: a row is shown only when it passes all of them,
+  // and "select all visible" ticks exactly what is left.
+  const search = el('input', { type: 'search', placeholder: 'Поиск', title: 'Номер, название, исполнитель или статус', 'aria-label': 'Поиск по задачам: номер, название, исполнитель, статус', oninput: () => applyFilters() })
+  const statusBoxes = [...new Set(rows.map((row) => row.status))].map((s) => ({ status: s, box: el('input', { type: 'checkbox', onchange: () => applyFilters() }) }))
+  const statusSummary = el('summary', { text: 'все' })
+  const statusFilter = el('details', { class: 'colfilter' }, statusSummary,
+    el('div', { class: 'colfilter-menu' }, statusBoxes.map(({ status: s, box }) => el('label', {}, box, ' ', statusText(s)))))
+  const titleFilter = el('input', { type: 'search', placeholder: 'Номер или название', 'aria-label': 'Фильтр по задаче: номер или название', oninput: () => applyFilters() })
+  const owners = [...new Set(rows.map((row) => row.owner).filter(Boolean))].sort()
+  const ownerFilter = el('select', { 'aria-label': 'Фильтр по исполнителю', onchange: () => applyFilters() },
+    el('option', { value: '', text: 'все' }),
+    rows.some((row) => !row.owner) ? el('option', { value: '\u0000none', text: '— без исполнителя' }) : null,
+    owners.map((o) => el('option', { value: o, text: o })))
+  const dateFrom = el('input', { type: 'date', 'aria-label': 'Статус изменён: от', title: 'от', onchange: () => applyFilters() })
+  const dateTo = el('input', { type: 'date', 'aria-label': 'Статус изменён: до', title: 'до', onchange: () => applyFilters() })
+  function applyFilters() {
+    const query = search.value.trim().toLowerCase()
+    const statuses = new Set(statusBoxes.filter((x) => x.box.checked).map((x) => x.status))
+    statusSummary.textContent = statuses.size ? [...statuses].map(statusText).join(', ') : 'все'
+    const titleQuery = titleFilter.value.trim().toLowerCase()
+    const owner = ownerFilter.value
+    // The dates are the owner's local days: "до 10 окт." includes the whole of 10 October.
+    const from = dateFrom.value ? new Date(`${dateFrom.value}T00:00:00`).getTime() : null
+    const to = dateTo.value ? new Date(`${dateTo.value}T00:00:00`).getTime() + 24 * 3600 * 1000 : null
+    const narrowed = Boolean(query || statuses.size || titleQuery || owner || from !== null || to !== null)
     let shown = 0
     for (const row of rows) {
-      row.node.hidden = Boolean(query) && !row.text.includes(query)
-      if (!row.node.hidden) shown += 1
+      const pass = (!query || row.text.includes(query))
+        && (!statuses.size || statuses.has(row.status))
+        && (!titleQuery || row.title.includes(titleQuery))
+        && (!owner || (owner === '\u0000none' ? !row.owner : row.owner === owner))
+        && (from === null || (row.changed !== null && row.changed >= from))
+        && (to === null || (row.changed !== null && row.changed < to))
+      row.node.hidden = !pass
+      if (pass) shown += 1
     }
     none.hidden = shown > 0
-    count.textContent = query ? `${shown} из ${list.length}` : `${list.length} ${noun}`
-  } })
-  const table = list.length ? dataTable([...(canWrite ? [''] : []), 'Статус', 'Задача', 'Исполнитель'], rows.map((row) => row.node)) : empty('Задач нет')
+    count.textContent = narrowed ? `${shown} из ${list.length}` : `${list.length} ${noun}`
+  }
+  // "Статус изменён" sorts on a click: newest first, oldest first, then back to the list's own order (with the tree).
+  let sortDir = 0
+  const sortHead = el('button', { type: 'button', class: 'linkish', title: 'Сортировать по дате смены статуса', onclick: () => {
+    sortDir = sortDir === 0 ? -1 : sortDir === -1 ? 1 : 0
+    sortHead.textContent = `Статус изменён${sortDir === -1 ? ' ↓' : sortDir === 1 ? ' ↑' : ''}`
+    sortHead.closest('th')?.setAttribute('aria-sort', sortDir === -1 ? 'descending' : sortDir === 1 ? 'ascending' : 'none')
+    const ordered = sortDir === 0 ? rows : [...rows].sort((a, b) => ((a.changed ?? 0) - (b.changed ?? 0)) * sortDir)
+    table.querySelector('tbody').append(...ordered.map((row) => row.node))
+  }, text: 'Статус изменён' })
+  const table = list.length ? dataTable([...(canWrite ? [''] : []), 'Статус', 'Задача', 'Исполнитель', ''], rows.map((row) => row.node)) : empty('Задач нет')
+  if (table.tagName === 'TABLE') {
+    const heads = table.querySelectorAll('thead th')
+    heads[heads.length - 1].setAttribute('aria-sort', 'none')
+    heads[heads.length - 1].append(sortHead)
+    table.querySelector('thead').append(el('tr', { class: 'filter-row' },
+      canWrite ? el('th', {}) : null,
+      el('th', {}, statusFilter),
+      el('th', {}, titleFilter),
+      el('th', {}, ownerFilter),
+      el('th', { class: 'nw' }, el('div', { class: 'date-range' }, dateFrom, dateTo))))
+  }
   if (selectAll && table.tagName === 'TABLE') table.querySelector('th').append(selectAll)
   return page('Задачи', status ? `Задачи со статусом «${statusText(status)}»` : all ? 'Все задачи' : 'Открытые задачи', toggle, el('div', { class: 'toolbar' }, search, count),
     bar, formBox, table, none)

@@ -28,7 +28,14 @@ export async function tasksView(api, filters) {
   const tasks = await api.listTasks(filters)
   const reviews = api.listReviews({})
   const approvals = api.listApprovals({ pending_only: true })
-  return tasks.map((task) => ({ ...task, standstill: standstillOf(task, { reviews, approvals }) }))
+  // A task written before `status_changed_at` existed has no such field. Its last write is the nearest known moment —
+  // for a closed task almost always the closing itself — and it is marked approximate rather than passed off as exact.
+  // The audit log was not used: review and approval transitions do not record the status they lead to.
+  return tasks.map((task) => ({
+    ...task,
+    ...(task.status_changed_at ? {} : { status_changed_at: task.updated_at || task.created_at || null, status_changed_approx: true }),
+    standstill: standstillOf(task, { reviews, approvals })
+  }))
 }
 
 export async function taskView(api, taskId) {

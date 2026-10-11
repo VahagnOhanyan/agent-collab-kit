@@ -240,3 +240,30 @@ test('the audit log survives a corrupt line instead of hiding it', async () => {
     rmSync(dir, { recursive: true, force: true })
   }
 })
+
+// `status_changed_at` feeds the panel's "Статус изменён" column. A task's status is changed in many domain functions,
+// all through tx.put, so the stamp lives there — and only a real change of status may move it.
+test('a task gets status_changed_at when created and again only when its status changes', async () => {
+  const clock = fixedClock()
+  const dir = initialisedJournal(mkdtempSync(join(tmpdir(), 'collab-store-')))
+  const store = createStore({ root: dir, agentId: 'claude', clock })
+  try {
+    const created = await store.create('tasks', { title: 'first', status: 'created' })
+    assert.equal(created.status_changed_at, created.created_at)
+
+    clock.advance(60_000)
+    const edited = await store.update('tasks', created.id, () => ({ title: 'renamed', status: 'created' }))
+    assert.notEqual(edited.updated_at, created.updated_at, 'the edit itself was written')
+    assert.equal(edited.status_changed_at, created.status_changed_at, 'an edit without a new status leaves the date alone')
+
+    clock.advance(60_000)
+    const moved = await store.update('tasks', created.id, () => ({ status: 'in_progress' }))
+    assert.equal(moved.status_changed_at, clock.iso())
+    assert.equal(store.get('tasks', created.id).status_changed_at, clock.iso(), 'and it is on disk')
+
+    const agent = await store.create('agents', { id: 'agent-a', name: 'a', status: 'available' })
+    assert.equal(agent.status_changed_at, undefined, 'only tasks carry it')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})

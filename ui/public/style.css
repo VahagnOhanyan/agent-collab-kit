@@ -178,6 +178,15 @@ table.data td a { text-decoration: none; font-weight: 500; }
 table.data td a:hover { text-decoration: underline; }
 table.data td .mono, table.data td a.mono { color: var(--muted); font-weight: 400; }
 .card > table.data { border: 0; box-shadow: none; margin: 8px 0 0; }
+/* Column filters (task list): a second header row. The table clips overflow, so the status menu opens in place. */
+table.data tr.filter-row th { text-transform: none; letter-spacing: 0; font-weight: 400; padding-top: 6px; padding-bottom: 6px; vertical-align: top; }
+table.data tr.filter-row input, table.data tr.filter-row select { font: inherit; font-size: 12.5px; max-width: 100%; }
+table.data tr.filter-row input[type="search"] { width: 100%; box-sizing: border-box; }
+.colfilter summary { cursor: pointer; color: var(--muted); max-width: 16em; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.colfilter-menu { display: flex; flex-direction: column; gap: 2px; padding-top: 6px; white-space: nowrap; }
+.date-range { display: flex; flex-direction: column; gap: 4px; }
+button.linkish { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; }
+button.linkish:hover { color: var(--text); }
 
 /* ── controls ────────────────────────────────────────────────────────────── */
 button, .btn { font: inherit; font-weight: 500; color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 6px 14px; cursor: pointer; box-shadow: var(--shadow); transition: border-color .12s, background .12s; }

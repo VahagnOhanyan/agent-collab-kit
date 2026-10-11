@@ -95,6 +95,7 @@ export function createStore({ root, agentId = 'unknown', clock = systemClock, lo
             created_at: draft.created_at || clock.iso(),
             updated_at: clock.iso()
           }
+          if (collection === 'tasks') record.status_changed_at = draft.status_changed_at || record.created_at
           writes.push({ collection, record })
           return record
         },
@@ -112,6 +113,10 @@ export function createStore({ root, agentId = 'unknown', clock = systemClock, lo
             version: (current ? current.version : 0) + 1,
             updated_at: clock.iso()
           }
+          // `updated_at` moves on any edit; the panel's "status changed" column needs the moment the status itself
+          // moved. A task's status is set in many places (claim, review, approval, owner, sweep), so it is stamped
+          // here, the one write they all go through, and only when the status actually differs.
+          if (collection === 'tasks' && (current ? current.status !== next.status : !next.status_changed_at)) next.status_changed_at = next.updated_at
           writes.push({ collection, record: next })
           return next
         },
