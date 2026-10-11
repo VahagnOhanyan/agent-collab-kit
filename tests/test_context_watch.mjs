@@ -8,7 +8,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
-import { DEFAULT_LIMIT, LARGE_LIMIT, limitFor, median, scan } from '../hooks/context-watch.mjs';
+import { LARGE_WINDOW, SMALL_WINDOW, limitFor, scan } from '../hooks/context-watch.mjs';
 
 const LAUNCHER = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agent-collab-kit-hook');
 
@@ -73,7 +73,7 @@ function scenario(name, body) {
   });
 }
 
-// По умолчанию 100 % — 167 000: 70 % = 116 900, 85 % = 141 950.
+// По умолчанию 100 % — окно в 1 000 000: 70 % = 700 000, 85 % = 850 000.
 
 scenario('ниже порога — молчит', (w) => {
   const s = w.at();
@@ -83,66 +83,85 @@ scenario('ниже порога — молчит', (w) => {
 
 scenario('на 70 % — одна подсказка, повторно — молчит', (w) => {
   const s = w.at();
-  s.turn(117_000);
+  s.turn(700_000);
   const first = s.run();
   assert.equal(first.hookEventName, 'UserPromptSubmit');
   assert.match(first.additionalContext, /заполнен на 70 %/);
+  assert.match(first.additionalContext, /окна модели/);
   assert.match(first.additionalContext, /handoff/);
-  s.turn(120_000);
+  s.turn(720_000);
   assert.equal(s.run(), null, 'тот же порог второй раз не срабатывает');
 });
 
 scenario('на 85 % — вторая подсказка, настойчивее; событие PostToolUse', (w) => {
   const s = w.at();
-  s.turn(117_000);
+  s.turn(700_000);
   s.run();
-  s.turn(143_000);
+  s.turn(860_000);
   const second = s.run('PostToolUse');
   assert.equal(second.hookEventName, 'PostToolUse');
-  assert.match(second.additionalContext, /заполнен на 85 %/);
+  assert.match(second.additionalContext, /заполнен на 86 %/);
   assert.match(second.additionalContext, /Не начинай новый крупный шаг/);
 });
 
 scenario('перепрыгнув оба порога сразу — одна подсказка, настойчивая', (w) => {
   const s = w.at();
-  s.turn(150_000);
+  s.turn(900_000);
   assert.match(s.run().additionalContext, /Не начинай новый крупный шаг/);
-  s.turn(155_000);
+  s.turn(910_000);
   assert.equal(s.run(), null);
 });
 
-scenario('сессия выше точки окна в 200 000 считается миллионной', (w) => {
-  const s = w.at();
-  s.turn(300_000); // больше 167 000 — значит, окно больше: 300 000 из 967 000 = 31 %
-  assert.equal(s.run(), null);
-});
-
-scenario('учится на автосжатиях своей пары «аккаунт + модель»: медиана, выброс не сдвигает', (w) => {
-  const s = w.at('.claude', 'learn');
-  for (const pre of [960_000, 300_000, 970_000]) {
-    s.turn(pre - 1000, { model: 'claude-big' });
+scenario('11.10.2026: ранние автосжатия миллионной модели не сужают окно — 244 000 молчат, как 24 % индикатора', (w) => {
+  const s = w.at('.claude-account-2', 'early');
+  for (const pre of [336_202, 282_514, 384_277, 236_275, 292_997, 216_074, 213_004]) {
+    s.turn(pre - 500, { model: 'claude-opus-5-5' });
     s.compacted(pre);
   }
-  s.turn(10_000, { model: 'claude-big' });
-  assert.equal(s.run(), null);
-  assert.deepEqual(w.learned()['.claude']['claude-big'].samples.map((x) => x.pre), [960_000, 300_000, 970_000]);
-  // Медиана 960 000: 117 000 — это 12 %, без подсказки, хотя по умолчанию было бы 70 %.
-  const fresh = w.at('.claude', 'next');
-  fresh.turn(117_000, { model: 'claude-big' });
+  s.run();
+  assert.equal(w.learned()['.claude-account-2']['claude-opus-5-5'].samples.length, 7);
+  const fresh = w.at('.claude-account-2', 'now');
+  fresh.turn(244_000, { model: 'claude-opus-5-5' });
+  assert.equal(fresh.run(), null, 'прежний хук назвал это 86 % «до автосжатия»');
+});
+
+scenario('малое окно — только по выученным автосжатиям не выше 200 000; сессия выше него — миллионная', (w) => {
+  const s = w.at('.claude', 'small');
+  for (const pre of [167_000, 168_000]) {
+    s.turn(pre - 1000, { model: 'claude-small' });
+    s.compacted(pre);
+  }
+  s.run();
+  const fresh = w.at('.claude', 'small-next');
+  fresh.turn(140_000, { model: 'claude-small' });
+  assert.match(fresh.run().additionalContext, /заполнен на 70 % \(140 тыс\. из 200 тыс\./);
+  const big = w.at('.claude', 'small-big');
+  big.turn(300_000, { model: 'claude-small' }); // больше 200 000 — значит, окно больше: 30 %
+  assert.equal(big.run(), null);
+});
+
+scenario('одно автосжатие выше 200 000 — окно миллионное', (w) => {
+  const s = w.at('.claude', 'mixed');
+  for (const pre of [168_000, 967_000]) {
+    s.turn(pre - 1000, { model: 'claude-mixed' });
+    s.compacted(pre);
+  }
+  s.run();
+  assert.equal(w.learned()['.claude']['claude-mixed'].samples.length, 2);
+  const fresh = w.at('.claude', 'mixed-next');
+  fresh.turn(140_000, { model: 'claude-mixed' });
   assert.equal(fresh.run(), null);
-  fresh.turn(680_000, { model: 'claude-big' });
-  assert.match(fresh.run().additionalContext, /заполнен на 70 %/);
 });
 
 scenario('выученное одного аккаунта не переносится на другой', (w) => {
   const a = w.at('.claude', 'a');
-  a.turn(965_000, { model: 'claude-big' });
-  a.compacted(967_000);
-  a.turn(5_000, { model: 'claude-big' });
-  a.run();
+  a.turn(166_000, { model: 'claude-small' });
+  a.compacted(167_000);
+  a.turn(140_000, { model: 'claude-small' });
+  assert.match(a.run().additionalContext, /заполнен на 70 %/);
   const b = w.at('.claude-account-2', 'b');
-  b.turn(117_000, { model: 'claude-big' });
-  assert.match(b.run().additionalContext, /заполнен на 70 %/, 'у второго аккаунта своя, ещё не выученная точка');
+  b.turn(140_000, { model: 'claude-small' });
+  assert.equal(b.run(), null, 'у второго аккаунта ничего не выучено — окно миллионное');
 });
 
 scenario('ручное сжатие (/compact) не учит', (w) => {
@@ -166,13 +185,13 @@ scenario('одно и то же сжатие не учится дважды', (w
 
 scenario('после сжатия пороги сессии взводятся заново', (w) => {
   const s = w.at();
-  s.turn(117_000);
+  s.turn(700_000);
   assert.ok(s.run());
-  s.compacted(167_000);
+  s.compacted(860_000);
   s.turn(20_000);
   assert.equal(s.run(), null);
-  s.turn(118_000);
-  assert.ok(s.run(), 'снова подходим к сжатию — снова подсказка');
+  s.turn(710_000);
+  assert.ok(s.run(), 'снова подходим к краю окна — снова подсказка');
 });
 
 scenario('ручная точка из настроек главнее выученной; пороги — тоже из настроек', (w) => {
@@ -187,7 +206,7 @@ scenario('ручная точка из настроек главнее выуч�
 scenario('ответы субагентов (isSidechain) не считаются', (w) => {
   const s = w.at();
   s.turn(50_000);
-  s.turn(150_000, { sidechain: true });
+  s.turn(900_000, { sidechain: true });
   assert.equal(s.run(), null);
 });
 
@@ -201,13 +220,15 @@ scenario('нет лога, битый вход, чужое событие — м
   }
 });
 
-test('limitFor: по умолчанию; выше точки — миллион; ручная по длинному префиксу; выученная — медианой', () => {
-  assert.equal(limitFor({ account: 'a', model: 'x', used: 10 }), DEFAULT_LIMIT);
-  assert.equal(limitFor({ account: 'a', model: 'x', used: 640_000 }), LARGE_LIMIT);
+test('limitFor: по умолчанию миллион; малое — только по выученному не выше 200 000; ручная по длинному префиксу', () => {
+  assert.equal(limitFor({ account: 'a', model: 'x', used: 10 }), LARGE_WINDOW);
+  assert.equal(limitFor({ account: 'a', model: 'x', used: 1_200_000 }), 1_200_000);
   assert.equal(limitFor({ account: 'a', model: 'claude-opus-5-5', used: 10, manual: { claude: 300_000, 'claude-opus': 900_000 } }), 900_000);
-  const learned = { a: { x: { samples: [{ pre: 170_000 }, { pre: 900_000 }, { pre: 168_000 }] } } };
-  assert.equal(limitFor({ account: 'a', model: 'x', used: 10, learned }), 170_000);
-  assert.equal(median([3, 1, 2, 4]), 3);
+  const small = { a: { x: { samples: [{ pre: 170_000 }, { pre: 168_000 }] } } };
+  assert.equal(limitFor({ account: 'a', model: 'x', used: 10, learned: small }), SMALL_WINDOW);
+  assert.equal(limitFor({ account: 'a', model: 'x', used: 250_000, learned: small }), LARGE_WINDOW);
+  const early = { a: { x: { samples: [{ pre: 213_004 }, { pre: 336_202 }] } } };
+  assert.equal(limitFor({ account: 'a', model: 'x', used: 10, learned: early }), LARGE_WINDOW);
 });
 
 test('scan: обрезанная первая строка хвоста; модель сжатия — ответа перед ним', () => {

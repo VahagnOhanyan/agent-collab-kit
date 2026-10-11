@@ -1,26 +1,29 @@
 // UserPromptSubmit- и PostToolUse-хук ведущей сессии Claude Code: сторож контекста.
-// Считает, насколько сессия приблизилась к автоматическому сжатию контекста, и на пороге (по умолчанию 70 % и 85 %)
-// один раз подсказывает модели предложить владельцу передачу работы следующей сессии (скилл `handoff`) — пока задача
-// в понятной точке, а не когда сжатие уже съело подробности.
+// Считает, насколько заполнено окно контекста модели, и на пороге (по умолчанию 70 % и 85 %) один раз подсказывает
+// модели предложить владельцу передачу работы следующей сессии (скилл `handoff`).
 //
 // Заполнение — `usage` последнего ответа модели главной ветки в логе сессии (`transcript_path`):
 // input_tokens + cache_read_input_tokens + cache_creation_input_tokens.
 //
-// 100 % — не формальное окно модели, а точка, где Claude Code сам сжимает разговор. Она зависит от модели, тарифа
-// и машины, во входе хука её нет, поэтому хук ей учится: каждая запись `compact_boundary` (trigger "auto") в логе —
-// образец `preTokens` для пары «аккаунт (каталог конфига) + модель». Точка — медиана последних образцов: выброс
-// (раннее сжатие) её не сдвигает, смена тарифа подтягивается за несколько сжатий. Выученное — в
-// `~/.agent-collab-kit/state/context-watch/limits.json`; ручная запись `limits` в `~/.agent-collab-kit/context-watch.json`
-// (префикс id модели → токены) главнее выученной. Ничего не выучено — точка окна в 200 000 (≈ 167 000); сессия,
-// перешедшая её, — точка миллионного окна (≈ 967 000). Обе цифры — медианы автосжатий, измеренные 09.10.2026.
+// 100 % — окно модели, тот же знаменатель, что у индикатора контекста Claude Code: владелец и подсказка должны
+// называть одно и то же число. Раньше 100 % было «точкой автосжатия» — медианой выученных `preTokens`, — и это
+// оказалось ложной точкой: 10–11.10.2026 у claude-opus-5-5 на одном аккаунте автосжатие срабатывало где угодно от
+// 213 000 до 860 000 токенов при окне в миллион, медиана вышла 283 000, и хук просил хендофф на «86 %», пока индикатор
+// показывал 24 % (решение владельца 11.10.2026: считать как индикатор). Предсказать раннее сжатие хук не может.
+//
+// Окон два — 200 000 и 1 000 000; во входе хука размера нет, поэтому класс выводится из улик: ручная запись
+// `limits` в `~/.agent-collab-kit/context-watch.json` (префикс id модели → токены) главнее всего; иначе окно малое,
+// только если все выученные для пары «аккаунт (каталог конфига) + модель» автосжатия (`compact_boundary`,
+// trigger "auto") были не выше 200 000; во всех остальных случаях — миллион. Ложная тишина на неизученной модели с
+// малым окном дешевле ложной тревоги на всех остальных. Выученное — `~/.agent-collab-kit/state/context-watch/limits.json`.
 //
 // Не граница: любой сбой — пропуск (`return 0`). Хендофф хук не пишет — только просит модель предложить его владельцу.
 import { closeSync, mkdirSync, openSync, readdirSync, readFileSync, readSync, renameSync, statSync, unlinkSync, writeFileSync } from 'node:fs';
 import path from 'node:path';
 import { homeDir } from './lib/paths.mjs';
 
-export const DEFAULT_LIMIT = 167_000;
-export const LARGE_LIMIT = 967_000;
+export const SMALL_WINDOW = 200_000;
+export const LARGE_WINDOW = 1_000_000;
 export const DEFAULT_THRESHOLDS = Object.freeze([70, 85]);
 const SAMPLES_KEPT = 7;
 const SEEN_KEPT = 50;
@@ -86,9 +89,9 @@ export async function main({ stdinText, env, stdout }) {
 }
 
 export function message({ percent, used, limit, strong }) {
-  const amount = `${percent} % (${Math.round(used / 1000)} тыс. из ≈ ${Math.round(limit / 1000)} тыс. токенов до автосжатия)`;
+  const amount = `${percent} % (${Math.round(used / 1000)} тыс. из ${Math.round(limit / 1000)} тыс. токенов окна модели)`;
   if (strong) {
-    return `[context-watch] Контекст сессии заполнен на ${amount}. Скоро начнётся сжатие, и подробности задачи потеряются. ` +
+    return `[context-watch] Контекст сессии заполнен на ${amount}. Сжатие близко, и подробности задачи потеряются. ` +
       'Не начинай новый крупный шаг: доведи текущий до понятной точки и предложи владельцу прямо сейчас передать работу ' +
       'следующей сессии — скилл `handoff` (документ передачи, решения, память). Писать хендофф — после его согласия.';
   }
@@ -103,8 +106,8 @@ export function accountOf(transcript) {
 }
 
 /**
- * Точка автосжатия: ручная запись по самому длинному префиксу id модели → выученная медиана для пары
- * «аккаунт + модель» → 167 000. Сессия, уже перешедшая точку, работает в большем окне — значит, точка выше.
+ * Окно модели: ручная запись по самому длинному префиксу id модели → малое окно, если все выученные автосжатия пары
+ * «аккаунт + модель» были не выше 200 000 → миллион. Сессия, уже перешедшая окно, работает в большем.
  */
 export function limitFor({ account, model, used, manual = {}, learned = {} }) {
   const id = typeof model === 'string' ? model : '';
@@ -114,9 +117,9 @@ export function limitFor({ account, model, used, manual = {}, learned = {} }) {
       best = { prefix, size };
     }
   }
-  const samples = learned?.[account]?.[id]?.samples;
-  const base = best ? best.size : (Array.isArray(samples) && samples.length ? median(samples.map((s) => s.pre)) : DEFAULT_LIMIT);
-  return used > base ? Math.max(LARGE_LIMIT, used) : base;
+  const pres = (learned?.[account]?.[id]?.samples ?? []).map((s) => s?.pre).filter(Number.isFinite);
+  const base = best ? best.size : (pres.length && Math.max(...pres) <= SMALL_WINDOW ? SMALL_WINDOW : LARGE_WINDOW);
+  return used > base ? Math.max(LARGE_WINDOW, used) : base;
 }
 
 /** Добавляет к выученному новые автосжатия; true — если что-то изменилось. */
@@ -131,13 +134,6 @@ export function learn(learned, account, compactions) {
     changed = true;
   }
   return changed;
-}
-
-export function median(values) {
-  const sorted = values.filter(Number.isFinite).sort((a, b) => a - b);
-  if (!sorted.length) return DEFAULT_LIMIT;
-  const middle = Math.floor(sorted.length / 2);
-  return sorted.length % 2 ? sorted[middle] : Math.round((sorted[middle - 1] + sorted[middle]) / 2);
 }
 
 /**
