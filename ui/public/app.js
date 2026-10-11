@@ -510,19 +510,17 @@ async function tasks(param) {
       heads[i].setAttribute('aria-sort', 'none')
       heads[i].append(s.button)
     })
-    table.querySelector('thead').append(el('tr', { class: 'filter-row' },
-      canWrite ? el('th', {}) : null,
-      // Status is filtered by the chips above the table and the task by the search box, not here.
-      el('th', {}),
-      el('th', {}),
-      el('th', {}, ownerFilter),
-      // Two fields are a range; each says which end it is, or they read as the same field twice.
-      el('th', { class: 'nw' }, el('div', { class: 'date-range' },
-        el('label', {}, el('span', { class: 'muted', text: 'с' }), dateFrom),
-        el('label', {}, el('span', { class: 'muted', text: 'по' }), dateTo)))))
   }
   if (selectAll && table.tagName === 'TABLE') table.querySelector('th').append(selectAll)
-  return page('Задачи', status ? `Задачи со статусом «${statusText(status)}»` : all ? 'Все задачи' : 'Открытые задачи', toggle, el('div', { class: 'toolbar' }, search, count),
+  // The filters sit beside the search, not in the table head: status is the chips above, the task is the search itself.
+  // Each control carries its own visible label; the two date fields say which end of the range they are.
+  const filters = el('div', { class: 'toolbar' }, search,
+    el('label', { class: 'filter' }, el('span', { class: 'muted', text: 'Исполнитель' }), ownerFilter),
+    el('span', { class: 'filter' }, el('span', { class: 'muted', text: 'Статус изменён' }),
+      el('label', { class: 'filter' }, el('span', { class: 'muted', text: 'с' }), dateFrom),
+      el('label', { class: 'filter' }, el('span', { class: 'muted', text: 'по' }), dateTo)),
+    count)
+  return page('Задачи', status ? `Задачи со статусом «${statusText(status)}»` : all ? 'Все задачи' : 'Открытые задачи', toggle, filters,
     bar, formBox, table, none)
 }
 

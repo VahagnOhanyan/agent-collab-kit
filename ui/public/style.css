@@ -178,11 +178,9 @@ table.data td a { text-decoration: none; font-weight: 500; }
 table.data td a:hover { text-decoration: underline; }
 table.data td .mono, table.data td a.mono { color: var(--muted); font-weight: 400; }
 .card > table.data { border: 0; box-shadow: none; margin: 8px 0 0; }
-/* Column filters (task list): a second header row; status is filtered by the chips above the table. */
-table.data tr.filter-row th { text-transform: none; letter-spacing: 0; font-weight: 400; padding-top: 6px; padding-bottom: 6px; vertical-align: top; }
-table.data tr.filter-row input, table.data tr.filter-row select { font: inherit; font-size: 12.5px; max-width: 100%; }
-.date-range { display: flex; flex-direction: column; gap: 4px; }
-.date-range label { display: grid; grid-template-columns: 1.6em auto; align-items: center; gap: 4px; }
+/* Task list filters beside the search: owner and the "status changed" date range, each with its own label. */
+.toolbar .filter { display: inline-flex; align-items: center; gap: 6px; }
+.toolbar .filter select, .toolbar .filter input[type="date"] { font: inherit; color: var(--text); background: var(--surface); border: 1px solid var(--line-strong); border-radius: var(--radius-sm); padding: 6px 8px; }
 button.linkish { background: none; border: 0; padding: 0; font: inherit; color: inherit; text-transform: inherit; letter-spacing: inherit; cursor: pointer; }
 button.linkish:hover { color: var(--text); }
 
