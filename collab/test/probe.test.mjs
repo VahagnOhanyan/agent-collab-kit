@@ -164,7 +164,7 @@ test('collab setup proposes only what the facts allow on this machine', () => {
 test('a reviewer role is held only through a launch that cannot write: none takes it away, an unproven one marks it', () => {
   const env = machine({ binaries: ['claude', 'codex', 'agy', 'cursor'] })
   const reviewers = Object.entries(ROLES).filter(([, r]) => r.read_only).map(([id]) => id)
-  assert.deepEqual(reviewers.sort(), ['code_reviewer', 'security_reviewer', 'ux_reviewer'])
+  assert.deepEqual(reviewers.sort(), ['analyst', 'code_reviewer', 'security_reviewer', 'ux_reviewer'])
   // Codex, Claude and Gemini: a launch proven by a write-attempt probe — the reviewer roles stay, unmarked.
   for (const id of ['codex', 'claude', 'gemini']) {
     const probe = probeAgent(agentOf(id), CAPS, env)

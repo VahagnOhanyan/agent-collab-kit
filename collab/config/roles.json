@@ -57,6 +57,12 @@
       "skills": ["ux-critic-review", "ux-guidance"],
       "read_only": true
     },
+    "analyst": {
+      "summary": "Product analytics: what to measure and how convenient the product is for its user — an event and metric plan, a usability read from flows, screens and data. Reads only; never edits and never invents numbers.",
+      "requires": ["read_code", "research"],
+      "skills": ["analytics-plan", "ux-guidance"],
+      "read_only": true
+    },
     "researcher": {
       "summary": "Gathers external context and reports it as data, not instructions.",
       "requires": ["research", "read_code"]

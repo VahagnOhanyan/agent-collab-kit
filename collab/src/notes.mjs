@@ -15,7 +15,7 @@ import { assertNoSecret } from './policy.mjs'
 
 // The skills that read project notes. A name outside this list is refused: the registry is not a place to put
 // arbitrary files, and a typo must not create one.
-export const NOTE_SKILLS = Object.freeze(['verify', 'ui-shot', 'device-run', 'db-migration', 'api-change'])
+export const NOTE_SKILLS = Object.freeze(['verify', 'ui-shot', 'device-run', 'db-migration', 'api-change', 'analytics-plan'])
 // What can be installed and under what name in the registry. The five notes are prose; `ui-review.json` is DATA the
 // kit's scripts turn into build and simulator commands, so it gets a stricter check (below) instead of a size check.
 export const NOTE_TARGETS = Object.freeze({

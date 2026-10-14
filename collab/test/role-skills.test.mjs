@@ -34,9 +34,20 @@ test('the built-in roles name only skills the kit itself ships, and none names a
   for (const name of named) assert.ok(shipped.includes(name), `${name} is named by a built-in role but is not in skills/`)
   assert.deepEqual(
     [...named].sort(),
-    ['adversarial-audit', 'api-change', 'db-migration', 'device-run', 'handoff', 'ui-shot', 'ux-critic-review', 'ux-guidance', 'verify'],
+    ['adversarial-audit', 'analytics-plan', 'api-change', 'db-migration', 'device-run', 'handoff', 'ui-shot', 'ux-critic-review', 'ux-guidance', 'verify'],
     'kit skills only'
   )
+})
+
+test('the analyst reads only, hints its own skill and ux-guidance, and no review gate waits on it', () => {
+  const roles = loadConfigFrom().roles.roles
+  const analyst = roles.analyst
+  assert.ok(analyst, 'the built-in roles include analyst')
+  assert.equal(analyst.read_only, true)
+  assert.deepEqual(analyst.skills, ['analytics-plan', 'ux-guidance'])
+  assert.deepEqual(analyst.requires, ['read_code', 'research'])
+  assert.equal(analyst.reviewed_by, undefined, 'no gate asks for a second holder of a reading role')
+  assert.ok(roles.software_engineer.reviewed_by.every((r) => r !== 'analyst'))
 })
 
 test('a malformed skills list is a configuration problem, a role without one is not', () => {

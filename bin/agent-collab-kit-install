@@ -83,6 +83,7 @@ const REQUIRED_PATHS = Object.freeze([
   'skills/ui-review/SKILL.md',
   'skills/ux-guidance/SKILL.md',
   'skills/ux-critic-review/SKILL.md',
+  'skills/analytics-plan/SKILL.md',
   'skills/adversarial-audit/SKILL.md',
   'skills/handoff/SKILL.md',
   'skills/vendor-probe/SKILL.md',
@@ -1275,6 +1276,8 @@ function linkSpecs(ctx) {
     // project-neutral, so they go to every account like the two above.
     { dest: path.join(dir, 'skills', 'ux-guidance'), rel: 'skills/ux-guidance', kind: 'dir', posixCopy: true },
     { dest: path.join(dir, 'skills', 'ux-critic-review'), rel: 'skills/ux-critic-review', kind: 'dir', posixCopy: true },
+    // The analyst role (14.10.2026): product analytics and usability read; project-neutral, every account.
+    { dest: path.join(dir, 'skills', 'analytics-plan'), rel: 'skills/analytics-plan', kind: 'dir', posixCopy: true },
     // A review routed to Claude, run in a session that cannot write (02.10.2026): the open session has edit rights,
     // and a role does not take them away. Every account, because any lead may need it.
     { dest: path.join(dir, 'skills', 'claude-review'), rel: 'skills/claude-review', kind: 'dir', posixCopy: true },
