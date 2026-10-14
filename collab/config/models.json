@@ -146,7 +146,7 @@
       "efforts": ["low", "medium", "high", "xhigh", "max"],
       "cost_class": "low",
       "latency_class": "fast",
-      "fallback": "gpt-5-5",
+      "fallback": null,
       "note": "Mechanical checks in a repository the layer can verify: a build, a diff, a grep with a verdict."
     },
     {
@@ -205,24 +205,6 @@
       "latency_class": "slow",
       "fallback": "sol",
       "note": "Not the default reviewer. One run costs a large share of the owner's five-hour window, so it is asked for by name, with the price said out loud first."
-    },
-    {
-      "ref": "gpt-5-5",
-      "id": "gpt-5.5",
-      "vendor": "openai",
-      "agent": "codex",
-      "level": null,
-      "maturity": "deprecated",
-      "verified": "catalog",
-      "modalities": ["text", "image"],
-      "tool_use": true,
-      "context": 272000,
-      "effort": "medium",
-      "efforts": ["low", "medium", "high", "xhigh"],
-      "cost_class": "low",
-      "latency_class": "medium",
-      "fallback": null,
-      "note": "Previous generation, kept only as the last fallback when a rung is unavailable. Holds no rung of its own."
     },
     {
       "ref": "gemini-flash-low",
