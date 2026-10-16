@@ -1,0 +1,11 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["html"],
+  "properties": {
+    "html": {
+      "type": "string",
+      "description": "The whole corrected HTML document of the same design."
+    }
+  }
+}

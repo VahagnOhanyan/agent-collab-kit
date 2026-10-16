@@ -215,6 +215,47 @@ SPLIT MODE, part 2 of 2: your specification from part 1 is in $staging/spec-part
 esac
 [ "$rc" -ne 0 ] && [ -z "$reason" ] && reason="$agent exited $rc: $(tail -c 400 "$log" 2>/dev/null | tr '\n' ' ')"
 
+# --- render check: defects of the drawing go back to the same author before anyone sees the concept ---
+# (vd-tournament.mjs renderCheck). Only html changes in a fix; at most two fixes; what remains is recorded.
+fix_call() {
+  local fj="$1" fprompt fschema fraw flog fimg
+  fprompt="$(node -e 'console.log(JSON.parse(process.argv[1]).prompt)' "$fj")"
+  fschema="$(node -e 'console.log(JSON.parse(process.argv[1]).schema)' "$fj")"
+  fraw="$(node -e 'console.log(JSON.parse(process.argv[1]).raw)' "$fj")"
+  flog="$(node -e 'console.log(JSON.parse(process.argv[1]).log)' "$fj")"
+  fimg="$(node -e 'console.log(JSON.parse(process.argv[1]).image)' "$fj")"
+  local text; text="$(cat "$fprompt")"
+  rm -f "$fraw"
+  case "$agent" in
+    codex)
+      with_timeout "$bin" exec --skip-git-repo-check -s read-only -C "$repo" -m "$model" \
+        -c "model_reasoning_effort=\"${VD_CODEX_EFFORT:-high}\"" -c "mcp_servers.collab.enabled=false" \
+        --output-schema "$fschema" -o "$fraw" "$text" -i "$fimg" </dev/null >"$flog" 2>&1 ;;
+    claude)
+      local fmcp="$staging/mcp.json"; [ -f "$fmcp" ] || printf '{"mcpServers":{}}\n' >"$fmcp"
+      with_timeout_in "$repo" "$bin" -p "$text" --model "$model" --setting-sources "" --tools "Read,Grep,Glob" \
+        --permission-mode manual --permission-prompts none --strict-mcp-config --mcp-config "$fmcp" \
+        --add-dir "$staging" --add-dir "$read_dir" --output-format json --json-schema "$(cat "$fschema")" \
+        </dev/null >"$fraw" 2>"$flog" ;;
+    gemini)
+      with_timeout_in "$repo" "$bin" --sandbox --agent "${VD_GEMINI_AGENT:-visual-critic}" --add-dir "$staging" --add-dir "$read_dir" --model "$model" \
+        --output-format json --print-timeout "${limit}s" -p "$text" </dev/null >"$fraw" 2>"$flog" ;;
+  esac
+}
+if [ "$rc" -eq 0 ] && [ "$task" != review ] && [ "${VD_RENDER_CHECK:-on}" != off ]; then
+  fixes=0
+  while :; do
+    chk=0; vd render-check "$run" "$phase" "$agent" >&2 || chk=$?
+    [ "$chk" -eq 1 ] || break                     # 0 = clean or nothing to draw; other = could not check
+    [ "$fixes" -lt 2 ] || { echo "tournament.sh: $agent $phase — render defects remain after $fixes fix(es); recorded" >&2; break; }
+    fixes=$((fixes + 1))
+    fj="$(vd render-fix-begin "$run" "$phase" "$agent")" || break
+    echo "tournament.sh: $agent $phase — render fix $fixes" >&2
+    frc=0; fix_call "$fj" || frc=$?
+    vd render-fix-apply "$run" "$phase" "$agent" --rc "$frc" >&2 || break
+  done
+fi
+
 fin=0
 vd stage-finish "$run" "$phase" "$agent" --rc "$rc" ${reason:+--reason "$reason"} || fin=$?
 [ "$fin" -eq 0 ] && exit 0

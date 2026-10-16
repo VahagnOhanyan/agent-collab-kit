@@ -447,7 +447,7 @@ cat >"$tbin/chrome" <<'SH'
 for a in "$@"; do case "$a" in --screenshot=*) printf png >"${a#--screenshot=}" ;; esac; done
 SH
 chmod +x "$tbin"/*
-tenv=(env VD_STAGING_STORE="$tfx/staging-store" VD_ROOT="$trepo" KIT_MODELS_JSON="$models" VD_CHROME="$tbin/chrome" KIT_COLLAB_BIN=/nonexistent VD_CODEX="$tbin/codex" VD_CLAUDE="$tbin/claude" VD_AGY="$tbin/agy")
+tenv=(env VD_RENDER_CHECK=off VD_STAGING_STORE="$tfx/staging-store" VD_ROOT="$trepo" KIT_MODELS_JSON="$models" VD_CHROME="$tbin/chrome" KIT_COLLAB_BIN=/nonexistent VD_CODEX="$tbin/codex" VD_CLAUDE="$tbin/claude" VD_AGY="$tbin/agy")
 tdir="$(cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" init trip-detail --mode tournament)"
 printf png >"$tdir/baseline-default.png"; printf '# ctx\n' >"$tdir/context.md"; printf '# brief\n' >"$tfx/design.md"
 ( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" mark "$tdir" capture done >/dev/null && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir" --design-brief "$tfx/design.md" --device "p:402x874" --domains none >/dev/null )
@@ -577,6 +577,42 @@ if [ "$st" -ne 0 ] && grep -q 'already running' "$work/t-second.log" && [ "$stil
   ok "a second launch refused at stage-begin leaves the running participant alone"
 else
   bad "second launch: status=$st participant=$still $(cat "$work/t-second.log")"
+fi
+
+echo "== 9. render check: a defect of the drawing goes back to the same author, only html changes, the result is recorded =="
+# A browser whose measurement reports glued text until the html carries the fix marker "FIXED".
+cat >"$tbin/chrome-rc" <<'SH'
+#!/usr/bin/env bash
+src=""; for a in "$@"; do case "$a" in --screenshot=*) printf png >"${a#--screenshot=}" ;; file://*) src="${a#file://}" ;; esac; done
+for a in "$@"; do
+  if [ "$a" = --dump-dom ]; then
+    nonce="$(grep -o '"nonce":"[^"]*"' "$src" | head -1 | cut -d'"' -f4)"
+    if grep -q FIXED "$src"; then issues='[]'; else issues='[{"check":"glued-text","severity":"major","element":"My story | Published","rect":{"x":10,"y":100,"w":120,"h":20}}]'; fi
+    printf '<html><body><script type="application/json" id="vd-adaptive-report">{"nonce":"%s","config":"render-check","issues":%s}</script></body></html>' "$nonce" "$issues"
+  fi
+done
+SH
+# A Codex that answers the concept call with the shared reply and the fix call with the same html + "FIXED".
+cat >"$tbin/codex-rc" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$@" >>"$tfx/codex-rc-argv.log"
+out=""; prev=""; schema=""; for a in "\$@"; do [ "\$prev" = -o ] && out="\$a"; [ "\$prev" = --output-schema ] && schema="\$a"; prev="\$a"; done
+case "\$schema" in
+  *render-fix*) node -e 'const r=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));require("fs").writeFileSync(process.argv[2],JSON.stringify({html:r.html.replace("</body>","<i>FIXED</i></body>")}))' "$tfx/reply.json" "\$out" ;;
+  *) cp "$tfx/reply.json" "\$out" ;;
+esac
+SH
+chmod +x "$tbin/chrome-rc" "$tbin/codex-rc"; rm -f "$tfx/codex-rc-argv.log"
+tdir7="$(cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" init album4 --mode tournament)"
+printf png >"$tdir7/baseline-default.png"; printf '# ctx\n' >"$tdir7/context.md"
+( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir7" --design-brief "$tfx/design.md" --domains none >/dev/null )
+( cd "$trepo" && "${tenv[@]}" VD_RENDER_CHECK=on VD_RENDER_QA=off VD_CHROME="$tbin/chrome-rc" VD_CODEX="$tbin/codex-rc" "$uireview/tournament.sh" compete codex "$tdir7" >"$work/t-rc.log" 2>&1 ); st=$?
+rcj="$(node -e 'const t=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(JSON.stringify(t.phases["compete-r0"].participants.codex.render_check))' "$tdir7/tournament.json")"
+if [ "$st" -eq 0 ] && grep -q 'render fix 1' "$work/t-rc.log" && grep -q 'render-fix.schema.json' "$tfx/codex-rc-argv.log" && grep -qx -- '-i' "$tfx/codex-rc-argv.log" \
+   && printf '%s' "$rcj" | grep -q '"fixes":1' && printf '%s' "$rcj" | grep -q '"remaining":\[\]'; then
+  ok "a glued-text defect goes back to the author, the fixed html is drawn clean, the participant records 1 fix and nothing remaining"
+else
+  bad "render check loop: status=$st rc=$rcj $(cat "$work/t-rc.log")"
 fi
 echo
 echo "== summary: $pass passed, $fail failed =="

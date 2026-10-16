@@ -876,6 +876,7 @@ function tournament() {
       const s = c.statuses[p]; if (!s) return el('td', { text: '' })
       const td = el('td', { class: s.status === 'ok' ? '' : 'warn', text: (ST_RU[s.status] || s.status) + (s.model ? ' · ' + s.model : '') + (s.reason ? ' — ' + s.reason : '') })
       if (s.isolation && s.isolation.hits.length) td.append(el('div', { class: 'warn', text: '⚠ изоляция: ' + s.isolation.hits.join(', ') }))
+      if (s.render_check) td.append(el('div', { class: s.render_check.remaining.length ? 'warn' : '', text: 'рендер: ' + (s.render_check.remaining.length ? '⚠ дефекты не устранены (' + s.render_check.remaining.map(function (d) { return d.check || d.what }).join('; ') + ')' : 'без дефектов') + (s.render_check.fixes ? ', исправлений: ' + s.render_check.fixes : '') }))
       return td
     })))
   }

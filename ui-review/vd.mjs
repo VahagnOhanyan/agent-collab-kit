@@ -106,6 +106,44 @@ function adaptiveView(dir, tview) {
   return { configs: configs.map((c) => ({ id: c.id, label: c.label, width: c.width, height: c.height, capture: c.capture, capture_reason: c.capture_reason || '', mandatory: !!c.mandatory })), concepts, app: apps }
 }
 
+// The vision half of the render check: a cheap Claude (registry rung `haiku`, VD_QA_MODEL overrides) looks at
+// the drawn PNG and names rendering artifacts only — it does not judge the design. Read-only like every
+// tournament launch: Read tool only, no settings, an empty MCP config, no prompts.
+function lookForArtifacts(png, { device }) {
+  const bin = process.env.VD_CLAUDE || 'claude'
+  let model = process.env.VD_QA_MODEL
+  if (!model) {
+    const file = modelsFile()
+    const m = fs.existsSync(file) ? readJson(file).models.find((x) => x.ref === 'haiku') : null
+    if (!m) return { skipped: 'no haiku rung in the model registry' }
+    model = m.id
+  }
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-qa-'))
+  try {
+    const mcp = path.join(tmp, 'mcp.json')
+    fs.writeFileSync(mcp, '{"mcpServers":{}}\n')
+    const schema = fs.readFileSync(path.join(here, 'tournament-render-qa.schema.json'), 'utf8')
+    const prompt = [
+      `Open the image ${png} with the Read tool. It is a mock-up of one iPhone screen (${device.width}×${device.height} pt, drawn at 3x) rendered from HTML by a headless browser.`,
+      'List RENDERING ARTIFACTS only — places where the drawing is broken, not design choices you would make differently:',
+      '- a piece of UI drawn twice (e.g. a second tab bar or status bar, often from a screenshot used as a background);',
+      '- blank or placeholder boxes where content should be (white/grey slabs, empty frames);',
+      '- elements detached from where they belong (an avatar floating over a photo, a label far from its control);',
+      '- text overlapping other text, text cut off, words run together without a space;',
+      '- broken images (icons for a missing image, an image stretched or squashed).',
+      'Do NOT list taste, colours, spacing preferences, or a floating tab bar lying over content (that is how iOS draws it).',
+      'If the picture is clean, return an empty list. Reply with the JSON object only.'
+    ].join('\n')
+    const r = spawnSync(bin, ['-p', prompt, '--model', model, '--setting-sources', '', '--tools', 'Read', '--permission-mode', 'manual', '--permission-prompts', 'none', '--strict-mcp-config', '--mcp-config', mcp, '--add-dir', path.dirname(png), '--output-format', 'json', '--json-schema', schema], { encoding: 'utf8', timeout: 300000, maxBuffer: 16 * 1024 * 1024, stdio: ['ignore', 'pipe', 'pipe'] })
+    if (r.status !== 0) return { skipped: `the vision check exited ${r.status}: ${(r.stderr || '').slice(-200)}` }
+    const reply = vt.extractReply(r.stdout, 'claude')
+    if (!reply || !Array.isArray(reply.defects)) return { skipped: 'the vision check returned no defect list' }
+    return { defects: reply.defects.filter((d) => d && typeof d.what === 'string'), model }
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true })
+  }
+}
+
 // The page's DOM after its scripts ran (the adaptive checker writes its report into it).
 function dumpDom(chrome, html, { width, height }) {
   const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-chrome-'))
@@ -676,6 +714,42 @@ function main(argv) {
       const r = vt.stageFinish(dir, vd.readState(dir), phase, agent, { schemaDir: here, rc, reason, render })
       out(r.ok ? `${agent} ${phase}: sealed${r.isolation && r.isolation.hits.length ? ` — ISOLATION: ${r.isolation.hits.join(', ')}` : ''}` : `${agent} ${phase}: failed — ${r.reason}`)
       return r.ok ? 0 : 1
+    }
+    // ---------- render check (vd-tournament.mjs renderCheck): exit 0 clean or nothing to draw, 1 defects ----------
+    case 'render-check': {
+      const [run, phase, agent] = args
+      if (!phase || !agent) throw new vd.VdError('usage: vd.mjs render-check RUN PHASE AGENT', 64)
+      const dir = resolveRun(run)
+      const chrome = findChrome()
+      if (!chrome) throw new vd.VdError('no headless Chrome/Chromium (set VD_CHROME)', 69)
+      const measure = (html, outDir, dev) => {
+        const png = path.join(outDir, 'concept.html.png')
+        renderHtml(chrome, html, png, { width: dev.width, height: dev.height })
+        const cfg = { id: 'render-check', class: 'compact', width: dev.width, height: dev.height, capture: 'auto', safe: { top: 0, bottom: 0 }, type_scale: 1 }
+        const r = va.renderMatrix(outDir, [cfg], {
+          chrome: (file, o) => renderHtml(chrome, file, o.png, { width: o.width, height: o.height }),
+          dumpDom: (file, o) => dumpDom(chrome, file, o)
+        })
+        for (const f of ['concept.render-check.png', 'concept.render-check.layout.json']) fs.rmSync(path.join(outDir, f), { force: true })
+        return { png, report: r.configs['render-check'].report }
+      }
+      const r = vt.renderCheck(dir, phase, agent, { schemaDir: here, measure, look: process.env.VD_RENDER_QA === 'off' ? null : lookForArtifacts })
+      if (!r.checked) out(`${agent} ${phase}: nothing to draw (stage-finish will judge the reply)`)
+      else if (!r.defects.length) out(`${agent} ${phase}: render clean`)
+      else for (const d of r.defects) out(`${agent} ${phase}: render defect — ${d.source === 'layout' ? `${d.check}: ${d.where}` : `${d.what} (${d.where})`}`)
+      return r.checked && r.defects.length ? 1 : 0
+    }
+    case 'render-fix-begin': {
+      const [run, phase, agent] = args
+      out(JSON.stringify(vt.renderFixBegin(resolveRun(run), phase, agent, { schemaDir: here })))
+      return 0
+    }
+    case 'render-fix-apply': {
+      const rc = Number(flag(args, '--rc') || 0)
+      const [run, phase, agent] = args
+      const r = vt.renderFixApply(resolveRun(run), phase, agent, { schemaDir: here, rc })
+      out(r.applied ? `${agent} ${phase}: render fix applied` : `${agent} ${phase}: render fix not applied — ${r.reason}`)
+      return r.applied ? 0 : 1
     }
     case 'stage-abort': {
       const dir = resolveRun(args[0])

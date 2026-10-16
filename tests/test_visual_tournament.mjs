@@ -789,3 +789,77 @@ test('a review with an empty adaptive_risk_check is refused', () => {
   assert.equal(res.code, 1)
   assert.match(res.out, /adaptive_risk_check empty/)
 })
+
+test('the renderer neutralises the browser\'s default control look before the concept\'s own CSS, for every competitor', () => {
+  assert.match(vt.withBaseStyle('<!doctype html><html><head><style>.x{}</style></head><body><button>a</button></body></html>'), /<head><style id="vd-base">button,input,select,textarea\{-webkit-appearance:none;appearance:none;background:none;border:0/)
+  assert.ok(vt.withBaseStyle('<html><body></body></html>').startsWith('<html><style id="vd-base">'))
+  const once = vt.withBaseStyle('<html><head></head></html>')
+  assert.equal(vt.withBaseStyle(once), once)
+  // The concept's CSS comes after the reset, so its own button styles win.
+  const h = vt.withBaseStyle('<html><head><style>button{background:red}</style></head></html>')
+  assert.ok(h.indexOf('id="vd-base"') < h.indexOf('background:red'))
+  const r = root()
+  const dir = tournamentAtBrief(r)
+  assert.equal(play(r, dir, 'compete-r0', 'claude', conceptReply('m', 'claude concept')).finish.code, 0)
+  ok(run(r, 'mark-unavailable', dir, 'compete-r0', 'gemini', 'x'))
+  ok(run(r, 'mark-unavailable', dir, 'compete-r0', 'codex', 'x'))
+  ok(run(r, 'collect', dir, 'compete-r0'))
+  assert.match(fs.readFileSync(path.join(dir, 'competitors', 'claude', 'r0', 'concept.html'), 'utf8'), /id="vd-base"/)
+})
+
+// ---------- render check (owner, 16.10.2026: rendering defects are fixed before anyone sees the concept) ----------
+
+test('render check: measured and seen defects are recorded; a fix takes only the new html; what remains is on the participant', () => {
+  const r = root()
+  const dir = tournamentAtBrief(r)
+  const begin = JSON.parse(run(r, 'stage-begin', dir, 'compete-r0', 'claude', '--vendor', 'codex', '--model', 'm').out)
+  const reply = conceptReply('m', 'claude concept')
+  fs.writeFileSync(begin.raw, JSON.stringify(reply))
+  let glued = true
+  const measure = (html, outDir) => {
+    const png = path.join(outDir, 'concept.html.png')
+    fs.writeFileSync(png, 'png')
+    assert.match(fs.readFileSync(html, 'utf8'), /id="vd-base"/)
+    return { png, report: { issues: glued ? [{ check: 'glued-text', severity: 'major', element: 'My story | Published' }, { check: 'small-target', severity: 'minor', element: 'x' }, { check: 'overlap', severity: 'major', element: 'tab × like' }] : [] } }
+  }
+  const look = () => ({ defects: glued ? [{ what: 'a second tab bar under the first', where: 'bottom' }] : [], model: 'haiku-x' })
+  const c1 = vt.renderCheck(dir, 'compete-r0', 'claude', { schemaDir: uireview, measure, look })
+  // Overlap (a floating bar over content is how iOS draws) and minor small targets are not rendering defects.
+  assert.deepEqual(c1.defects.map((d) => d.check || d.what), ['glued-text', 'a second tab bar under the first'])
+  const fix = vt.renderFixBegin(dir, 'compete-r0', 'claude', { schemaDir: uireview })
+  const prompt = fs.readFileSync(fix.prompt, 'utf8')
+  assert.match(prompt, /1\. glued-text: My story \| Published/)
+  assert.match(prompt, /2\. a second tab bar under the first — bottom/)
+  assert.match(prompt, /Do not change the design/)
+  // The author's fix reply tries to sneak in a changed specification: only html is taken.
+  fs.writeFileSync(fix.raw, JSON.stringify({ html: reply.html.replace('</body>', '<i>fixed</i></body>'), concept: { name: 'sneaky' } }))
+  assert.equal(vt.renderFixApply(dir, 'compete-r0', 'claude', { schemaDir: uireview }).applied, true)
+  const now = JSON.parse(fs.readFileSync(begin.raw, 'utf8'))
+  assert.equal(now.concept.name, 'claude concept')
+  assert.match(now.html, /<i>fixed<\/i>/)
+  glued = false
+  assert.deepEqual(vt.renderCheck(dir, 'compete-r0', 'claude', { schemaDir: uireview, measure, look }).defects, [])
+  const fin = vt.stageFinish(dir, vd.readState(dir), 'compete-r0', 'claude', { schemaDir: uireview, render: (h, d) => fs.writeFileSync(path.join(d, 'concept.html.png'), 'png') })
+  assert.equal(fin.ok, true)
+  const p = vt.readT(dir).phases['compete-r0'].participants.claude
+  assert.deepEqual({ checks: p.render_check.checks, fixes: p.render_check.fixes, remaining: p.render_check.remaining }, { checks: 2, fixes: 1, remaining: [] })
+})
+
+test('render fixes are bounded: a third fix is refused and the remaining defects stay recorded', () => {
+  const r = root()
+  const dir = tournamentAtBrief(r)
+  const begin = JSON.parse(run(r, 'stage-begin', dir, 'compete-r0', 'codex', '--vendor', 'codex', '--model', 'm').out)
+  const reply = conceptReply('m', 'codex concept')
+  fs.writeFileSync(begin.raw, JSON.stringify(reply))
+  const measure = (html, outDir) => ({ png: path.join(outDir, 'concept.html.png'), report: { issues: [{ check: 'clipped-text', severity: 'major', element: 'caption' }] } })
+  for (let i = 0; i < vt.MAX_RENDER_FIXES; i++) {
+    vt.renderCheck(dir, 'compete-r0', 'codex', { schemaDir: uireview, measure })
+    const fix = vt.renderFixBegin(dir, 'compete-r0', 'codex', { schemaDir: uireview })
+    fs.writeFileSync(fix.raw, JSON.stringify({ html: reply.html }))
+    vt.renderFixApply(dir, 'compete-r0', 'codex', { schemaDir: uireview })
+  }
+  vt.renderCheck(dir, 'compete-r0', 'codex', { schemaDir: uireview, measure })
+  assert.throws(() => vt.renderFixBegin(dir, 'compete-r0', 'codex', { schemaDir: uireview }), /already had 2 render fixes/)
+  const s = vt.renderCheckSummary(vt.getStaging(dir, 'compete-r0', 'codex'))
+  assert.deepEqual([s.fixes, s.remaining.map((d) => d.check)], [2, ['clipped-text']])
+})

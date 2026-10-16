@@ -250,3 +250,16 @@ test('adaptive-app does not judge a display that is off or a tree in another coo
   const st = Object.fromEntries(JSON.parse(fs.readFileSync(path.join(t.dir, 'adaptive-baseline.json'), 'utf8')).rows.map((x) => [x.config, x.status]))
   assert.deepEqual(st, { standard: 'blank', large: 'mismatch' })
 })
+
+test('glued text: two labels drawn touching are a defect, the same labels with a space are not', { skip: !CHROME && 'no headless Chrome' }, () => {
+  const page = (sep) => `<!doctype html><html><head></head><body style="margin:0;width:402px;height:874px;font:17px -apple-system"><div style="display:flex;padding:40px"><span>My story</span>${sep}<span>Published</span></div><p>a</p><p>b</p><p>c</p><p>d</p></body></html>`
+  const one = (html) => {
+    const d = tmp()
+    fs.writeFileSync(path.join(d, 'concept.html'), html)
+    return va.renderMatrix(d, [cfg('standard', { safe: { top: 0, bottom: 0 } })], realBrowser()).configs.standard.report.issues.filter((i) => i.check === 'glued-text')
+  }
+  const glued = one(page(''))
+  assert.equal(glued.length, 1)
+  assert.match(glued[0].element, /My story \| Published/)
+  assert.deepEqual(one(page('<span style="width:6px"></span>')), [])
+})

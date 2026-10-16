@@ -482,6 +482,157 @@ export function htmlProblem(html) {
   return null
 }
 
+// The renderer's own base style, put in front of every concept's CSS. A browser draws form controls with
+// its own defaults — a <button> without a reset is a light-grey slab with a border — and those defaults are
+// not anyone's design: on 16.10.2026 they painted the story tile and two tabs of a concept as white blocks
+// and hid what the competitor meant. The reset only neutralises control chrome; the concept's own rules come
+// after it and win. Same for every competitor, and recorded in the stored concept.html (what is fingerprinted
+// is what was drawn).
+export const BASE_STYLE = '<style id="vd-base">button,input,select,textarea{-webkit-appearance:none;appearance:none;background:none;border:0;border-radius:0;padding:0;margin:0;color:inherit;font:inherit;line-height:inherit;text-align:inherit;letter-spacing:inherit}button{cursor:pointer}</style>'
+export function withBaseStyle(html) {
+  if (html.includes('<style id="vd-base">')) return html
+  const head = /<head[^>]*>/i.exec(html)
+  if (head) return html.slice(0, head.index + head[0].length) + BASE_STYLE + html.slice(head.index + head[0].length)
+  const doc = /<html[^>]*>/i.exec(html)
+  if (doc) return html.slice(0, doc.index + doc[0].length) + BASE_STYLE + html.slice(doc.index + doc[0].length)
+  return BASE_STYLE + html
+}
+
+// ---------- render check: rendering defects are fixed by the author before anyone sees the concept ----------
+//
+// Owner, 16.10.2026: defects of the render are not part of the concept and must not reach the reviewers or
+// the owner. After the vendor replied (and before stage-finish seals), tournament.sh runs `render-check`:
+// the reply's HTML is drawn at the brief's device, measured in the browser (text glued to text, clipped
+// text, controls off the page, an empty page) and looked at by a cheap vision model that names only
+// rendering artifacts (duplicated chrome, blank boxes, detached elements) — never the design. Defects go
+// back to the same author in a `render-fix` call that may change only `html` (the specification is kept by
+// construction: only the new html is taken), at most MAX_RENDER_FIXES times. What remains is recorded on
+// the participant and shown, not hidden. Everything happens in the participant's private staging directory.
+export const RENDER_CHECKS = Object.freeze(['glued-text', 'clipped-text', 'offscreen', 'empty-render'])
+export const MAX_RENDER_FIXES = 2
+const RC_FILE = 'render-check.json'
+
+export function renderDefectsFromReport(report) {
+  return ((report && report.issues) || [])
+    .filter((i) => RENDER_CHECKS.includes(i.check) && i.severity !== 'minor')
+    .map((i) => ({ source: 'layout', check: i.check, where: i.element, rect: i.rect || null }))
+}
+
+// The reply as it lies in staging, with the participant it belongs to; null when there is nothing to draw
+// (a review, an unparseable or invalid reply — stage-finish records those failures itself).
+function draftOf(runDir, phase, agent, schemaDir) {
+  const { task, round } = parsePhase(phase)
+  if (task === 'review') return null
+  const t = readT(runDir)
+  const p = t.phases[phase] && t.phases[phase].participants[agent]
+  if (!p || p.status !== 'running') throw new vd.VdError(`${agent} is not running ${phase}`, 1)
+  const staging = getStaging(runDir, phase, agent)
+  if (!staging || !fs.existsSync(path.join(staging, 'raw.json'))) return null
+  let reply
+  try {
+    reply = extractReply(fs.readFileSync(path.join(staging, 'raw.json'), 'utf8'), p.vendor)
+  } catch {
+    return null
+  }
+  if (vd.validateSchema(reply, vd.loadSchema(schemaDir, schemaFor(task))).length || htmlProblem(reply.html)) return null
+  const author = task === 'hybrid' ? 'hybrid' : agent
+  return { t, p, staging, reply, round, dir: path.join(staging, 'competitors', author, round), device: t.devices[0] }
+}
+
+// measure(htmlFile, outDir, device) → { png, report }   — draws and measures (injected: tests run without Chrome)
+// look(png, { device }) → { defects: [{ what, where }], model } | { skipped }   — the vision check (injected)
+export function renderCheck(runDir, phase, agent, { schemaDir, measure, look = null, now = new Date() }) {
+  const draft = draftOf(runDir, phase, agent, schemaDir)
+  if (!draft) return { checked: false, defects: [] }
+  fs.mkdirSync(draft.dir, { recursive: true })
+  const html = path.join(draft.dir, 'concept.html')
+  fs.writeFileSync(html, withBaseStyle(draft.reply.html))
+  const { png, report } = measure(html, draft.dir, draft.device)
+  const layout = renderDefectsFromReport(report)
+  let visual = { skipped: 'no vision check configured' }
+  if (look) {
+    try {
+      visual = look(png, { device: draft.device })
+    } catch (e) {
+      visual = { skipped: `vision check failed: ${e.message}` }
+    }
+  }
+  const defects = [...layout, ...(visual.defects || []).map((d) => ({ source: 'visual', what: d.what, where: d.where }))]
+  const file = path.join(draft.staging, RC_FILE)
+  const prev = fs.existsSync(file) ? readJson(file) : { checks: [], fixes: 0 }
+  const rec = { at: now.toISOString(), layout, visual: visual.defects || [], visual_model: visual.model || null, visual_skipped: visual.skipped || null, defects }
+  writeJsonAtomic(file, { ...prev, checks: [...prev.checks, rec], last: rec })
+  return { checked: true, defects, fixes: prev.fixes, png }
+}
+
+export function renderFixBegin(runDir, phase, agent, { schemaDir }) {
+  const draft = draftOf(runDir, phase, agent, schemaDir)
+  if (!draft) throw new vd.VdError('nothing to fix: no valid concept reply in staging', 1)
+  const file = path.join(draft.staging, RC_FILE)
+  const rc = fs.existsSync(file) ? readJson(file) : null
+  if (!rc || !rc.last || !rc.last.defects.length) throw new vd.VdError('no render defects recorded — run render-check first', 1)
+  if (rc.fixes >= MAX_RENDER_FIXES) throw new vd.VdError(`${agent} already had ${MAX_RENDER_FIXES} render fixes in ${phase}`, 1)
+  const list = rc.last.defects.map((d, i) => `${i + 1}. ${d.source === 'layout' ? `${d.check}: ${d.where}${d.rect ? ` at x${d.rect.x} y${d.rect.y} ${d.rect.w}×${d.rect.h} pt` : ''}` : `${d.what}${d.where ? ` — ${d.where}` : ''}`}`).join('\n')
+  const png = path.join(draft.dir, 'concept.html.png')
+  const vars = {
+    AGENT: agent,
+    NAME: draft.reply.concept.name,
+    DIRECTION: draft.reply.concept.direction,
+    DEVICE: `${draft.device.name} ${draft.device.width}×${draft.device.height} pt`,
+    WIDTH: draft.device.width,
+    HEIGHT: draft.device.height,
+    DEFECTS: list,
+    PNG: png,
+    HTML: draft.reply.html,
+    SCHEMA_NOTE: 'Reply with ONLY one JSON object {"html": "<the whole corrected document>"} — nothing else.'
+  }
+  const prompt = fill(fs.readFileSync(path.join(schemaDir, 'tournament-render-fix.prompt.md'), 'utf8'), vars)
+  const out = path.join(draft.staging, 'render-fix.prompt.md')
+  fs.writeFileSync(out, prompt)
+  return { prompt: out, schema: path.join(schemaDir, 'tournament-render-fix.schema.json'), raw: path.join(draft.staging, 'render-fix.raw.json'), log: path.join(draft.staging, 'render-fix.log'), image: png, staging: draft.staging }
+}
+
+// Take ONLY the new html into the reply; the specification the author wrote stays as it was.
+export function renderFixApply(runDir, phase, agent, { schemaDir, rc = 0 }) {
+  const draft = draftOf(runDir, phase, agent, schemaDir)
+  if (!draft) throw new vd.VdError('nothing to fix: no valid concept reply in staging', 1)
+  const file = path.join(draft.staging, RC_FILE)
+  const rec = readJson(file)
+  rec.fixes = (rec.fixes || 0) + 1
+  const fixRaw = path.join(draft.staging, 'render-fix.raw.json')
+  let html = null
+  let why = rc !== 0 ? `the fix call exited ${rc}` : null
+  if (!why) {
+    try {
+      const r = extractReply(fs.readFileSync(fixRaw, 'utf8'), draft.p.vendor)
+      html = r && typeof r.html === 'string' ? r.html : null
+      if (!html) why = 'the fix reply has no html'
+    } catch (e) {
+      why = `the fix reply is unreadable: ${e.message}`
+    }
+  }
+  if (html && htmlProblem(html)) {
+    why = `the fixed html is not usable: ${htmlProblem(html)}`
+    html = null
+  }
+  rec.fix_log = [...(rec.fix_log || []), { at: new Date().toISOString(), applied: !!html, reason: why }]
+  writeJsonAtomic(file, rec)
+  if (!html) return { applied: false, reason: why }
+  const rawFile = path.join(draft.staging, 'raw.json')
+  const n = rec.fixes
+  fs.copyFileSync(rawFile, path.join(draft.staging, `raw.before-fix-${n}.json`))
+  writeJsonAtomic(rawFile, { ...draft.reply, html })
+  return { applied: true }
+}
+
+// What stage-finish records on the participant: how many checks and fixes, and what is left.
+export function renderCheckSummary(staging) {
+  const file = path.join(staging, RC_FILE)
+  if (!fs.existsSync(file)) return null
+  const r = readJson(file)
+  return { checks: r.checks.length, fixes: r.fixes || 0, remaining: r.last ? r.last.defects : [], visual_model: r.last ? r.last.visual_model : null, visual_skipped: r.last ? r.last.visual_skipped : null }
+}
+
 // Paths in a first-round log that point at work the competitor must not see.
 export function isolationHits(text, { runDir, runId, agent, staging }) {
   const hits = new Set()
@@ -534,6 +685,7 @@ export function stageFinishPrepare(runDir, state, phase, agent, claim, { schemaD
   // The launched model is the record; what the reply says about itself is kept beside it, not over it.
   fields.reply_model = reply.model || ''
   fields.skills = skillsEvidence(runDir, staging, reply)
+  if (task !== 'review') fields.render_check = renderCheckSummary(staging)
   if (task === 'review') {
     const want = reviewTargets(readT(runDir), phase, agent).map((x) => x.author).sort()
     const got = reply.reviews.map((r) => r.author).sort()
@@ -556,7 +708,7 @@ export function stageFinishPrepare(runDir, state, phase, agent, claim, { schemaD
     fs.mkdirSync(d, { recursive: true })
     const { html, ...spec } = reply
     writeJsonAtomic(path.join(d, 'concept.json'), { agent, phase, round, brief_sha256: claim.brief_sha256, ...spec })
-    fs.writeFileSync(path.join(d, 'concept.html'), html)
+    fs.writeFileSync(path.join(d, 'concept.html'), withBaseStyle(html))
     if (render) {
       try {
         render(path.join(d, 'concept.html'), d)
@@ -914,7 +1066,7 @@ export function tournamentView(runDir) {
           return { round, html: rel(path.join(d, 'concept.html')), png: rel(path.join(d, 'concept.html.png')), pngs: pngs.map((f) => rel(path.join(d, f))), model: spec?.model || '', concept: spec?.concept || null, analysis: spec?.analysis || null, response: spec?.response || null }
         })
       : []
-    const statuses = Object.fromEntries(Object.entries(t.phases).filter(([, ph]) => ph.participants[a]).map(([phase, ph]) => [phase, { status: ph.participants[a].status, reason: ph.participants[a].reason || null, model: ph.participants[a].model || '', isolation: ph.participants[a].isolation || null, skills: ph.participants[a].skills || null, started_at: ph.participants[a].started_at || null, finished_at: ph.participants[a].finished_at || null }]))
+    const statuses = Object.fromEntries(Object.entries(t.phases).filter(([, ph]) => ph.participants[a]).map(([phase, ph]) => [phase, { status: ph.participants[a].status, reason: ph.participants[a].reason || null, model: ph.participants[a].model || '', isolation: ph.participants[a].isolation || null, skills: ph.participants[a].skills || null, render_check: ph.participants[a].render_check || null, started_at: ph.participants[a].started_at || null, finished_at: ph.participants[a].finished_at || null }]))
     return { agent: a, letter: LETTER[a] || '', current: t.current[a] || null, rounds, statuses }
   })
   const reviews = fs.existsSync(path.join(runDir, 'reviews'))
