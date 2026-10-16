@@ -187,6 +187,9 @@
       "license": {
         "spdx": "PolyForm-Perimeter-1.0.0",
         "file": "LICENSE",
+        "vendored": "licenses/ios-accessibility.LICENSE",
+        "sha256": "5e253a0d9e4eade975a922062b0ddb499a574378b02fa379d70f80027e086cdd",
+        "vendored_note": "The LICENSE of dpearson2699/swift-ios-skills at 8d90fd121a26 (the commit photokit and mapkit are pinned to); the adopted copy in ~/.claude/skills has no repository root to take it from.",
         "license_from": "dpearson2699",
         "notice": "Required Notice: Copyright (c) 2025 dpearson2699 (https://github.com/dpearson2699) — PolyForm Perimeter 1.0.0, https://polyformproject.org/licenses/perimeter/1.0.0"
       },

@@ -88,7 +88,7 @@
           "scores",
           "confidence",
           "summary",
-          "adaptive_issues"
+          "adaptive_risk_check"
         ],
         "properties": {
           "author": {
@@ -176,16 +176,7 @@
               "platform",
               "motion",
               "feasibility",
-              "design_system",
-              "compact_usability",
-              "expanded_composition",
-              "dynamic_type",
-              "safe_areas",
-              "fold_awareness",
-              "navigation_consistency",
-              "gesture_conflicts",
-              "layout_stability",
-              "adaptation_quality"
+              "design_system"
             ],
             "properties": {
               "hierarchy": {
@@ -223,33 +214,6 @@
               },
               "design_system": {
                 "$ref": "#/$defs/score"
-              },
-              "compact_usability": {
-                "$ref": "#/$defs/score"
-              },
-              "expanded_composition": {
-                "$ref": "#/$defs/score"
-              },
-              "dynamic_type": {
-                "$ref": "#/$defs/score"
-              },
-              "safe_areas": {
-                "$ref": "#/$defs/score"
-              },
-              "fold_awareness": {
-                "$ref": "#/$defs/score"
-              },
-              "navigation_consistency": {
-                "$ref": "#/$defs/score"
-              },
-              "gesture_conflicts": {
-                "$ref": "#/$defs/score"
-              },
-              "layout_stability": {
-                "$ref": "#/$defs/score"
-              },
-              "adaptation_quality": {
-                "$ref": "#/$defs/score"
               }
             }
           },
@@ -264,39 +228,9 @@
           "summary": {
             "type": "string"
           },
-          "adaptive_issues": {
-            "type": "array",
-            "description": "Adaptive problems seen in the per-configuration renders or the adaptive spec, each naming the configuration id.",
-            "items": {
-              "type": "object",
-              "additionalProperties": false,
-              "required": [
-                "config",
-                "issue",
-                "evidence",
-                "severity"
-              ],
-              "properties": {
-                "config": {
-                  "type": "string"
-                },
-                "issue": {
-                  "type": "string"
-                },
-                "evidence": {
-                  "type": "string"
-                },
-                "severity": {
-                  "type": "string",
-                  "enum": [
-                    "blocker",
-                    "major",
-                    "minor",
-                    "nit"
-                  ]
-                }
-              }
-            }
+          "adaptive_risk_check": {
+            "type": "string",
+            "description": "Adaptation is designed after the owner picks a style; only its risk is judged now. Is the author’s adaptive_risk honest? If this style will be harder to adapt than the author says (compact width, accessibility text sizes, a wide display), say which part and why; otherwise say it is fair."
           }
         }
       }

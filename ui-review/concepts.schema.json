@@ -21,8 +21,9 @@
           "html": { "type": "string", "description": "Run-relative path of the HTML prototype, or empty." },
           "html_image": { "type": "string", "description": "Run-relative path of the PNG rendered from the HTML prototype, or empty." },
           "merge_spec": { "type": "string", "description": "Hybrid only: run-relative path of the merge description (which part from which concept)." },
-          "adaptive_file": { "type": "string", "description": "Tournament with a device matrix: adaptive/<ID>.json (per-configuration checks + owner exceptions); covered by the fingerprint." },
-          "adaptive_note": { "type": "string", "description": "One line of the adaptive verdict; part of the approval text." },
+          "adaptive_file": { "type": "string", "description": "Runs built before 16.10.2026 with a device matrix: adaptive/<ID>.json (per-configuration checks + owner exceptions); covered by the fingerprint." },
+          "adaptive_note": { "type": "string", "description": "Runs built before 16.10.2026: one line of the adaptive verdict; part of the approval text." },
+          "adaptive_risk": { "type": "string", "description": "Tournament: the competitor's adaptive risk note, '<low|medium|high>: <note>'. Shown to the owner and part of the approval text; not a gate." },
           "spec_file": { "type": "string", "description": "Tournament only: run-relative path of the competitor's machine-readable concept (tournament-concept.schema.json); covered by the fingerprint." },
           "source": {
             "type": "object",

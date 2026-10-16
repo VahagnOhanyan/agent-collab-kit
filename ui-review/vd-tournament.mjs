@@ -67,34 +67,103 @@ function writeJsonAtomic(file, data) {
 }
 
 // Competitors of one phase run in parallel and each records its own progress in tournament.json, so every
-// read-modify-write of it holds this lock (a directory: mkdir is atomic). A lock older than STALE_MS is a
-// crashed holder and is taken over.
-const STALE_MS = 120000
+// read-modify-write of it holds this lock. Critical sections are short — rendering happens outside it
+// (stageFinish) — and the lock is a file naming its holder (pid, host, a random token):
+//   - it is taken with open(O_CREAT|O_EXCL), which the kernel decides;
+//   - it is taken over only when its holder is a process of this host that no longer exists — never because
+//     it is old (Codex review 16.10.2026, finding 9: a slow render outlived the 120 s age limit, a second
+//     process took the lock over, and the first then deleted the second's lock);
+//   - a takeover renames the lock away first (rename is atomic: of two breakers exactly one wins);
+//   - release removes the lock only if it still carries the holder's own token.
+// Between the create and the write of the owner there is an instant where the file is empty; an empty or
+// unreadable lock younger than LOCK_WRITE_WINDOW_MS is held, not stale. A recycled pid can keep a dead
+// holder's lock looking alive; the error then names the holder so a person can remove it.
+export const LOCK_FILE = '.tournament.lock.json'
+const LOCK_WRITE_WINDOW_MS = 5000
+const LOCK_WAIT_MS = Number(process.env.VD_LOCK_WAIT_MS || 60000)
+const sleepMs = (ms) => Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
+function pidAlive(pid) {
+  if (!Number.isInteger(pid) || pid <= 0) return false
+  try {
+    process.kill(pid, 0)
+    return true
+  } catch (e) {
+    return e.code === 'EPERM'
+  }
+}
+export function readLockOwner(lock) {
+  try {
+    const raw = fs.readFileSync(lock, 'utf8')
+    return raw.trim() ? JSON.parse(raw) : { empty: true }
+  } catch (e) {
+    return e.code === 'ENOENT' ? null : { empty: true }
+  }
+}
+// Pure: may a lock with this owner, last written at mtimeMs, be taken over now?
+export function lockTakeoverAllowed(owner, mtimeMs, now, { host = os.hostname(), alive = pidAlive } = {}) {
+  if (!owner) return false
+  if (owner.empty) return now - mtimeMs > LOCK_WRITE_WINDOW_MS
+  if (owner.host !== host) return false
+  return !alive(owner.pid)
+}
 export function withLock(runDir, fn) {
-  const lock = path.join(runDir, '.tournament.lock')
-  const deadline = Date.now() + 60000
-  for (;;) {
-    try {
-      fs.mkdirSync(lock)
-      break
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e
+  const lock = path.join(runDir, LOCK_FILE)
+  const token = crypto.randomBytes(12).toString('hex')
+  const deadline = Date.now() + LOCK_WAIT_MS
+  // The lock file is born complete: the owner is written to a private file first and hard-linked into place
+  // (link fails with EEXIST like O_EXCL does), so no other process ever sees it empty (round 2, finding 3).
+  const mine = `${lock}.${process.pid}-${token}`
+  fs.writeFileSync(mine, JSON.stringify({ pid: process.pid, host: os.hostname(), token, at: new Date().toISOString(), cmd: process.argv.slice(2, 5).join(' ') }), { mode: 0o600 })
+  try {
+    for (;;) {
       try {
-        if (Date.now() - fs.statSync(lock).mtimeMs > STALE_MS) {
-          fs.rmSync(lock, { recursive: true, force: true })
-          continue
-        }
+        fs.linkSync(mine, lock)
+        break
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw e
+      }
+      const owner = readLockOwner(lock)
+      let mtimeMs
+      try {
+        mtimeMs = fs.statSync(lock).mtimeMs
       } catch {
         continue
       }
-      if (Date.now() > deadline) throw new vd.VdError(`tournament.json is locked by another process (${lock})`, 75)
-      Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+      if (lockTakeoverAllowed(owner, mtimeMs, Date.now())) {
+        const away = `${lock}.stale-${process.pid}-${token}`
+        try {
+          fs.renameSync(lock, away)
+        } catch {
+          continue // another breaker won the rename
+        }
+        // What was moved must be the dead holder we judged. If another breaker replaced it in between with a
+        // live lock (ABA), put that one back; if the slot was taken again meanwhile, that lock stays and the
+        // moved one is dropped — a two-breaker race on a dead holder, logged, not prevented.
+        const moved = readLockOwner(away)
+        if (moved && owner && moved.token !== owner.token) {
+          try {
+            fs.linkSync(away, lock)
+          } catch {
+            process.stderr.write(`vd-tournament: lock race while breaking a dead holder's lock (${lock})\n`)
+          }
+        }
+        fs.rmSync(away, { force: true })
+        continue
+      }
+      if (Date.now() > deadline) {
+        const who = owner && !owner.empty ? `pid ${owner.pid} on ${owner.host} since ${owner.at} (${owner.cmd})` : 'an unreadable lock file'
+        throw new vd.VdError(`tournament.json is locked by ${who} — wait for it; remove ${lock} only if that process is gone`, 75)
+      }
+      sleepMs(50)
     }
+  } finally {
+    fs.rmSync(mine, { force: true })
   }
   try {
     return fn()
   } finally {
-    fs.rmSync(lock, { recursive: true, force: true })
+    const owner = readLockOwner(lock)
+    if (owner && owner.token === token) fs.rmSync(lock, { force: true })
   }
 }
 
@@ -112,9 +181,30 @@ function stagingFile(runDir) {
   const root = process.env.VD_STAGING_STORE || path.join(os.homedir(), '.agent-collab-kit', 'vd-staging')
   return path.join(root, `${crypto.createHash('sha256').update(path.resolve(runDir)).digest('hex').slice(0, 24)}.json`)
 }
+// The recorded path is read back from a file, and collect copies from it and removes it recursively — so it
+// is trusted only if it really is one of our staging directories: a directory directly under the temp root,
+// named vd-stage-*, not a symlink, owned by this user (Codex review 16.10.2026, round 2, finding 1).
+export function stagingProblem(dir) {
+  if (typeof dir !== 'string' || !path.isAbsolute(dir)) return 'not an absolute path'
+  let real, st
+  try {
+    st = fs.lstatSync(dir)
+    real = fs.realpathSync(dir)
+  } catch {
+    return 'does not exist'
+  }
+  if (!st.isDirectory() || st.isSymbolicLink()) return 'not a directory'
+  if (path.dirname(real) !== fs.realpathSync(os.tmpdir()) || !/^vd-stage-[A-Za-z0-9]+$/.test(path.basename(real))) return 'not a vd-stage-* directory of the temp root'
+  if (typeof process.getuid === 'function' && st.uid !== process.getuid()) return 'not owned by this user'
+  return null
+}
 export function getStaging(runDir, phase, agent) {
   const f = stagingFile(runDir)
-  return fs.existsSync(f) ? (readJson(f)[`${phase}/${agent}`] || null) : null
+  const dir = fs.existsSync(f) ? readJson(f)[`${phase}/${agent}`] || null : null
+  if (!dir) return null
+  const why = stagingProblem(dir)
+  if (why) throw new vd.VdError(`the staging directory recorded for ${agent} in ${phase} is not trusted (${why}): ${dir}`, 65)
+  return dir
 }
 function setStaging(runDir, phase, agent, dir) {
   const f = stagingFile(runDir)
@@ -122,7 +212,9 @@ function setStaging(runDir, phase, agent, dir) {
   const all = fs.existsSync(f) ? readJson(f) : {}
   if (dir) all[`${phase}/${agent}`] = dir
   else delete all[`${phase}/${agent}`]
-  fs.writeFileSync(f, JSON.stringify(all, null, 2) + '\n', { mode: 0o600 })
+  const tmp = `${f}.tmp-${process.pid}`
+  fs.writeFileSync(tmp, JSON.stringify(all, null, 2) + '\n', { mode: 0o600 })
+  fs.renameSync(tmp, f)
 }
 
 function assertTournament(state) {
@@ -139,7 +231,8 @@ function buildBriefUnlocked(runDir, state, { devices, designBrief, competitors =
   if (t && Object.keys(t.phases).length) throw new vd.VdError('the brief is locked: a phase already began on it — start a new run to change the inputs', 1)
   for (const c of competitors) if (!AGENT_RE.test(c) || c === 'hybrid') throw new vd.VdError(`competitor id '${c}' is not valid`, 64)
   if (new Set(competitors).size !== competitors.length || competitors.length < 2) throw new vd.VdError('a tournament needs at least two distinct competitors', 64)
-  if (!devices.length) throw new vd.VdError('at least one device (name:WxH)', 64)
+  // One size: a tournament chooses a style; other sizes are the later adaptation of the chosen concept.
+  if (devices.length !== 1) throw new vd.VdError(`a tournament draws one device size (got ${devices.length}) — other sizes come when the chosen concept is adapted`, 64)
   const ctx = path.join(runDir, 'context.md')
   if (!fs.existsSync(ctx)) throw new vd.VdError(`${ctx} missing — the lead writes the screen context first`, 66)
   if (!designBrief || !fs.existsSync(designBrief)) throw new vd.VdError('design brief missing (--design-brief FILE: the app-wide design context every competitor gets)', 66)
@@ -261,28 +354,19 @@ function fill(template, vars) {
   return template.replace(/\{\{([A-Z_]+)\}\}/g, (m, k) => (k in vars ? String(vars[k]) : m))
 }
 
-// The adaptive contract every competitor gets: the configurations the HTML is rendered and checked at, and
-// how the shared renderer tells the page which one it is.
-export function adaptiveText(matrix, task) {
-  if (!matrix || !matrix.length) return '(no device matrix in this brief — design for the device above)'
-  const rows = matrix
-    .filter((c) => c.capture !== 'n/a')
-    .map((c) => `- \`${c.id}\` ${c.label}: ${c.width}×${c.height} pt, ${c.class} width${c.type_scale && c.type_scale !== 1 ? `, Dynamic Type ×${c.type_scale}` : ''}, safe top ${c.safe ? c.safe.top : 0} / bottom ${c.safe ? c.safe.bottom : 0}${c.hinge && c.hinge.applies === 'active' ? `, FOLD: ${c.hinge.axis} band ${c.hinge.width} pt at ${c.hinge.at} pt` : ''}${c.mandatory ? '' : ' (advisory)'}`)
-  const na = matrix.filter((c) => c.capture === 'n/a').map((c) => `\`${c.id}\` — ${c.capture_reason}`)
-  const contract = [
-    'Your ONE HTML document is rendered by the shared browser at EVERY configuration below and its layout is measured there: controls off-screen, overlapping, smaller than 44 pt, under the status bar or home indicator, text clipped, anything on an active fold. A static mockup that only works at one size fails the others.',
-    'The renderer sets, before your CSS runs: `<html data-vd-config="<id>" data-vd-class="compact|regular" [data-vd-hinge data-vd-hinge-axis="horizontal|vertical"]>` and CSS variables `--vd-width`, `--vd-height`, `--vd-type-scale` (multiply your font sizes by it), `--vd-safe-top`, `--vd-safe-bottom`, `--vd-hinge-at`, `--vd-hinge-width`. Size `body` from `--vd-width`/`--vd-height` and adapt with CSS (`[data-vd-class=regular]`, `@media (min-width: …)`), never with the configuration id as a device name.',
-    'Mark custom tappable elements `data-vd-control`; a visually small control with a larger hit area: `data-vd-hit-width`/`data-vd-hit-height` (points). Map or media layers that may run under the fold or the bars: `data-vd-span` / `data-vd-safe="ignore"` on that layer only — never on controls or text. System chrome that does not follow Dynamic Type (the status bar, a map SDK logo): `data-vd-system`. Every other text scales with `--vd-type-scale` — at accessibility sizes it is measured.',
-    'The product decides by available space and capabilities (size class, container size, ReservedRegion), not by device model. On the Duo inner display decide whether extra space improves the screen (e.g. map + detail, map + media) — one column is a valid answer if you say why; no separate layout per posture.'
-  ]
-  const ask = task === 'review' ? 'Judge each concept at every configuration (its per-configuration renders are listed with it) and fill the adaptive scores and `adaptive_issues`.' : 'Fill `adaptive` completely, with one `per_configuration` entry per configuration id below.'
-  return [...contract, '', 'Configurations:', ...rows, ...(na.length ? ['', 'Not applicable to this product: ' + na.join('; ')] : []), '', ask].join('\n')
+// Style first, adaptation after (owner, 16.10.2026): a tournament chooses a style, and adapting the chosen
+// one to other sizes is a later stage. Competitors draw one device size and only name how hard their style
+// will be to adapt (`adaptive_risk`); nothing is rendered or checked for it, and it gates nothing.
+export function adaptiveText(task) {
+  const why = 'Adaptation to other sizes (small and large phones, accessibility text sizes, a wide or folding display) is designed AFTER the owner chooses a style, for the chosen concept only. Do not design it now and do not spend the HTML on it.'
+  if (task === 'review') return `${why}\nFor each concept judge only whether its \`adaptive_risk\` is honest, in \`adaptive_risk_check\`: name the part of the style that will be harder to adapt than the author says, and at which size, or say the note is fair.`
+  return `${why}\nFill \`adaptive_risk\`: \`level\` low | medium | high and a one- or two-sentence \`note\` naming which part of THIS style is at risk and at which size — e.g. a dense horizontal strip that cannot hold accessibility text sizes. The owner reads it when choosing; it is not a score and not a gate.`
 }
 
 const schemaFor = (task) => (task === 'review' ? 'tournament-review.schema.json' : 'tournament-concept.schema.json')
 
 // Prepare one participant: staging directory, prompt, image list. Returns what tournament.sh needs.
-function stageBeginUnlocked(runDir, state, phase, agent, { schemaDir, projectContext = '', model, vendor }) {
+function stageBeginUnlocked(runDir, state, phase, agent, { schemaDir, projectContext = '', model, vendor, launch = null }) {
   assertTournament(state)
   if (state.cancelled) throw new vd.VdError(`run cancelled: ${state.cancelled.reason}`, 1)
   const bp = briefProblem(runDir)
@@ -298,6 +382,9 @@ function stageBeginUnlocked(runDir, state, phase, agent, { schemaDir, projectCon
   if (p.status === 'unavailable') throw new vd.VdError(`${agent} was marked unavailable for ${phase}: ${p.reason}`, 1)
   if (p.attempts >= MAX_ATTEMPTS) throw new vd.VdError(`${agent} failed ${phase} ${p.attempts} times — mark it unavailable (vd.mjs mark-unavailable) and collect`, 1)
   const brief = readJson(path.join(runDir, 'brief', 'brief.json'))
+  // A brief built with a device matrix (before 16.10.2026) asked for a full adaptive design in every reply;
+  // the reply schema no longer has it, so such a run cannot take new phases. Its collected concepts stay.
+  if (brief.matrix && brief.matrix.length) throw new vd.VdError('this run\'s brief carries a device matrix (built before "style first, adaptation after") — its concepts can still be compared and approved, but new phases need a new run', 1)
   const dev = brief.devices[0]
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-stage-'))
   fs.chmodSync(staging, 0o700)
@@ -321,7 +408,7 @@ function stageBeginUnlocked(runDir, state, phase, agent, { schemaDir, projectCon
     SKILLS: brief.skills
       ? `${bdir}/skills/INDEX.md — the design-skill package for this screen (domains: ${brief.skills.domains.join(', ')}; skills: ${brief.skills.skills.map((s) => s.id).join(', ')}). Read the index first and open the files whose topic your decisions depend on. The brief and the project's design system win over any skill. Name what you relied on in \`skills_used\`.`
       : '(no design-skill package in this brief — leave `skills_used` empty)',
-    ADAPTIVE: adaptiveText(brief.matrix, task)
+    ADAPTIVE: adaptiveText(task)
   }
   const describe = (author, r) => {
     const d = conceptDir(runDir, author, r)
@@ -355,7 +442,7 @@ function stageBeginUnlocked(runDir, state, phase, agent, { schemaDir, projectCon
   fs.writeFileSync(path.join(staging, 'images.txt'), images.join('\n') + '\n')
   setStaging(runDir, phase, agent, staging)
   delete p.staging
-  Object.assign(p, { status: 'running', attempts: p.attempts + 1, vendor: vendor || agent, model: model || '', started_at: new Date().toISOString(), finished_at: null, brief_sha256: brief.sha256, reason: null })
+  Object.assign(p, { status: 'running', attempts: p.attempts + 1, vendor: vendor || agent, model: model || '', started_at: new Date().toISOString(), finished_at: null, brief_sha256: brief.sha256, reason: null, launch })
   writeT(runDir, t)
   return { staging, prompt: path.join(staging, 'prompt.md'), images, schema: schemaFile, raw: path.join(staging, 'raw.json'), log: path.join(staging, 'agent.log') }
 }
@@ -405,41 +492,56 @@ export function isolationHits(text, { runDir, runId, agent, staging }) {
   return [...hits].sort()
 }
 
-function stageFinishUnlocked(runDir, state, phase, agent, { schemaDir, rc = 0, render, reason = null }) {
+// Finishing a participant has three steps, and only the first and the last hold the lock:
+//   1. claim (locked): the participant is running, nobody else is finishing it; record who finishes it now;
+//   2. prepare (unlocked): parse the reply, validate it, render the HTML and scan the log — all inside the
+//      participant's private staging directory, which no other participant writes; a render may take minutes;
+//   3. commit (locked): the participant is still the one claimed in step 1 (same attempt, not aborted in
+//      between), and its outcome is written.
+function stageFinishClaimUnlocked(runDir, state, phase, agent) {
   assertTournament(state)
   const t = readT(runDir)
-  const { task, round } = parsePhase(phase)
   const p = t.phases[phase] && t.phases[phase].participants[agent]
   if (!p || p.status !== 'running') throw new vd.VdError(`${agent} is not running ${phase}`, 1)
+  if (p.finishing && p.finishing.host === os.hostname() && pidAlive(p.finishing.pid)) throw new vd.VdError(`${agent} ${phase} is already being finished by pid ${p.finishing.pid} since ${p.finishing.at}`, 1)
   const staging = getStaging(runDir, phase, agent)
   if (!staging) throw new vd.VdError(`no staging directory recorded for ${agent} in ${phase}`, 66)
-  const fail = (why) => {
-    Object.assign(p, { status: 'failed', reason: why, finished_at: new Date().toISOString() })
-    writeT(runDir, t)
-    return { ok: false, reason: why }
-  }
+  p.finishing = { pid: process.pid, host: os.hostname(), at: new Date().toISOString(), token: crypto.randomBytes(8).toString('hex') }
+  writeT(runDir, t)
+  return { staging, attempts: p.attempts, started_at: p.started_at, vendor: p.vendor, brief_sha256: p.brief_sha256, finishing: p.finishing.token }
+}
+
+// Step 2: the outcome — { fields } to write on the participant. Writes only into the staging directory.
+export function stageFinishPrepare(runDir, state, phase, agent, claim, { schemaDir, rc = 0, render, reason = null }) {
+  const { task, round } = parsePhase(phase)
+  const staging = claim.staging
+  const fields = {}
+  const fail = (why) => ({ ok: false, reason: why, fields: { ...fields, status: 'failed', reason: why } })
   if (rc !== 0) return fail(reason || `agent exited ${rc}`)
   const rawFile = path.join(staging, 'raw.json')
   if (!fs.existsSync(rawFile)) return fail('no reply (raw.json missing)')
   const rawText = fs.readFileSync(rawFile, 'utf8')
   let reply
   try {
-    reply = extractReply(rawText, p.vendor)
+    reply = extractReply(rawText, claim.vendor)
   } catch (e) {
     return fail(e.message)
   }
   const errors = vd.validateSchema(reply, vd.loadSchema(schemaDir, schemaFor(task)))
   if (errors.length) return fail(`reply does not match ${schemaFor(task)}: ${errors.slice(0, 4).join('; ')}`)
+  // The schema keeps to what every vendor's structured output accepts; an empty risk note is refused here.
+  if (task !== 'review' && !String(reply.adaptive_risk.note).trim()) return fail('adaptive_risk.note is empty — name which part of the style is at risk and at which size')
   // The launched model is the record; what the reply says about itself is kept beside it, not over it.
-  p.reply_model = reply.model || ''
-  p.skills = skillsEvidence(runDir, staging, reply)
+  fields.reply_model = reply.model || ''
+  fields.skills = skillsEvidence(runDir, staging, reply)
   if (task === 'review') {
-    const want = reviewTargets(t, phase, agent).map((x) => x.author).sort()
+    const want = reviewTargets(readT(runDir), phase, agent).map((x) => x.author).sort()
     const got = reply.reviews.map((r) => r.author).sort()
     if (JSON.stringify(want) !== JSON.stringify(got)) return fail(`reviews cover [${got.join(', ')}], the matrix assigns [${want.join(', ')}]`)
     for (const r of reply.reviews) {
       const bad = Object.entries(r.scores).find(([, v]) => v < 1 || v > 10)
       if (bad) return fail(`score ${bad[0]}=${bad[1]} outside 1..10`)
+      if (!String(r.adaptive_risk_check || '').trim()) return fail(`the review of ${r.author} leaves adaptive_risk_check empty — say whether the risk note is honest`)
     }
     fs.mkdirSync(path.join(staging, 'reviews'), { recursive: true })
     for (const r of reply.reviews) {
@@ -453,7 +555,7 @@ function stageFinishUnlocked(runDir, state, phase, agent, { schemaDir, rc = 0, r
     const d = path.join(staging, 'competitors', author, round)
     fs.mkdirSync(d, { recursive: true })
     const { html, ...spec } = reply
-    writeJsonAtomic(path.join(d, 'concept.json'), { agent, phase, round, brief_sha256: p.brief_sha256, ...spec })
+    writeJsonAtomic(path.join(d, 'concept.json'), { agent, phase, round, brief_sha256: claim.brief_sha256, ...spec })
     fs.writeFileSync(path.join(d, 'concept.html'), html)
     if (render) {
       try {
@@ -469,13 +571,35 @@ function stageFinishUnlocked(runDir, state, phase, agent, { schemaDir, rc = 0, r
     const prompt = fs.existsSync(path.join(staging, 'prompt.md')) ? fs.readFileSync(path.join(staging, 'prompt.md'), 'utf8') : ''
     // The prompt itself names the forbidden places; strip it before scanning so only what the agent did counts.
     const text = logs.map((f) => fs.readFileSync(f, 'utf8')).join('\n').split(prompt).join('')
-    p.isolation = { checked: logs.map((f) => path.basename(f)), hits: isolationHits(text, { runDir, runId: state.run_id, agent, staging }) }
+    fields.isolation = { checked: logs.map((f) => path.basename(f)), hits: isolationHits(text, { runDir, runId: state.run_id, agent, staging }) }
     // A first-round concept made after reading someone else's work is not independent: quarantined, not sealed.
-    if (p.isolation.hits.length) return fail(`isolation breach: the log names ${p.isolation.hits.join(', ')} — not independent, quarantined`)
+    if (fields.isolation.hits.length) return fail(`isolation breach: the log names ${fields.isolation.hits.join(', ')} — not independent, quarantined`)
   }
-  Object.assign(p, { status: 'sealed', finished_at: new Date().toISOString(), reason: null })
+  return { ok: true, isolation: fields.isolation || null, fields: { ...fields, status: 'sealed', reason: null } }
+}
+
+function stageFinishCommitUnlocked(runDir, phase, agent, claim, outcome) {
+  const t = readT(runDir)
+  const p = t.phases[phase] && t.phases[phase].participants[agent]
+  // Aborted, retried or finished by someone else while this one was rendering: its result is not this attempt's.
+  if (!p || p.status !== 'running' || p.attempts !== claim.attempts || p.started_at !== claim.started_at || !p.finishing || p.finishing.token !== claim.finishing) {
+    throw new vd.VdError(`${agent} ${phase} changed while it was being finished (now ${p ? p.status : 'gone'}, attempt ${p ? p.attempts : '-'}) — this result is discarded`, 1)
+  }
+  delete p.finishing
+  Object.assign(p, outcome.fields, { finished_at: new Date().toISOString() })
   writeT(runDir, t)
-  return { ok: true, isolation: p.isolation || null }
+  return outcome.ok ? { ok: true, isolation: outcome.isolation } : { ok: false, reason: outcome.reason }
+}
+
+export function stageFinish(runDir, state, phase, agent, opts) {
+  const claim = withLock(runDir, () => stageFinishClaimUnlocked(runDir, state, phase, agent))
+  let outcome
+  try {
+    outcome = stageFinishPrepare(runDir, state, phase, agent, claim, opts)
+  } catch (e) {
+    outcome = { ok: false, reason: `finishing failed: ${e.message}`, fields: { status: 'failed', reason: `finishing failed: ${e.message}` } }
+  }
+  return withLock(runDir, () => stageFinishCommitUnlocked(runDir, phase, agent, claim, outcome))
 }
 
 // Did the participant use the design-skill package? Two kinds of evidence, kept apart: what the reply says it
@@ -510,10 +634,15 @@ function stageRetryUnlocked(runDir, phase, agent, words) {
 }
 export const stageRetry = (runDir, ...a) => withLock(runDir, () => stageRetryUnlocked(runDir, ...a))
 
-function stageAbortUnlocked(runDir, phase, agent, why) {
+// `launch`: abort only the participant this launch began — tournament.sh's exit trap passes the token it gave
+// stage-begin, so a launch whose begin was refused (someone else is running it) never aborts the other one,
+// and a participant already finished is left as it is.
+function stageAbortUnlocked(runDir, phase, agent, why, { launch = null } = {}) {
   const t = readT(runDir)
   const p = t.phases[phase] && t.phases[phase].participants[agent]
   if (!p || p.status !== 'running') throw new vd.VdError(`${agent} is not running ${phase}`, 1)
+  if (launch && p.launch !== launch) throw new vd.VdError(`${agent} ${phase} is running another launch — not aborted`, 1)
+  delete p.finishing
   Object.assign(p, { status: 'failed', reason: `aborted: ${why}`, finished_at: new Date().toISOString() })
   writeT(runDir, t)
 }
@@ -619,6 +748,7 @@ export function writeConcepts(runDir, state, { schemaDir }) {
       authors: { concept: `${spec.agent}/${t.phases[conceptPhase(round)]?.participants[spec.agent]?.model || spec.model}` },
       source: { agent: a, round, rounds }
     }
+    if (spec.adaptive_risk) c.adaptive_risk = `${spec.adaptive_risk.level}: ${spec.adaptive_risk.note}`
     if (a === 'hybrid' && fs.existsSync(path.join(runDir, 'merge-H.json'))) c.merge_spec = 'merge-H.json'
     if (t.matrix && t.matrix.length) Object.assign(c, writeAdaptiveVerdict(runDir, t, c.id, d, spec))
     else if (t.adaptive_waiver) c.adaptive_note = `adaptive: waived by the owner — ${t.adaptive_waiver}`
@@ -790,7 +920,7 @@ export function tournamentView(runDir) {
   const reviews = fs.existsSync(path.join(runDir, 'reviews'))
     ? fs.readdirSync(path.join(runDir, 'reviews')).filter((f) => f.endsWith('.json')).sort().map((f) => {
         const r = readJson(path.join(runDir, 'reviews', f))
-        return { file: `reviews/${f}`, reviewer: r.reviewer, author: r.author, round: r.round, model: r.model, average: avg(Object.values(r.scores)), scores: r.scores, summary: r.summary, strengths: r.strengths, weaknesses: r.weaknesses, improvements: r.improvements, ux_regressions: r.ux_regressions, accessibility: r.accessibility, implementation_risks: r.implementation_risks, confidence: r.confidence, adaptive_issues: r.adaptive_issues || [] }
+        return { file: `reviews/${f}`, reviewer: r.reviewer, author: r.author, round: r.round, model: r.model, average: avg(Object.values(r.scores)), scores: r.scores, summary: r.summary, strengths: r.strengths, weaknesses: r.weaknesses, improvements: r.improvements, ux_regressions: r.ux_regressions, accessibility: r.accessibility, implementation_risks: r.implementation_risks, confidence: r.confidence, adaptive_issues: r.adaptive_issues || [], adaptive_risk_check: r.adaptive_risk_check || '' }
       })
     : []
   return { competitors, reviews, phases: Object.fromEntries(Object.entries(t.phases).map(([k, v]) => [k, { collected_at: v.collected_at }])), devices: t.devices, brief_sha256: t.brief_sha256, extra_rounds: t.extra_rounds, hybrids: t.hybrids }
@@ -942,7 +1072,6 @@ export function seriesCancel(root, id, reason) {
 
 export const buildBrief = (runDir, ...a) => withLock(runDir, () => buildBriefUnlocked(runDir, ...a))
 export const stageBegin = (runDir, ...a) => withLock(runDir, () => stageBeginUnlocked(runDir, ...a))
-export const stageFinish = (runDir, ...a) => withLock(runDir, () => stageFinishUnlocked(runDir, ...a))
 export const stageAbort = (runDir, ...a) => withLock(runDir, () => stageAbortUnlocked(runDir, ...a))
 export const markUnavailable = (runDir, ...a) => withLock(runDir, () => markUnavailableUnlocked(runDir, ...a))
 export const collect = (runDir, ...a) => withLock(runDir, () => collectUnlocked(runDir, ...a))

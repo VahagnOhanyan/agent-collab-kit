@@ -7,7 +7,8 @@
 // (VD_CHROME), so "rendered" here means "the shared render step ran and produced the file".
 
 import assert from 'node:assert/strict'
-import { spawnSync } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
+import crypto from 'node:crypto'
 import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
@@ -18,6 +19,7 @@ import * as vt from '../ui-review/vd-tournament.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 process.env.VD_STAGING_STORE = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-staging-store-'))
+process.env.VD_REVOCATIONS_FILE = path.join(fs.mkdtempSync(path.join(os.tmpdir(), 'vd-revocations-')), 'vd-revocations.jsonl')
 const uireview = path.join(here, '..', 'ui-review')
 const cli = path.join(uireview, 'vd.mjs')
 
@@ -64,18 +66,16 @@ function conceptReply(model, name, { html, extra = {}, response } = {}) {
       interactions: ['unchanged: drag sheet'],
       preserved: ['steps list'],
       behaviour_changes: extra.behaviour || [],
-      adaptive: ['small phones: one column'],
       accessibility: ['contrast 4.5'],
       risks: ['sheet detents']
     },
     html: html ?? `<!doctype html><html><body style="margin:0;position:relative;width:402px;height:874px;overflow:hidden"><div>${name}</div><img src="../../../brief/baseline-default.png">${'x'.repeat(300)}</body></html>`,
     response: response || { adopted: [], rejected: [], change_summary: [] },
     skills_used: extra.skills_used || [],
-    adaptive: extra.adaptive || adaptiveSpec()
+    adaptive_risk: extra.adaptive_risk || { level: 'medium', note: 'the step strip needs a second row at accessibility text sizes' }
   }
 }
-const adaptiveSpec = (configs = ['standard']) => ({ main_layout: 'm', compact_layout: 'c', expanded_layout: 'e', rearrangement: ['r'], typography_scaling: 't', sheet_adaptation: 's', navigation_adaptation: 'n', safe_area: 'sa', state_preservation: 'sp', foldable: { folded: 'f', unfolded: 'u', half_open: 'h', hinge_rule: 'hr' }, per_configuration: configs.map((c) => ({ config: c, layout: 'compact', notes: '' })) })
-const scores = (v = 7) => Object.fromEntries(['compact_usability', 'expanded_composition', 'dynamic_type', 'safe_areas', 'fold_awareness', 'navigation_consistency', 'gesture_conflicts', 'layout_stability', 'adaptation_quality', 'hierarchy', 'typography', 'spacing', 'premium', 'photography', 'map_overlays', 'ux_consistency', 'accessibility', 'platform', 'motion', 'feasibility', 'design_system'].map((k) => [k, v]))
+const scores = (v = 7) => Object.fromEntries(['hierarchy', 'typography', 'spacing', 'premium', 'photography', 'map_overlays', 'ux_consistency', 'accessibility', 'platform', 'motion', 'feasibility', 'design_system'].map((k) => [k, v]))
 function reviewEntry(author, v = 7) {
   return {
     author,
@@ -88,7 +88,7 @@ function reviewEntry(author, v = 7) {
     scores: scores(v),
     confidence: 'medium',
     summary: `${author} is solid`,
-    adaptive_issues: []
+    adaptive_risk_check: 'the note is fair'
   }
 }
 
@@ -108,9 +108,9 @@ function tournamentAtBrief(r, { competitors } = {}) {
   fs.writeFileSync(path.join(dir, 'baseline-default.png'), 'png')
   fs.writeFileSync(path.join(dir, 'context.md'), '# Trip detail\nMUST PRESERVE: steps\n')
   const db = path.join(r, 'design-brief.md')
-  fs.writeFileSync(db, '# Aweiro design brief\n')
+  fs.writeFileSync(db, '# my-app design brief\n')
   ok(run(r, 'mark', dir, 'capture', 'done'))
-  ok(run(r, 'brief', dir, '--design-brief', db, '--device', 'iPhone 17e:402x874', '--device', 'Pro Max:440x956', '--domains', 'none', '--matrix', 'none', '--adaptive-waiver', 'test fixture without a device matrix', ...(competitors ? ['--competitors', competitors] : [])))
+  ok(run(r, 'brief', dir, '--design-brief', db, '--device', 'iPhone 17e:402x874', '--domains', 'none', ...(competitors ? ['--competitors', competitors] : [])))
   ok(run(r, 'mark', dir, 'brief', 'done'))
   return dir
 }
@@ -217,7 +217,7 @@ test('sealing: a finished concept stays outside the run until every competitor f
   ok(run(r, 'stage-finish', dir, 'compete-r0', 'gemini'))
   const c2 = run(r, 'collect', dir, 'compete-r0')
   ok(c2)
-  for (const a of vt.COMPETITORS) for (const f of ['concept.json', 'concept.html', 'concept.html.png', 'concept.Pro-Max.png']) assert.ok(fs.existsSync(path.join(dir, 'competitors', a, 'r0', f)), `${a}/${f}`)
+  for (const a of vt.COMPETITORS) for (const f of ['concept.json', 'concept.html', 'concept.html.png']) assert.ok(fs.existsSync(path.join(dir, 'competitors', a, 'r0', f)), `${a}/${f}`)
   assert.ok(!fs.existsSync(first.begin.staging), 'staging removed after collect')
   const concepts = vd.readConcepts(dir)
   assert.deepEqual(concepts.concepts.map((c) => `${c.id}:${c.source.agent}:${c.source.round}`), ['C:claude:r0', 'X:codex:r0', 'G:gemini:r0'])
@@ -538,7 +538,7 @@ test('consistency compares the approved concepts of different screens and propos
   fs.writeFileSync(path.join(b, 'baseline-default.png'), 'png')
   fs.writeFileSync(path.join(b, 'context.md'), 'feed')
   ok(run(r, 'mark', b, 'capture', 'done'))
-  ok(run(r, 'brief', b, '--design-brief', path.join(r, 'design-brief.md'), '--device', 'p:402x874', '--domains', 'none', '--matrix', 'none', '--adaptive-waiver', 'test fixture without a device matrix', '--competitors', 'claude,codex'))
+  ok(run(r, 'brief', b, '--design-brief', path.join(r, 'design-brief.md'), '--device', 'p:402x874', '--domains', 'none', '--competitors', 'claude,codex'))
   for (const ag of ['claude', 'codex']) play(r, b, 'compete-r0', ag, conceptReply('m', ag, { extra: { radius: '32', title: '28 semibold' } }))
   ok(run(r, 'collect', b, 'compete-r0'))
   ok(run(r, 'mark', b, 'brief', 'done'))
@@ -592,4 +592,200 @@ test('the tournament schemas follow strict structured-output rules, and every pr
     const text = fs.readFileSync(path.join(uireview, `tournament-${t}.prompt.md`), 'utf8')
     for (const m of text.matchAll(/\{\{([A-Z_]+)\}\}/g)) assert.ok(known.has(m[1]), `${t}: {{${m[1]}}}`)
   }
+})
+
+// ---------- style first: the adaptive risk note ----------
+
+test('a concept must name its adaptive risk: a missing note or an empty one fails the reply', () => {
+  const r = root()
+  const dir = tournamentAtBrief(r)
+  const { adaptive_risk, ...noRisk } = conceptReply('claude-model', 'claude concept')
+  assert.ok(adaptive_risk)
+  const a = play(r, dir, 'compete-r0', 'claude', noRisk).finish
+  assert.equal(a.code, 1)
+  assert.match(a.out, /missing 'adaptive_risk'/)
+  const b = play(r, dir, 'compete-r0', 'codex', conceptReply('codex-model', 'codex concept', { extra: { adaptive_risk: { level: 'low', note: '  ' } } })).finish
+  assert.equal(b.code, 1)
+  assert.match(b.out, /adaptive_risk\.note is empty/)
+  const c = play(r, dir, 'compete-r0', 'gemini', conceptReply('gemini-model', 'gemini concept', { extra: { adaptive_risk: { level: 'severe', note: 'x' } } })).finish
+  assert.equal(c.code, 1)
+  assert.match(c.out, /not one of low, medium, high/)
+})
+
+test('the adaptive risk reaches concepts.json, the preview and the style approval text, and is part of what is approved', () => {
+  const r = root()
+  const dir = tournamentAtRefine(r)
+  ok(run(r, 'preview', dir))
+  ok(run(r, 'mark', dir, 'review', 'done'))
+  const C = JSON.parse(fs.readFileSync(path.join(dir, 'concepts.json'), 'utf8')).concepts.find((c) => c.id === 'C')
+  assert.equal(C.adaptive_risk, 'medium: the step strip needs a second row at accessibility text sizes')
+  assert.equal(C.adaptive_file, undefined)
+  const html = fs.readFileSync(path.join(dir, 'preview.html'), 'utf8')
+  assert.match(html, /the step strip needs a second row/)
+  assert.match(html, /Риск адаптивности/)
+  const s = run(r, 'approval-request', dir, 'C')
+  assert.equal(s.code, 0, s.out)
+  assert.match(s.out.trim(), /^visual-design: approve the style of concept C@v\d+ .* — artifacts sha256:[0-9a-f]{64} — adaptive risk medium$/)
+  // The note is in the fingerprinted words: softening it after the request is a different concept.
+  const fp = vd.readState(dir).approval.fingerprint
+  assert.notEqual(vd.conceptFingerprint(dir, { ...C, adaptive_risk: 'low: fine' }), fp)
+})
+
+test('reviews judge only whether the risk note is honest; the adaptive score axes are gone', () => {
+  const r = root()
+  const dir = tournamentAtCompete(r)
+  const b = run(r, 'stage-begin', dir, 'review-r0', 'claude', '--vendor', 'codex', '--model', 'm')
+  ok(b)
+  const p = fs.readFileSync(JSON.parse(b.out).prompt, 'utf8')
+  assert.match(p, /judge only whether its `adaptive_risk` is honest/)
+  const s = JSON.parse(fs.readFileSync(path.join(uireview, 'tournament-review.schema.json'), 'utf8'))
+  const it = s.properties.reviews.items
+  for (const k of ['compact_usability', 'dynamic_type', 'fold_awareness', 'adaptation_quality']) assert.ok(!it.properties.scores.required.includes(k), k)
+  assert.ok(it.required.includes('adaptive_risk_check'))
+})
+
+// ---------- the run lock (Codex review 16.10.2026, finding 9) ----------
+
+test('the lock is taken over only from a dead holder of this host — never because it is old', () => {
+  const now = Date.now()
+  const old = now - 3600e3
+  const host = os.hostname()
+  const alive = () => true
+  const dead = () => false
+  assert.equal(vt.lockTakeoverAllowed({ pid: 1, host }, old, now, { alive }), false, 'old but alive')
+  assert.equal(vt.lockTakeoverAllowed({ pid: 1, host }, now, now, { alive: dead }), true, 'dead holder')
+  assert.equal(vt.lockTakeoverAllowed({ pid: 1, host: 'other-host' }, old, now, { alive: dead }), false, 'another host')
+  assert.equal(vt.lockTakeoverAllowed({ empty: true }, now - 1000, now), false, 'still writing its name')
+  assert.equal(vt.lockTakeoverAllowed({ empty: true }, old, now), true, 'never wrote its name')
+  assert.equal(vt.lockTakeoverAllowed(null, old, now), false)
+})
+
+test('a live holder keeps the lock however old it is; a dead holder\'s lock is taken over', () => {
+  const r = root()
+  const dir = tournamentAtBrief(r)
+  const lock = path.join(dir, vt.LOCK_FILE)
+  const sleeper = spawn('sleep', ['30'])
+  try {
+    fs.writeFileSync(lock, JSON.stringify({ pid: sleeper.pid, host: os.hostname(), token: 'theirs', at: '2026-10-16T00:00:00Z', cmd: 'stage-finish' }))
+    const old = new Date(Date.now() - 3600e3)
+    fs.utimesSync(lock, old, old)
+    const x = spawnSync(process.execPath, [cli, 'mark-unavailable', dir, 'compete-r0', 'gemini', 'quota'], { cwd: r, encoding: 'utf8', env: { ...process.env, VD_ROOT: r, VD_LOCK_WAIT_MS: '300' } })
+    assert.equal(x.status, 75, x.stderr)
+    assert.match(x.stderr, new RegExp(`locked by pid ${sleeper.pid}`))
+    assert.equal(JSON.parse(fs.readFileSync(lock, 'utf8')).token, 'theirs', 'the live holder\'s lock is untouched')
+  } finally {
+    sleeper.kill('SIGKILL')
+  }
+  const gone = spawnSync(process.execPath, ['-e', 'process.exit(0)'])
+  fs.writeFileSync(lock, JSON.stringify({ pid: gone.pid, host: os.hostname(), token: 'dead', at: 'x', cmd: 'x' }))
+  ok(run(r, 'mark-unavailable', dir, 'compete-r0', 'gemini', 'quota'))
+  assert.ok(!fs.existsSync(lock))
+})
+
+test('release removes only the holder\'s own lock', () => {
+  const r = root()
+  const dir = tournamentAtBrief(r)
+  const lock = path.join(dir, vt.LOCK_FILE)
+  vt.withLock(dir, () => {
+    assert.equal(vt.readLockOwner(lock).pid, process.pid)
+    fs.writeFileSync(lock, JSON.stringify({ pid: process.pid, host: os.hostname(), token: 'someone-else' }))
+  })
+  assert.equal(JSON.parse(fs.readFileSync(lock, 'utf8')).token, 'someone-else')
+})
+
+test('a render runs outside the lock; a participant aborted while it rendered is not sealed by the late result', () => {
+  const r = root()
+  const dir = tournamentAtBrief(r)
+  const begin = JSON.parse(run(r, 'stage-begin', dir, 'compete-r0', 'claude', '--vendor', 'codex', '--model', 'm').out)
+  fs.writeFileSync(begin.raw, JSON.stringify(conceptReply('m', 'claude concept')))
+  let lockedDuringRender = null
+  const render = (html, d) => {
+    lockedDuringRender = fs.existsSync(path.join(dir, vt.LOCK_FILE))
+    // The owner stops the participant while its render is still running.
+    vt.stageAbort(dir, 'compete-r0', 'claude', 'owner stopped it')
+    fs.writeFileSync(path.join(d, 'concept.html.png'), 'png')
+  }
+  assert.throws(() => vt.stageFinish(dir, vd.readState(dir), 'compete-r0', 'claude', { schemaDir: uireview, render }), /changed while it was being finished/)
+  assert.equal(lockedDuringRender, false)
+  const p = vt.readT(dir).phases['compete-r0'].participants.claude
+  assert.equal(p.status, 'failed')
+  assert.match(p.reason, /aborted: owner stopped it/)
+  assert.equal(p.finishing, undefined)
+})
+
+test('a second finisher of the same participant is refused while the first is alive', () => {
+  const r = root()
+  const dir = tournamentAtBrief(r)
+  const begin = JSON.parse(run(r, 'stage-begin', dir, 'compete-r0', 'codex', '--vendor', 'codex', '--model', 'm').out)
+  fs.writeFileSync(begin.raw, JSON.stringify(conceptReply('m', 'codex concept')))
+  let second = null
+  const render = (html, d) => {
+    second = run(r, 'stage-finish', dir, 'compete-r0', 'codex')
+    fs.writeFileSync(path.join(d, 'concept.html.png'), 'png')
+  }
+  const res = vt.stageFinish(dir, vd.readState(dir), 'compete-r0', 'codex', { schemaDir: uireview, render })
+  assert.equal(res.ok, true)
+  assert.equal(second.code, 1)
+  assert.match(second.out, /already being finished by pid/)
+  assert.equal(vt.readT(dir).phases['compete-r0'].participants.codex.status, 'sealed')
+})
+
+// ---------- Codex review round 2 (16.10.2026) ----------
+
+test('a tampered staging record cannot make collect remove an arbitrary directory', () => {
+  const r = root()
+  const dir = tournamentAtBrief(r, { competitors: 'claude,codex' })
+  const victim = fs.mkdtempSync(path.join(os.tmpdir(), 'vt-victim-'))
+  fs.writeFileSync(path.join(victim, 'precious.txt'), 'keep me')
+  run(r, 'stage-begin', dir, 'compete-r0', 'claude', '--vendor', 'codex', '--model', 'm')
+  run(r, 'mark-unavailable', dir, 'compete-r0', 'codex', 'quota')
+  const store = path.join(process.env.VD_STAGING_STORE, `${crypto.createHash('sha256').update(path.resolve(dir)).digest('hex').slice(0, 24)}.json`)
+  assert.ok(vt.getStaging(dir, 'compete-r0', 'claude'))
+  const rec = JSON.parse(fs.readFileSync(store, 'utf8'))
+  rec['compete-r0/claude'] = victim
+  fs.writeFileSync(store, JSON.stringify(rec))
+  ok(run(r, 'stage-abort', dir, 'compete-r0', 'claude', 'test'))
+  ok(run(r, 'mark-unavailable', dir, 'compete-r0', 'claude', 'test'))
+  // collect removes a non-sealed participant's staging directory — the tampered one here.
+  const c = run(r, 'collect', dir, 'compete-r0')
+  assert.notEqual(c.code, 0)
+  assert.match(c.out, /not trusted/)
+  assert.equal(fs.readFileSync(path.join(victim, 'precious.txt'), 'utf8'), 'keep me')
+  assert.match(vt.stagingProblem(victim) || '', /not a vd-stage-\* directory/)
+})
+
+test('a new tournament draws exactly one device size', () => {
+  const r = root()
+  const dir = run(r, 'init', 'trip-detail', '--mode', 'tournament').out.trim()
+  fs.writeFileSync(path.join(dir, 'baseline-default.png'), 'png')
+  fs.writeFileSync(path.join(dir, 'context.md'), 'c')
+  fs.writeFileSync(path.join(r, 'db.md'), 'b')
+  ok(run(r, 'mark', dir, 'capture', 'done'))
+  const x = run(r, 'brief', dir, '--design-brief', path.join(r, 'db.md'), '--device', 'a:402x874', '--device', 'b:440x956', '--domains', 'none')
+  assert.equal(x.code, 64)
+  assert.match(x.out, /draws one device size \(got 2\)/)
+})
+
+test('a risk note dropped from concepts.json after collect refuses the style approval request', () => {
+  const r = root()
+  const dir = tournamentAtRefine(r)
+  ok(run(r, 'preview', dir))
+  ok(run(r, 'mark', dir, 'review', 'done'))
+  const f = path.join(dir, 'concepts.json')
+  const doc = JSON.parse(fs.readFileSync(f, 'utf8'))
+  delete doc.concepts.find((c) => c.id === 'C').adaptive_risk
+  fs.writeFileSync(f, JSON.stringify(doc))
+  const x = run(r, 'approval-request', dir, 'C')
+  assert.equal(x.code, 1)
+  assert.match(x.out, /no adaptive risk note/)
+})
+
+test('a review with an empty adaptive_risk_check is refused', () => {
+  const r = root()
+  const dir = tournamentAtCompete(r)
+  const t = vt.readT(dir)
+  const targets = vt.reviewTargets(t, 'review-r0', 'claude').map((x) => ({ ...reviewEntry(x.author), adaptive_risk_check: '  ' }))
+  const res = play(r, dir, 'review-r0', 'claude', { model: 'm', skills_used: [], reviews: targets }).finish
+  assert.equal(res.code, 1)
+  assert.match(res.out, /adaptive_risk_check empty/)
 })

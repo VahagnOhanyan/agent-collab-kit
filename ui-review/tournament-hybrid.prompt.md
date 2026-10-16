@@ -6,7 +6,7 @@ You are **{{AGENT}}**, asked by the owner to build a HYBRID concept for one scre
 ## Design knowledge (same package for every competitor)
 {{SKILLS}}
 
-## Adaptive design (mandatory)
+## Adaptability — a risk note, not a design
 {{ADAPTIVE}}
 
 ## Inputs

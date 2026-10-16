@@ -29,7 +29,7 @@ function run(rootDir, ...args) {
   const r = spawnSync(process.execPath, [cli, ...args], {
     cwd: rootDir,
     encoding: 'utf8',
-    env: { ...process.env, VD_ROOT: rootDir, VD_APPROVALS_DIR: path.join(rootDir, '.collab', 'approvals') }
+    env: { ...process.env, VD_ROOT: rootDir, VD_APPROVALS_DIR: path.join(rootDir, '.collab', 'approvals'), VD_REVOCATIONS_FILE: path.join(rootDir, 'revocations.jsonl') }
   })
   return { code: r.status, out: (r.stdout || '') + (r.stderr || '') }
 }
@@ -196,7 +196,7 @@ test('approval gate: granted for the exact concept and fingerprint opens it; lat
   const r = root()
   const dir = runAtReview(r)
   const summary = requestAndLink(r, dir, 'B')
-  assert.match(summary, /^visual-design: implement concept B@v1 \(Premium\) of run trip-detail\/.+ — artifacts sha256:[0-9a-f]{16}$/)
+  assert.match(summary, /^visual-design: approve the style of concept B@v1 \(Premium\) of run trip-detail\/.+ — artifacts sha256:[0-9a-f]{64}$/)
   grant(r, 'apr_test_1', summary)
   assert.equal(run(r, 'check-approval', dir).code, 0)
   assert.equal(run(r, 'mark', dir, 'approval', 'done').code, 0)
@@ -597,4 +597,161 @@ test('a critic that writes ids as B@v1 is read as B, so its refinements can be a
   assert.equal(x.code, 0, x.out)
   const refines = vd.readRefines(dir, uireview)
   assert.equal(refines.codex.pick.borrow[0].from_concept_id, 'C')
+})
+
+// ---------- revocation journal and the spec approval (Codex review 16.10.2026, findings 7 and 8) ----------
+
+// A run with the style of B approved and a final spec.json; returns the spec approval's summary (not granted).
+function runAtSpec(r) {
+  const dir = runAtReview(r)
+  grant(r, 'apr_style', requestAndLink(r, dir, 'B', 'apr_style'))
+  assert.equal(run(r, 'mark', dir, 'approval', 'done').code, 0)
+  const st = vd.readState(dir)
+  json(dir, 'spec.json', {
+    spec_version: 1, run_id: st.run_id, concept_id: 'B', concept_version: 1, concept_fingerprint: st.approval.fingerprint, screen: 'trip-detail',
+    tokens: { color: [], typography: [{ role: 'title', token: 'TravelTypography.cardTitle', new: false, reason: '' }], spacing: [], radius: [], elevation: [] },
+    components: [], layout: { hierarchy: [], constraints: [], safe_area: 'x', responsive: [] }, interactions: [], motion: [],
+    accessibility: { contrast: 'x', dynamic_type: 'x', hit_targets: 'x', voiceover: [], reduce_motion: 'x' },
+    assets: [], behaviour_changes: [], design_system_changes: []
+  })
+  assert.equal(run(r, 'mark', dir, 'spec', 'done').code, 0)
+  return dir
+}
+
+test('implement needs a second grant for the exact spec.json; the style grant alone does not open it', () => {
+  const r = root()
+  const dir = runAtSpec(r)
+  let x = run(r, 'mark', dir, 'implement', 'running')
+  assert.equal(x.code, 1)
+  assert.match(x.out, /the spec is not approved yet/)
+  const s = run(r, 'spec-approval-request', dir)
+  assert.equal(s.code, 0, s.out)
+  const summary = s.out.trim()
+  assert.match(summary, /^visual-design: implement spec\.json sha256:[0-9a-f]{64} of run trip-detail\/.+ — the style of concept B@v1 approved in apr_style$/)
+  // The style grant re-linked as the spec grant is not a spec approval.
+  assert.equal(run(r, 'spec-approval-link', dir, 'apr_style').code, 0)
+  assert.match(run(r, 'check-approval', dir, '--spec').out, /needs its own grant/)
+  assert.equal(run(r, 'spec-approval-link', dir, 'apr_spec').code, 0)
+  assert.match(run(r, 'mark', dir, 'implement', 'running').out, /apr_spec not found/)
+  grant(r, 'apr_spec', summary)
+  assert.equal(run(r, 'check-approval', dir, '--spec').code, 0)
+  assert.equal(run(r, 'mark', dir, 'implement', 'running').code, 0)
+})
+
+test('a spec changed after its grant closes the implement gate: unapproved navigation cannot ride on the style approval', () => {
+  const r = root()
+  const dir = runAtSpec(r)
+  const summary = run(r, 'spec-approval-request', dir).out.trim()
+  run(r, 'spec-approval-link', dir, 'apr_spec')
+  grant(r, 'apr_spec', summary)
+  assert.equal(run(r, 'check-approval', dir, '--spec').code, 0)
+  const spec = JSON.parse(fs.readFileSync(path.join(dir, 'spec.json'), 'utf8'))
+  spec.interactions.push({ element: 'cover', gesture: 'tap', result: 'opens a new album screen', behaviour_change: true })
+  json(dir, 'spec.json', spec)
+  // Editing the recorded hash in state.json does not help: the granted text names the bytes.
+  const st = vd.readState(dir)
+  st.spec_approval.sha256 = vd.specSha(dir)
+  vd.writeState(dir, st)
+  const x = run(r, 'mark', dir, 'implement', 'running')
+  assert.equal(x.code, 1)
+  assert.match(x.out, /does not describe spec\.json as it is on disk/)
+})
+
+test('a transition check without the spec result cannot open implement', () => {
+  const r = root()
+  const dir = runAtSpec(r)
+  const st = vd.readState(dir)
+  const style = vd.checkApproval(st, dir, path.join(r, '.collab', 'approvals'), { revocations: path.join(r, 'revocations.jsonl') })
+  assert.equal(style.ok, true)
+  assert.match(vd.transitionBlocker(st, dir, 'implement', 'running', { approvalCheck: style }), /needs the spec approval as well/)
+})
+
+test('a revoked grant stays revoked: restoring state.json does not reopen the gate', () => {
+  const r = root()
+  const dir = runAtSpec(r)
+  const before = fs.readFileSync(path.join(dir, 'state.json'), 'utf8')
+  const x = run(r, 'approval-revoke', dir, 'Владелец передумал')
+  assert.equal(x.code, 0, x.out)
+  assert.match(x.out, /style apr_style/)
+  const journal = fs.readFileSync(path.join(r, 'revocations.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l))
+  assert.deepEqual(journal.map((j) => [j.approval_id, j.kind]), [['apr_style', 'style']])
+  // The attack from the review: put the old approval back and drop every tombstone from the run.
+  fs.writeFileSync(path.join(dir, 'state.json'), before)
+  const c = run(r, 'check-approval', dir)
+  assert.equal(c.code, 1)
+  assert.match(c.out, /apr_style was revoked at .* \(Владелец передумал\)/)
+  assert.equal(run(r, 'mark', dir, 'spec', 'running').code, 1)
+})
+
+test('revoking after a spec grant journals both grants', () => {
+  const r = root()
+  const dir = runAtSpec(r)
+  const summary = run(r, 'spec-approval-request', dir).out.trim()
+  run(r, 'spec-approval-link', dir, 'apr_spec')
+  grant(r, 'apr_spec', summary)
+  const before = fs.readFileSync(path.join(dir, 'state.json'), 'utf8')
+  assert.equal(run(r, 'approval-revoke', dir, 'нет').code, 0)
+  fs.writeFileSync(path.join(dir, 'state.json'), before)
+  assert.match(run(r, 'check-approval', dir, '--spec').out, /revoked/)
+  const ids = fs.readFileSync(path.join(r, 'revocations.jsonl'), 'utf8').trim().split('\n').map((l) => JSON.parse(l).approval_id)
+  assert.deepEqual(ids.sort(), ['apr_spec', 'apr_style'])
+})
+
+test('the style approval text carries the full fingerprint, so a state.json fingerprint cannot stand in for it', () => {
+  const r = root()
+  const dir = runAtReview(r)
+  const summary = requestAndLink(r, dir, 'B')
+  const fp = vd.readState(dir).approval.fingerprint
+  assert.ok(summary.includes(`sha256:${fp}`))
+  assert.equal(fp.length, 64)
+})
+
+test('a damaged revocation journal keeps every gate closed (fail closed)', () => {
+  const r = root()
+  const dir = runAtSpec(r)
+  assert.equal(run(r, 'check-approval', dir).code, 0)
+  fs.writeFileSync(path.join(r, 'revocations.jsonl'), '{"approval_id":"apr_other"}\nnot json\n')
+  const x = run(r, 'check-approval', dir)
+  assert.equal(x.code, 1)
+  assert.match(x.out, /revocation journal .* is damaged at line 2/)
+})
+
+test('spec.json must name the approved style\'s fingerprint', () => {
+  const r = root()
+  const dir = runAtReview(r)
+  grant(r, 'apr_style', requestAndLink(r, dir, 'B', 'apr_style'))
+  assert.equal(run(r, 'mark', dir, 'approval', 'done').code, 0)
+  const st = vd.readState(dir)
+  json(dir, 'spec.json', {
+    spec_version: 1, run_id: st.run_id, concept_id: 'B', concept_version: 1, concept_fingerprint: '0'.repeat(64), screen: 'trip-detail',
+    tokens: { color: [], typography: [], spacing: [], radius: [], elevation: [] },
+    components: [], layout: { hierarchy: [], constraints: [], safe_area: 'x', responsive: [] }, interactions: [], motion: [],
+    accessibility: { contrast: 'x', dynamic_type: 'x', hit_targets: 'x', voiceover: [], reduce_motion: 'x' },
+    assets: [], behaviour_changes: [], design_system_changes: []
+  })
+  const x = run(r, 'mark', dir, 'spec', 'done')
+  assert.equal(x.code, 1)
+  assert.match(x.out, /names concept fingerprint 0000000000000000…, the approved style is/)
+})
+
+test('status names the missing spec approval once the spec is done', () => {
+  const r = root()
+  const dir = runAtSpec(r)
+  assert.match(run(r, 'status', dir).out, /spec apr {2}not requested — vd\.mjs spec-approval-request/)
+})
+
+test('a concept from a run built before "style first" still holds to its adaptive verdict', () => {
+  const r = root()
+  const dir = runAtReview(r)
+  const f = path.join(dir, 'concepts.json')
+  const doc = JSON.parse(fs.readFileSync(f, 'utf8'))
+  doc.concepts.find((c) => c.id === 'B').adaptive_file = 'adaptive/B.json'
+  fs.writeFileSync(f, JSON.stringify(doc))
+  fs.mkdirSync(path.join(dir, 'adaptive'))
+  json(path.join(dir, 'adaptive'), 'B.json', { verdict: { pass: false, failing: ['ax-xxxl'] } })
+  const x = run(r, 'approval-request', dir, 'B')
+  assert.equal(x.code, 1)
+  assert.match(x.out, /fails in ax-xxxl/)
+  json(path.join(dir, 'adaptive'), 'B.json', { verdict: { pass: true, failing: [] } })
+  assert.equal(run(r, 'approval-request', dir, 'B').code, 0)
 })

@@ -25,6 +25,7 @@ export const MARKER = '.design-skills.json'
 export const NOTICE = 'NOTICE.design-skills'
 export const DEFAULT_BUDGET_BYTES = 400 * 1024
 export const BASELINE_DOMAINS = Object.freeze(['swiftui', 'typography', 'accessibility', 'adaptive', 'foldables'])
+export const ADAPTATION_DOMAINS = Object.freeze(['adaptive', 'foldables'])
 export const STAGES = Object.freeze(['tournament', 'implement', 'review', 'validate'])
 const PROVIDERS = Object.freeze(['claude', 'codex', 'gemini'])
 
@@ -69,6 +70,12 @@ export function registryProblems(reg) {
     if (!s.source || !['git', 'adopted', 'kit'].includes(s.source.kind)) out.push(`${w}: source.kind must be git, adopted or kit`)
     if (s.source && s.source.kind === 'git' && !/^[0-9a-f]{40}$/.test(s.source.commit || '')) out.push(`${w}: a git source is pinned to a full 40-hex commit`)
     if (!s.license || !s.license.spdx || !s.license.notice) out.push(`${w}: license.spdx and license.notice are required`)
+    // A declared licence file is part of what is copied (Codex review 16.10.2026, finding 21). An adopted copy
+    // has no repository around it, so its licence text is vendored in the kit and pinned by its digest.
+    const lf = s.license && s.license.file
+    if (lf && (path.isAbsolute(lf) || lf.split(/[\\/]/).includes('..'))) out.push(`${w}: license.file must be relative and inside the source`)
+    if (s.license && s.license.vendored !== undefined && !/^licenses\/[A-Za-z0-9][A-Za-z0-9._-]*$/.test(s.license.vendored)) out.push(`${w}: license.vendored must be licenses/<file> inside design-skills/`)
+    if (lf && s.source && s.source.kind === 'adopted' && (!s.license.vendored || !/^[0-9a-f]{64}$/.test(s.license.sha256 || ''))) out.push(`${w}: an adopted skill with a licence file needs license.vendored and license.sha256`)
     if (!Array.isArray(s.include) || !s.include.length) out.push(`${w}: include`)
     for (const d of s.domains || []) if (!domains.has(d)) out.push(`${w}: unknown domain ${d}`)
     for (const st of s.stages || []) if (!STAGES.includes(st)) out.push(`${w}: unknown stage ${st}`)
@@ -154,6 +161,16 @@ export function syncSkill(skill, { record = false, gitBin = 'git', sourceOverrid
     const home = os.homedir()
     const allowed = [path.join(home, '.claude', 'skills'), path.join(home, '.agents', 'skills'), path.join(home, '.gemini', 'config', 'skills'), ...fs.readdirSync(home).filter((d) => /^\.claude-account-\d+$/.test(d)).map((d) => path.join(home, d, 'skills')), ...(process.env.VD_SKILLS_ADOPT_ROOTS || '').split(path.delimiter).filter(Boolean).map((r) => path.resolve(r))]
     if (!allowed.some((r) => a.startsWith(r + path.sep))) throw new VdError(`${skill.id}: adopted_from '${skill.source.adopted_from}' is not inside a vendor skills directory`, 65)
+    // The same check on the real path: a symlink inside a skills directory may point anywhere (round 2, finding 11).
+    const real = (p) => {
+      try {
+        return fs.realpathSync(p)
+      } catch {
+        return null
+      }
+    }
+    const ra = real(a)
+    if (ra && !allowed.map(real).filter(Boolean).some((r) => ra.startsWith(r + path.sep))) throw new VdError(`${skill.id}: adopted_from '${skill.source.adopted_from}' resolves outside every vendor skills directory`, 65)
   }
   for (const g of [...(skill.include || []), ...(skill.exclude || [])]) if (g.split('/').includes('..') || path.isAbsolute(g)) throw new VdError(`${skill.id}: glob '${g}' leaves the skill directory`, 65)
   if (sourceOverride) srcDir = sourceOverride
@@ -186,12 +203,21 @@ export function syncSkill(skill, { record = false, gitBin = 'git', sourceOverrid
       if (f === 'SKILL.md' && skill.strip_frontmatter) buf = Buffer.from(stripFrontmatter(buf.toString('utf8'), skill.strip_frontmatter))
       fs.writeFileSync(dst, buf)
     }
-    if (skill.license.file && skill.source.kind === 'git') {
-      const lic = path.join(tmp || srcDir, skill.license.file)
-      if (fs.existsSync(lic)) fs.copyFileSync(lic, path.join(out, 'LICENSE'))
+    // A declared licence is never optional: missing text fails the sync, and its digest goes into the marker.
+    let license = null
+    if (skill.license.file) {
+      const lic = skill.license.vendored ? path.join(here, '..', 'design-skills', skill.license.vendored) : path.join(skill.source.kind === 'git' ? tmp || srcDir : srcDir, skill.license.file)
+      if (!fs.existsSync(lic) || !fs.statSync(lic).isFile()) throw new VdError(`${skill.id}: the declared licence file ${skill.license.vendored || skill.license.file} is missing from the source — not syncing a skill without its licence`, 65)
+      const buf = fs.readFileSync(lic)
+      if (skill.license.sha256 && sha(buf) !== skill.license.sha256) throw new VdError(`${skill.id}: the licence text differs from the pinned license.sha256`, 65)
+      fs.writeFileSync(path.join(out, 'LICENSE'), buf)
+      license = { file: skill.license.vendored ? `design-skills/${skill.license.vendored}` : skill.license.file, sha256: sha(buf) }
     }
     fs.writeFileSync(path.join(out, NOTICE), `${skill.title}\nSource: ${skill.source.repo} @ ${skill.source.commit} (${skill.source.path})\nLicence: ${skill.license.spdx}\n${skill.license.notice}\nCopied by agent-collab-kit design-skills; changes: ${skill.strip_frontmatter ? `frontmatter keys removed: ${skill.strip_frontmatter.join(', ')}` : 'none'}.\n`)
-    const marker = { id: skill.id, source: skill.source, digest, files, synced_at: new Date().toISOString() }
+    // The hash of every file as it lies in the cache (after stripping): the cache is checked against these,
+    // not only against the source digest, and installs carry them (Codex review 16.10.2026, round 2, finding 9).
+    const cache_files = Object.fromEntries(walk(out).map((f) => [f, sha(fs.readFileSync(path.join(out, f)))]))
+    const marker = { id: skill.id, source: skill.source, digest, files, license, cache_files, synced_at: new Date().toISOString() }
     fs.writeFileSync(path.join(out, MARKER), JSON.stringify(marker, null, 2) + '\n')
     return { id: skill.id, dir: out, files: files.length, digest }
   } finally {
@@ -211,6 +237,15 @@ export function cacheStatus(skill) {
   // A kit skill is reviewed through the kit's own git; its cache is fresh while it matches the kit's files.
   const want = skill.source.kind === 'kit' ? kitDigest(skill) : skill.digest
   if (m.digest !== want) return { id: skill.id, status: 'stale', reason: skill.source.kind === 'kit' ? 'the kit skill changed since the last sync' : 'cache digest differs from the registry' }
+  const have = entries(dir)
+  const cf = m.cache_files || null
+  if (!cf || have.length !== Object.keys(cf).length || have.some((x) => !x.file || cf[x.rel] !== sha(fs.readFileSync(path.join(dir, x.rel))))) {
+    return { id: skill.id, status: 'stale', reason: 'the cached files differ from what the last sync wrote — sync again' }
+  }
+  if (skill.license.file) {
+    const lic = path.join(dir, 'LICENSE')
+    if (!m.license || !fs.existsSync(lic) || sha(fs.readFileSync(lic)) !== m.license.sha256) return { id: skill.id, status: 'stale', reason: 'the declared licence is missing from the cache or changed — sync again' }
+  }
   return { id: skill.id, status: 'ok', dir, files: m.files.length }
 }
 
@@ -239,12 +274,16 @@ export function domainsForScreen(screen) {
 // truncating guidance would make competitors read different halves of a skill).
 export function select(reg, { domains = [], stage = 'tournament', budget = DEFAULT_BUDGET_BYTES, sizeOf = null } = {}) {
   // Baseline domains a registry does not declare are skipped; a domain the caller asks for must exist.
-  const want = [...new Set([...BASELINE_DOMAINS.filter((d) => d in reg.domains), ...domains])]
+  let want = [...new Set([...BASELINE_DOMAINS.filter((d) => d in reg.domains), ...domains])]
   const unknown = want.filter((d) => !(d in reg.domains))
   if (unknown.length) throw new VdError(`unknown domain(s): ${unknown.join(', ')} (known: ${Object.keys(reg.domains).join(', ')})`, 64)
+  // Style first, adaptation after (owner, 16.10.2026): a tournament chooses a style, so its package carries no
+  // adaptation guidance — those skills return when the chosen concept is adapted.
+  if (stage === 'tournament') want = want.filter((d) => !ADAPTATION_DOMAINS.includes(d))
   const chosen = []
   for (const s of reg.skills) {
     if (!s.stages.includes(stage)) continue
+    if (stage === 'tournament' && s.domains.length && s.domains.every((d) => ADAPTATION_DOMAINS.includes(d))) continue
     const files = new Set(s.brief.always)
     for (const d of want) for (const f of s.brief.by_domain[d] || []) files.add(f)
     const relevant = s.baseline || s.domains.some((d) => want.includes(d))
@@ -340,9 +379,35 @@ export function buildPackage(reg, selection, destDir) {
 
 // ---------- native install ----------
 
-// Copy whole cached skills into each vendor's skill directory. A directory that exists without our marker is
-// left alone unless its files are byte-identical to the cached ones (the skills installed by hand on
-// 25.09.2026 are such copies: they are recognised, not overwritten). Returns one row per (provider, target).
+// Every entry under a directory — regular files, symlinks and anything else — relative, '/'-separated. Unlike
+// walk() it hides nothing but our own marker and notice at the top: an installed skill directory is judged
+// by everything in it (Codex review 16.10.2026, finding 20).
+function entries(dir, base = dir) {
+  const out = []
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) {
+    const p = path.join(dir, e.name)
+    const rel = path.relative(base, p).split(path.sep).join('/')
+    if (dir === base && (e.name === MARKER || e.name === NOTICE)) continue
+    if (e.isDirectory()) out.push(...entries(p, base))
+    else out.push({ rel, file: e.isFile() })
+  }
+  return out.sort((a, b) => a.rel.localeCompare(b.rel))
+}
+function writeAtomic(dst, buf) {
+  fs.mkdirSync(path.dirname(dst), { recursive: true })
+  const tmp = `${dst}.design-skills-${process.pid}.tmp`
+  fs.writeFileSync(tmp, buf)
+  fs.renameSync(tmp, dst)
+}
+
+// Copy cached skills into each vendor's skill directory. Returns one row per (provider, target).
+//   - absent: installed;
+//   - ours (has our marker): every managed file is compared byte for byte with the cache; a file that is not
+//     ours — not in the cache and not one we installed before — refuses the update and nothing is touched;
+//     otherwise drifted or missing files are rewritten one by one (write + rename) and files we installed
+//     before but no longer manage are removed one by one. A directory is never removed recursively;
+//   - not ours: recognised as an identical copy only when its files are exactly the cached ones (the copies
+//     installed by hand on 25.09.2026 may lack the licence file, nothing else); otherwise left alone.
 export function installNative(reg, { providers = PROVIDERS, ids = null, targets = nativeTargets(), dryRun = false } = {}) {
   const rows = []
   for (const s of reg.skills) {
@@ -352,42 +417,67 @@ export function installNative(reg, { providers = PROVIDERS, ids = null, targets 
       if (s.providers[p] !== 'native') continue
       for (const t of targets[p] || []) {
         const dst = path.join(t, s.id)
+        const row = (result) => rows.push({ id: s.id, provider: p, target: dst, result })
         if (st.status !== 'ok') {
-          rows.push({ id: s.id, provider: p, target: dst, result: `skipped: cache ${st.status}` })
+          row(`skipped: cache ${st.status}`)
           continue
         }
         const src = cacheDir(s)
-        const srcFiles = walk(src)
+        const managed = walk(src)
+        const want = Object.fromEntries(managed.map((f) => [f, sha(fs.readFileSync(path.join(src, f)))]))
+        if (fs.existsSync(dst) && !fs.lstatSync(dst).isDirectory()) {
+          row('kept: not a directory')
+          continue
+        }
         if (fs.existsSync(dst)) {
+          const have = entries(dst)
+          const drift = managed.filter((f) => {
+            const x = path.join(dst, f)
+            return !fs.existsSync(x) || !fs.lstatSync(x).isFile() || sha(fs.readFileSync(x)) !== want[f]
+          })
           const ours = fs.existsSync(path.join(dst, MARKER))
-          // Identical: every skill file we would install is already there, byte for byte (extra files in the
-          // existing copy — scripts we chose not to take — do not matter).
-          const same = !ours && srcFiles.filter((f) => f !== 'LICENSE').every((f) => fs.existsSync(path.join(dst, f)) && sha(fs.readFileSync(path.join(dst, f))) === sha(fs.readFileSync(path.join(src, f))))
-          if (!ours && !same) {
-            rows.push({ id: s.id, provider: p, target: dst, result: 'kept: an existing directory not made by design-skills' })
+          if (!ours) {
+            const extra = have.filter((x) => !(x.rel in want) || !x.file).map((x) => x.rel)
+            const differ = drift.filter((f) => !(f === 'LICENSE' && !fs.existsSync(path.join(dst, f))))
+            if (!extra.length && !differ.length) row(`present: identical copy installed earlier${drift.includes('LICENSE') ? ' (without the licence file)' : ''}`)
+            else row(`kept: an existing directory not made by design-skills (${[extra.length ? `not ours: ${extra.slice(0, 5).join(', ')}` : '', differ.length ? `differs: ${differ.slice(0, 5).join(', ')}` : ''].filter(Boolean).join('; ')})`)
             continue
           }
-          if (!ours && same) {
-            rows.push({ id: s.id, provider: p, target: dst, result: 'present: identical copy installed earlier' })
+          // A file we no longer take is ours to retire only if it still has the bytes we installed: the earlier
+          // marker names each installed file with its hash. A name alone is not ownership — the marker is a file
+          // anyone can edit, and a file the owner changed is theirs now (Codex review 16.10.2026, round 2, finding 10).
+          let installed = {}
+          try {
+            installed = readJson(path.join(dst, MARKER)).cache_files || {}
+          } catch {}
+          const ownedBefore = (x) => x.file && typeof installed[x.rel] === 'string' && installed[x.rel] === sha(fs.readFileSync(path.join(dst, x.rel)))
+          const foreign = have.filter((x) => !(x.rel in want) && !ownedBefore(x)).map((x) => x.rel)
+          if (foreign.length) {
+            row(`refused: ${foreign.slice(0, 5).join(', ')}${foreign.length > 5 ? ` and ${foreign.length - 5} more` : ''} not installed by design-skills — move them out; nothing was changed`)
             continue
           }
-          const m = readJson(path.join(dst, MARKER))
-          if (m.digest === s.digest && walk(dst).length === srcFiles.length) {
-            rows.push({ id: s.id, provider: p, target: dst, result: 'up to date' })
+          const retired = have.filter((x) => !(x.rel in want)).map((x) => x.rel)
+          const markerSame = (() => {
+            try {
+              return readJson(path.join(dst, MARKER)).digest === readJson(path.join(src, MARKER)).digest
+            } catch {
+              return false
+            }
+          })()
+          if (!drift.length && !retired.length && markerSame) {
+            row('up to date')
             continue
           }
+          if (!dryRun) {
+            for (const f of drift) writeAtomic(path.join(dst, f), fs.readFileSync(path.join(src, f)))
+            for (const f of retired) fs.unlinkSync(path.join(dst, f))
+            for (const f of [NOTICE, MARKER]) writeAtomic(path.join(dst, f), fs.readFileSync(path.join(src, f)))
+          }
+          row(`${dryRun ? 'would update' : 'updated'}: ${drift.length} file(s) rewritten, ${retired.length} retired`)
+          continue
         }
-        if (!dryRun) {
-          fs.mkdirSync(t, { recursive: true })
-          fs.rmSync(dst, { recursive: true, force: true })
-          for (const f of [...srcFiles, MARKER, NOTICE]) {
-            const from = path.join(src, f)
-            if (!fs.existsSync(from)) continue
-            fs.mkdirSync(path.dirname(path.join(dst, f)), { recursive: true })
-            fs.copyFileSync(from, path.join(dst, f))
-          }
-        }
-        rows.push({ id: s.id, provider: p, target: dst, result: dryRun ? 'would install' : 'installed' })
+        if (!dryRun) for (const f of [...managed, NOTICE, MARKER]) writeAtomic(path.join(dst, f), fs.readFileSync(path.join(src, f)))
+        row(dryRun ? 'would install' : 'installed')
       }
     }
   }

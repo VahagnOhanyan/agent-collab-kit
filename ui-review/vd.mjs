@@ -4,8 +4,9 @@
 // It does not call any model. Every agent stage is run by the lead session through the existing
 // scripts (capture.sh, codex.sh, gemini.sh) or its own work; this CLI records what each stage produced,
 // refuses transitions whose inputs are missing, merges the per-source audits, builds the preview page,
-// and keeps the approval gate: nothing past `approval` moves without a granted collab approval for the
-// exact concept, version and artifact fingerprint the run recorded.
+// and keeps the approval gates: nothing past `approval` moves without a granted collab approval of the
+// style (the exact concept, version and artifact fingerprint the run recorded), and `implement` also needs a
+// second grant for the exact spec.json written after it. A revoked grant never opens a gate again.
 //
 //   vd.mjs init <screen>                       new run under .ui-review/<screen>/<date>-<n>/ (prints the dir)
 //   vd.mjs status [RUN]                        all runs, or one run's stages
@@ -19,15 +20,18 @@
 //                                              concepts-collect); `-` clears. src:N = N-th refinement for ID, src:pN = pick's
 //   vd.mjs render-html RUN [ID…]               concept-<ID>.html → concept-<ID>.html.png (headless Chrome)
 //   vd.mjs preview RUN                         preview.html
-//   vd.mjs approval-request RUN ID             records the request, prints the exact collab action summary
+//   vd.mjs approval-request RUN ID             style approval: records the request, prints the exact collab action summary
 //   vd.mjs approval-link RUN APR_ID            links the collab approval id to the request
-//   vd.mjs check-approval RUN                  exit 0 only if the gate is open
+//   vd.mjs spec-approval-request RUN           spec approval (after the spec stage): prints its collab action summary
+//   vd.mjs spec-approval-link RUN APR_ID       links it
+//   vd.mjs check-approval RUN [--spec]         exit 0 only if the style gate (with --spec: the implement gate) is open
 //   vd.mjs feedback RUN TEXT                   owner's words, verbatim and dated, into decision.md
 //   vd.mjs diff RUN STATE --concept ID [--inventory FILE]   pixel comparison → pixels-<STATE>.json + diff-*.png
 //   vd.mjs validate-gate RUN                   exit 0 if validate.json has no blocking mismatch
 //   vd.mjs check-json FILE SCHEMA              validate any file against one of the schemas here
 //   vd.mjs model REF                           model id for a registry ref (collab models), for the shell scripts
-//   vd.mjs approval-revoke RUN REASON          drop the approval before implementation (that apr id never reopens this run)
+//   vd.mjs approval-revoke RUN REASON          drop the style and spec approvals before implementation; the apr ids go to the
+//                                              revocation journal (VD_REVOCATIONS_FILE, default ~/.agent-collab-kit/vd-revocations.jsonl)
 //   vd.mjs policy                              activation policy MANUAL|SUGGEST|AUTO (VD_ACTIVATION, ui-review.json visual_design.activation)
 //
 // Tournament (vd-tournament.mjs; init with --mode tournament; vendors are launched by tournament.sh):
@@ -194,6 +198,8 @@ function printStatus(dir, state) {
     out(`  ${id.padEnd(10)} ${s.status.padEnd(8)}${s.attempts ? ` ×${s.attempts}` : ''}${s.note ? `  — ${s.note}` : ''}`)
   }
   if (state.approval) out(`  approval  ${state.approval.concept}@v${state.approval.version} ${state.approval.approval_id || '(not linked)'}`)
+  if (state.spec_approval) out(`  spec apr  spec.json sha256:${state.spec_approval.sha256.slice(0, 16)}… ${state.spec_approval.approval_id || '(not linked)'}`)
+  else if (state.approval && state.stages.spec && state.stages.spec.status === 'done') out('  spec apr  not requested — vd.mjs spec-approval-request <run> before implementation')
 }
 
 const HINTS = {
@@ -202,8 +208,8 @@ const HINTS = {
   concepts: 'codex.sh concepts <run> (paid: owner consent); write concept-<ID>.html; vd.mjs render-html <run>; vd.mjs concepts-collect <run>',
   review: 'codex.sh evaluate <run>; vd.mjs preview <run>; open preview.html for the owner',
   approval: 'vd.mjs approval-request <run> <ID> → collab request_user_approval with that exact summary → vd.mjs approval-link <run> <apr_id> → owner runs collab approve',
-  spec: 'write spec.json for the approved concept (spec.schema.json); vd.mjs mark <run> spec done',
-  implement: 'implementation plan → collab task with the approval id → edits; vd.mjs check-approval before the first edit',
+  spec: 'write spec.json for the approved concept (spec.schema.json); vd.mjs mark <run> spec done; then vd.mjs spec-approval-request <run> → collab request_user_approval with that exact summary → vd.mjs spec-approval-link <run> <apr_id> → owner runs collab approve',
+  implement: 'implementation plan → collab task with both approval ids → edits; vd.mjs check-approval <run> --spec must print open before the first edit',
   validate: 'rebuild, capture after-<state>.png, vd.mjs diff, codex.sh validate, write validate.json, vd.mjs validate-gate',
   report: 'write report.md: what was checked by evidence, what was not'
 }
@@ -281,7 +287,7 @@ function main(argv) {
       const dir = resolveRun(run)
       const state = vd.readState(dir)
       const st = vd.stagesFor(state).find((s) => s.id === stage)
-      const approvalCheck = st && st.gate === 'approval' ? vd.checkApproval(state, dir, approvalsDir()) : undefined
+      const approvalCheck = st && st.gate === 'approval' ? (stage === 'implement' ? vd.checkSpecApproval : vd.checkApproval)(state, dir, approvalsDir()) : undefined
       const blocker = vd.transitionBlocker(state, dir, stage, status, { schemaDir: here, approvalCheck })
       if (blocker) {
         out(`refused: ${blocker}`)
@@ -481,9 +487,29 @@ function main(argv) {
       out(`linked ${id} to ${state.approval.concept}@v${state.approval.version}`)
       return 0
     }
+    case 'spec-approval-request': {
+      const dir = resolveRun(args[0])
+      const state = vd.readState(dir)
+      const s = vd.recordSpecApprovalRequest(state, dir, approvalsDir())
+      state.history.push({ at: s.requested_at, stage: 'spec', status: 'approval requested', note: s.summary })
+      vd.writeState(dir, state)
+      out(s.summary)
+      return 0
+    }
+    case 'spec-approval-link': {
+      const dir = resolveRun(args[0])
+      const id = args[1]
+      if (!/^apr_[A-Za-z0-9_]+$/.test(id || '')) throw new vd.VdError('usage: vd.mjs spec-approval-link RUN apr_<id>', 64)
+      const state = vd.readState(dir)
+      if (!state.spec_approval) throw new vd.VdError('no spec approval request recorded — vd.mjs spec-approval-request first', 66)
+      state.spec_approval.approval_id = id
+      vd.writeState(dir, state)
+      out(`linked ${id} to spec.json sha256:${state.spec_approval.sha256.slice(0, 16)}…`)
+      return 0
+    }
     case 'check-approval': {
       const dir = resolveRun(args[0])
-      const r = vd.checkApproval(vd.readState(dir), dir, approvalsDir())
+      const r = (boolFlag(args, '--spec') ? vd.checkSpecApproval : vd.checkApproval)(vd.readState(dir), dir, approvalsDir())
       out(`${r.ok ? 'open' : 'closed'}: ${r.reason}`)
       return r.ok ? 0 : 1
     }
@@ -598,17 +624,10 @@ function main(argv) {
         const sel = vs.select(reg, { domains, stage: 'tournament' })
         skills = (dest) => vs.buildPackage(reg, sel, dest)
       }
-      // Device matrix: the kit's default + the project's .ui-review/adaptive-matrix.json override; `--matrix none` = off.
-      const matrixArg = flag(args, '--matrix') || 'default'
-      const waiver = flag(args, '--adaptive-waiver') || null
-      const matrix = matrixArg === 'none' ? null : va.loadMatrix({ ...(matrixArg !== 'default' ? { file: matrixArg } : {}), override: path.join(repoRoot(), '.ui-review', 'adaptive-matrix.json') })
-      if (!matrix && !waiver) throw new vd.VdError('adaptive design is mandatory: --matrix none needs --adaptive-waiver "<the owner\'s words>"', 64)
-      if (matrix) {
-        const gaps = va.coverageProblems(matrix)
-        if (gaps.length && !waiver) throw new vd.VdError(`the device matrix checks too little: ${gaps.join('; ')} — fix the matrix or pass --adaptive-waiver "<the owner's words>"`, 65)
-      }
-      const brief = vt.buildBrief(dir, state, { devices: devices.length ? devices : [{ name: 'phone', width: 440, height: 956 }], designBrief, competitors, skills, matrix, adaptiveWaiver: waiver })
-      if (matrix) out(`matrix: ${matrix.map((c) => `${c.id}${c.capture !== 'auto' ? `(${c.capture})` : ''}`).join(', ')}`)
+      // Style first, adaptation after (owner, 16.10.2026): a tournament brief has no device matrix. The chosen
+      // concept is adapted in a later stage; competitors only note the risk (concept.adaptive_risk).
+      if (flag(args, '--matrix') || flag(args, '--adaptive-waiver')) throw new vd.VdError('a tournament chooses the style only — adaptation to other sizes comes after the owner approves one; --matrix/--adaptive-waiver are gone', 64)
+      const brief = vt.buildBrief(dir, state, { devices: devices.length ? devices : [{ name: 'phone', width: 440, height: 956 }], designBrief, competitors, skills })
       if (brief.skills) out(`skills (${brief.skills.domains.join(', ')}): ${brief.skills.skills.map((s) => s.id).join(', ')} · ${Math.round(brief.skills.bytes / 1024)} KB`)
       const top = brief.files.filter((f) => !f.name.startsWith('skills/'))
       out(`brief ${brief.sha256.slice(0, 16)}: ${top.map((f) => f.name).join(', ')}${brief.files.length > top.length ? ` + ${brief.files.length - top.length} skill file(s)` : ''}`)
@@ -619,10 +638,11 @@ function main(argv) {
       const vendor = flag(args, '--vendor')
       const model = flag(args, '--model') || ''
       const ctxFile = flag(args, '--context')
+      const launch = flag(args, '--launch') || null
       const [run, phase, agent] = args
       if (!phase || !agent) throw new vd.VdError('usage: vd.mjs stage-begin RUN PHASE AGENT --vendor V --model M [--context FILE]', 64)
       const dir = resolveRun(run)
-      const r = vt.stageBegin(dir, vd.readState(dir), phase, agent, { schemaDir: here, projectContext: ctxFile && fs.existsSync(ctxFile) ? fs.readFileSync(ctxFile, 'utf8') : '', model, vendor: vendor || agent })
+      const r = vt.stageBegin(dir, vd.readState(dir), phase, agent, { schemaDir: here, projectContext: ctxFile && fs.existsSync(ctxFile) ? fs.readFileSync(ctxFile, 'utf8') : '', model, vendor: vendor || agent, launch })
       out(JSON.stringify(r))
       return 0
     }
@@ -659,7 +679,8 @@ function main(argv) {
     }
     case 'stage-abort': {
       const dir = resolveRun(args[0])
-      vt.stageAbort(dir, args[1], args[2], args.slice(3).join(' ') || 'aborted by the lead')
+      const launch = flag(args, '--launch') || null
+      vt.stageAbort(dir, args[1], args[2], args.slice(3).join(' ') || 'aborted by the lead', { launch })
       out(`${args[2]} ${args[1]}: failed (aborted)`)
       return 0
     }
@@ -782,12 +803,15 @@ function main(argv) {
       const at = new Date().toISOString()
       state.history.push({ at, stage: 'approval', status: 'revoked', note: `${state.approval.concept}@v${state.approval.version} ${state.approval.approval_id || ''}: ${reason}` })
       const was = state.approval
-      // Sticky: the same granted record can never be linked to this run again.
-      if (was.approval_id) state.revoked_approvals = [...new Set([...(state.revoked_approvals || []), was.approval_id])]
+      const spec = state.spec_approval
+      // Sticky, and outside the run: a revoked grant never opens a gate again, whatever state.json says later.
+      const ids = [was.approval_id && { id: was.approval_id, kind: 'style' }, spec && spec.approval_id && { id: spec.approval_id, kind: 'spec' }].filter(Boolean)
+      for (const x of ids) vd.recordRevocation({ approval_id: x.id, run_id: state.run_id, kind: x.kind, reason })
       state.approval = null
+      state.spec_approval = null
       for (const id of ['approval', 'spec']) if (state.stages[id].status !== 'pending') vd.applyTransition(state, id, 'pending', { note: `approval revoked: ${reason}` })
       vd.writeState(dir, state)
-      out(`revoked ${was.concept}@v${was.version}${was.approval_id ? ` (${was.approval_id} stays granted in collab but no longer opens this run's gate)` : ''}`)
+      out(`revoked ${was.concept}@v${was.version}${ids.length ? ` (${ids.map((x) => `${x.kind} ${x.id}`).join(', ')} stay granted in collab but are in the revocation journal and open no gate again)` : ''}`)
       return 0
     }
     // ---------- adaptive UI (vd-adaptive.mjs) ----------

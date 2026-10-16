@@ -75,9 +75,34 @@ fi
 model="${!var:-}"
 [ -n "$model" ] || model="$(vd model "$ref")" || { echo "tournament.sh: cannot resolve $ref from the model registry" >&2; exit 69; }
 
-# --- project context (same source as codex.sh: the registry's ui-review.md) ---
+# --- cleanup: whatever ends this script ends the vendor's whole process tree, and a participant that was
+# begun but not finished is recorded as aborted instead of staying `running` forever (Codex review 16.10.2026,
+# finding 12). The vendor runs in its own process group (vgroup), so the group is what gets the signals.
 ctxdir="$(mktemp -d)"; chmod 700 "$ctxdir"
-trap 'rm -rf "$ctxdir"' EXIT
+vgroup=""; begun=0
+# The launch token: stage-begin records it, and the exit trap aborts only a participant still running with it.
+launch="$(od -An -N8 -tx1 /dev/urandom | tr -d " \n")"
+kill_group() {
+  local g="$1"
+  [ -n "$g" ] || return 0
+  kill -TERM -- "-$g" 2>/dev/null || return 0
+  local i
+  for i in 1 2 3 4 5 6 7 8 9 10; do kill -0 -- "-$g" 2>/dev/null || return 0; sleep 1; done
+  kill -KILL -- "-$g" 2>/dev/null || true
+}
+on_exit() {
+  local rc=$?
+  trap - EXIT INT TERM
+  kill_group "$vgroup"
+  if [ "$begun" = 1 ]; then
+    vd stage-abort "$run" "$phase" "$agent" --launch "$launch" "tournament.sh ended (exit $rc) without a finished result" >/dev/null 2>&1 || true
+  fi
+  rm -rf "$ctxdir"
+  exit "$rc"
+}
+trap on_exit EXIT
+trap 'exit 130' INT
+trap 'exit 143' TERM
 ctx="$ctxdir/project-context.md"; : >"$ctx"
 collab_bin="${KIT_COLLAB_BIN:-$HOME/.agent-collab-kit/current/bin/collab}"
 if [ -x "$collab_bin" ] && pj="$("$collab_bin" project --json 2>/dev/null)"; then
@@ -85,24 +110,37 @@ if [ -x "$collab_bin" ] && pj="$("$collab_bin" project --json 2>/dev/null)"; the
   [ -n "$f" ] && [ -f "$f" ] && cp "$f" "$ctx"
 fi
 
-begin="$(vd stage-begin "$run" "$phase" "$agent" --vendor "$agent" --model "$model" --context "$ctx")"
+begun=1
+begin="$(vd stage-begin "$run" "$phase" "$agent" --vendor "$agent" --model "$model" --context "$ctx" --launch "$launch")"
 get() { node -e 'const o=JSON.parse(process.argv[1]);const v=o[process.argv[2]];console.log(Array.isArray(v)?v.join("\n"):v)' "$begin" "$1"; }
 staging="$(get staging)"; prompt_file="$(get prompt)"; schema="$(get schema)"; raw="$(get raw)"; log="$(get log)"
 images=(); while IFS= read -r line; do [ -n "$line" ] && images+=("$line"); done < <(get images)
 prompt="$(cat "$prompt_file")"
 echo "tournament.sh: $agent $phase model=$model staging=$staging" >&2
 
-# Run with a wall-clock limit (macOS has no `timeout`): the call is killed after VD_TIMEOUT seconds.
+# Run with a wall-clock limit (macOS has no `timeout`): after VD_TIMEOUT seconds the vendor's whole process
+# group gets TERM, then KILL — a vendor CLI's children (a model server, a sandbox helper) go with it instead of
+# spending quota or writing the staging directory during a retry. perl's setpgrp puts the call in its own
+# group (the group id is its pid); `exec` keeps that pid. The working directory is set by perl too, never by
+# a `( cd … )` subshell: bash runs a signal trap only after the foreground command ends, so a TERM to this
+# script would wait for the vendor instead of ending it. Here the shell sits in the `wait` builtin, which a
+# trapped signal interrupts at once.
 limit="${VD_TIMEOUT:-2400}"
-with_timeout() {
-  "$@" &
+with_timeout() { with_timeout_in "" "$@"; }
+with_timeout_in() {
+  local dir="$1"; shift
+  perl -e 'my $d = shift; if (length $d) { chdir $d or die "chdir $d: $!\n" } setpgrp(0, 0); exec @ARGV or die "exec $ARGV[0]: $!\n"' -- "$dir" "$@" &
   local pid=$!
-  ( sleep "$limit"; kill -TERM "$pid" 2>/dev/null ) &
+  vgroup="$pid"
+  ( trap 'kill "$s" 2>/dev/null; exit 0' TERM; sleep "$limit" & s=$!; wait "$s" && kill_group "$pid" ) &
   local watchdog=$!
   local rc=0
   wait "$pid" || rc=$?
   kill "$watchdog" 2>/dev/null || true
   wait "$watchdog" 2>/dev/null || true
+  # The leader is gone; anything it left in its group goes too.
+  kill_group "$pid"
+  vgroup=""
   return "$rc"
 }
 
@@ -120,10 +158,10 @@ case "$agent" in
   claude)
     mcp="$staging/mcp.json"; printf '{"mcpServers":{}}\n' >"$mcp"
     stream="$staging/agent.log"
-    ( cd "$repo" && with_timeout "$bin" -p "$prompt" --model "$model" --setting-sources "" --tools "Read,Grep,Glob" \
+    with_timeout_in "$repo" "$bin" -p "$prompt" --model "$model" --setting-sources "" --tools "Read,Grep,Glob" \
         --permission-mode manual --permission-prompts none --strict-mcp-config --mcp-config "$mcp" \
         --add-dir "$read_dir" --output-format stream-json --verbose --json-schema "$(cat "$schema")" \
-        </dev/null >"$stream" 2>"$staging/stderr.log" ) || rc=$?
+        </dev/null >"$stream" 2>"$staging/stderr.log" || rc=$?
     # The final event of the stream is the result envelope; keep it as the reply.
     node -e 'const ls=require("fs").readFileSync(process.argv[1],"utf8").split("\n").filter(Boolean);let r=null;for(const l of ls){try{const o=JSON.parse(l);if(o.type==="result")r=l}catch{}}if(r)require("fs").writeFileSync(process.argv[2],r)' "$stream" "$raw" || true
     ;;
@@ -136,8 +174,8 @@ case "$agent" in
       rc=69; reason="model '$model' is not offered by agy (registry drift? agy lists: ${offered:-no gemini model}) — fix the registry or set VD_MODEL_GEMINI; no substitute is used"
     fi
     if [ "$rc" -eq 0 ]; then
-      ( cd "$repo" && with_timeout "$bin" --sandbox --agent "$gagent" --add-dir "$read_dir" --model "$model" \
-          --output-format json --print-timeout "${limit}s" -p "$prompt" </dev/null >"$raw" 2>"$log" ) || rc=$?
+      with_timeout_in "$repo" "$bin" --sandbox --agent "$gagent" --add-dir "$read_dir" --model "$model" \
+          --output-format json --print-timeout "${limit}s" -p "$prompt" </dev/null >"$raw" 2>"$log" || rc=$?
     fi
     # A long generation (specification + a whole HTML document) dropped its connection to Google mid-stream
     # twice on 16.10.2026 ("operation timed out", "broken pipe") while short calls on the same model worked.
@@ -149,8 +187,8 @@ case "$agent" in
       split1="$prompt
 SPLIT MODE, part 1 of 2: reply with the complete JSON object, but set \"html\" to the empty string \"\" — the HTML is asked for in part 2."
       rc=0
-      ( cd "$repo" && with_timeout "$bin" --sandbox --agent "$gagent" --add-dir "$read_dir" --model "$model" \
-          --output-format json --print-timeout "${limit}s" -p "$split1" </dev/null >"$staging/part1.json" 2>"$log" ) || rc=$?
+      with_timeout_in "$repo" "$bin" --sandbox --agent "$gagent" --add-dir "$read_dir" --model "$model" \
+          --output-format json --print-timeout "${limit}s" -p "$split1" </dev/null >"$staging/part1.json" 2>"$log" || rc=$?
       if [ "$rc" -eq 0 ]; then
         node --input-type=module -e '
           import fs from "node:fs"; import { firstJsonObject } from "'"$here"'/gemini-parse.mjs"
@@ -160,8 +198,8 @@ SPLIT MODE, part 1 of 2: reply with the complete JSON object, but set \"html\" t
       if [ "$rc" -eq 0 ]; then
         split2="$prompt
 SPLIT MODE, part 2 of 2: your specification from part 1 is in $staging/spec-part1.json — read it with view_file. Now reply with ONLY a JSON object {\"html\": \"<the one self-contained HTML document of exactly that specification, following every rendering rule above>\"}."
-        ( cd "$repo" && with_timeout "$bin" --sandbox --agent "$gagent" --add-dir "$read_dir" --add-dir "$staging" --model "$model" \
-            --output-format json --print-timeout "${limit}s" -p "$split2" </dev/null >"$staging/part2.json" 2>>"$log" ) || rc=$?
+        with_timeout_in "$repo" "$bin" --sandbox --agent "$gagent" --add-dir "$read_dir" --add-dir "$staging" --model "$model" \
+            --output-format json --print-timeout "${limit}s" -p "$split2" </dev/null >"$staging/part2.json" 2>>"$log" || rc=$?
       fi
       if [ "$rc" -eq 0 ]; then
         # Merge into the envelope stage-finish expects; the record says the reply came in two calls.
@@ -177,7 +215,7 @@ SPLIT MODE, part 2 of 2: your specification from part 1 is in $staging/spec-part
 esac
 [ "$rc" -ne 0 ] && [ -z "$reason" ] && reason="$agent exited $rc: $(tail -c 400 "$log" 2>/dev/null | tr '\n' ' ')"
 
-if vd stage-finish "$run" "$phase" "$agent" --rc "$rc" ${reason:+--reason "$reason"}; then
-  exit 0
-fi
+fin=0
+vd stage-finish "$run" "$phase" "$agent" --rc "$rc" ${reason:+--reason "$reason"} || fin=$?
+[ "$fin" -eq 0 ] && exit 0
 exit 1

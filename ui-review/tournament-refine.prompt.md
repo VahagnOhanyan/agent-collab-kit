@@ -6,7 +6,7 @@ You are **{{AGENT}}**, a competitor in a Visual Design Tournament. The other com
 ## Design knowledge (same package for every competitor)
 {{SKILLS}}
 
-## Adaptive design (mandatory)
+## Adaptability — a risk note, not a design
 {{ADAPTIVE}}
 
 ## Inputs

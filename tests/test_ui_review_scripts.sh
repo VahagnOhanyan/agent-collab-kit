@@ -421,8 +421,8 @@ printf '%s' '{"models":[{"ref":"opus","id":"test-opus"},{"ref":"sol","id":"test-
 # One valid concept reply, reused by every fake vendor.
 node -e '
 const tok = { role: "r", value: "v", token: "t" }
-const c = { name: "N", direction: "d", rationale: ["x"], components: [], typography: [tok], colors: [tok], spacing: [], radii: [], materials: [], motion: [], interactions: [], preserved: [], behaviour_changes: [], adaptive: [], accessibility: [], risks: [] }
-const reply = { model: "fake", analysis: { weaknesses: [], strengths_to_keep: [] }, concept: c, html: "<html><body style=\"width:402px;height:874px\">" + "x".repeat(300) + "</body></html>", response: { adopted: [], rejected: [], change_summary: [] }, skills_used: [], adaptive: { main_layout: "m", compact_layout: "c", expanded_layout: "e", rearrangement: [], typography_scaling: "t", sheet_adaptation: "s", navigation_adaptation: "n", safe_area: "sa", state_preservation: "sp", foldable: { folded: "f", unfolded: "u", half_open: "h", hinge_rule: "hr" }, per_configuration: [] } }
+const c = { name: "N", direction: "d", rationale: ["x"], components: [], typography: [tok], colors: [tok], spacing: [], radii: [], materials: [], motion: [], interactions: [], preserved: [], behaviour_changes: [], accessibility: [], risks: [] }
+const reply = { model: "fake", analysis: { weaknesses: [], strengths_to_keep: [] }, concept: c, html: "<html><body style=\"width:402px;height:874px\">" + "x".repeat(300) + "</body></html>", response: { adopted: [], rejected: [], change_summary: [] }, skills_used: [], adaptive_risk: { level: "low", note: "wraps" } }
 require("fs").writeFileSync(process.argv[1], JSON.stringify(reply))' "$tfx/reply.json"
 cat >"$tbin/codex" <<SH
 #!/usr/bin/env bash
@@ -450,7 +450,7 @@ chmod +x "$tbin"/*
 tenv=(env VD_STAGING_STORE="$tfx/staging-store" VD_ROOT="$trepo" KIT_MODELS_JSON="$models" VD_CHROME="$tbin/chrome" KIT_COLLAB_BIN=/nonexistent VD_CODEX="$tbin/codex" VD_CLAUDE="$tbin/claude" VD_AGY="$tbin/agy")
 tdir="$(cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" init trip-detail --mode tournament)"
 printf png >"$tdir/baseline-default.png"; printf '# ctx\n' >"$tdir/context.md"; printf '# brief\n' >"$tfx/design.md"
-( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" mark "$tdir" capture done >/dev/null && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir" --design-brief "$tfx/design.md" --device "p:402x874" --domains none --matrix none --adaptive-waiver "shell test" >/dev/null )
+( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" mark "$tdir" capture done >/dev/null && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir" --design-brief "$tfx/design.md" --device "p:402x874" --domains none >/dev/null )
 for a in claude codex gemini; do
   ( cd "$trepo" && "${tenv[@]}" "$uireview/tournament.sh" compete "$a" "$tdir" >"$work/t-$a.log" 2>&1 ) &
 done
@@ -479,7 +479,7 @@ else
 fi
 tdir2="$(cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" init feed --mode tournament)"
 printf png >"$tdir2/baseline-default.png"; printf '# ctx\n' >"$tdir2/context.md"
-( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir2" --design-brief "$tfx/design.md" --domains none --matrix none --adaptive-waiver "shell test" >/dev/null )
+( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir2" --design-brief "$tfx/design.md" --domains none >/dev/null )
 ( cd "$trepo" && "${tenv[@]}" VD_CODEX="$tbin/no-such-codex" "$uireview/tournament.sh" compete codex "$tdir2" >"$work/t-missing.log" 2>&1 ); st=$?
 if [ "$st" -eq 69 ] && grep -q '"status": "unavailable"' "$tdir2/tournament.json" && grep -q 'not found on PATH' "$tdir2/tournament.json"; then
   ok "a missing vendor CLI marks that competitor unavailable with the reason (exit 69), nothing substituted"
@@ -502,7 +502,7 @@ fi
 
 tdir3="$(cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" init album --mode tournament)"
 printf png >"$tdir3/baseline-default.png"; printf '# ctx\n' >"$tdir3/context.md"
-( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir3" --design-brief "$tfx/design.md" --domains none --matrix none --adaptive-waiver "shell test" >/dev/null )
+( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir3" --design-brief "$tfx/design.md" --domains none >/dev/null )
 cat >"$tbin/agy-flaky" <<SH
 #!/usr/bin/env bash
 if [ "\$1" = models ]; then printf 'test-argon\tArgon\n'; exit 0; fi
@@ -521,6 +521,63 @@ else
   bad "tournament.sh split mode: status=$st $(cat "$work/t-split.log")"
 fi
 
+
+echo "== 8. tournament.sh ends the vendor's whole process tree; an interrupted participant is aborted, not left running =="
+# A vendor CLI that starts a child (a model server, a helper) and then hangs.
+cat >"$tbin/codex-hang" <<SH
+#!/usr/bin/env bash
+sleep 300 &
+echo \$! >"$tfx/hang-child.pid"
+sleep 300
+SH
+chmod +x "$tbin/codex-hang"
+tdir4="$(cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" init stats --mode tournament)"
+printf png >"$tdir4/baseline-default.png"; printf '# ctx\n' >"$tdir4/context.md"
+( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir4" --design-brief "$tfx/design.md" --domains none >/dev/null )
+rm -f "$tfx/hang-child.pid"
+( cd "$trepo" && "${tenv[@]}" VD_TIMEOUT=2 VD_CODEX="$tbin/codex-hang" "$uireview/tournament.sh" compete codex "$tdir4" >"$work/t-timeout.log" 2>&1 ); st=$?
+child="$(cat "$tfx/hang-child.pid" 2>/dev/null || echo 0)"
+if [ "$st" -ne 0 ] && [ "$child" != 0 ] && ! kill -0 "$child" 2>/dev/null && grep -q '"status": "failed"' "$tdir4/tournament.json"; then
+  ok "a timed-out vendor's child process dies with it, and the participant is failed"
+else
+  kill "$child" 2>/dev/null
+  bad "tournament.sh timeout: status=$st child=$child alive=$(kill -0 "$child" 2>/dev/null && echo yes || echo no) $(cat "$work/t-timeout.log")"
+fi
+rm -f "$tfx/hang-child.pid"
+# Claude's call runs in the repository directory; a TERM must end it at once, not after the vendor (VD_TIMEOUT only bounds a regression).
+tdir5="$(cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" init album2 --mode tournament)"
+printf png >"$tdir5/baseline-default.png"; printf '# ctx\n' >"$tdir5/context.md"
+( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir5" --design-brief "$tfx/design.md" --domains none >/dev/null )
+"${tenv[@]}" VD_TIMEOUT=20 VD_CLAUDE="$tbin/codex-hang" bash -c 'cd "$1" && exec "$2/tournament.sh" compete claude "$3"' _ "$trepo" "$uireview" "$tdir5" >"$work/t-int.log" 2>&1 &
+tpid=$!
+for _ in $(seq 1 50); do [ -s "$tfx/hang-child.pid" ] && break; sleep 0.2; done
+child="$(cat "$tfx/hang-child.pid" 2>/dev/null || echo 0)"
+kill -TERM "$tpid"
+wait "$tpid" 2>/dev/null; st=$?
+sleep 1
+if [ "$child" != 0 ] && ! kill -0 "$child" 2>/dev/null && grep -q 'aborted: tournament.sh ended (exit 143) without a finished result' "$tdir5/tournament.json"; then
+  ok "a terminated tournament.sh ends the vendor's tree (the call that runs in the repository directory too) and records the participant as aborted"
+else
+  kill "$child" 2>/dev/null
+  bad "tournament.sh TERM: status=$st child=$child $(cat "$work/t-int.log") $(grep -o '"status": "[a-z]*"' "$tdir5/tournament.json")"
+fi
+# A second launch for a participant that is already running is refused at stage-begin — and its exit trap
+# must not abort the first one (the trap aborts only its own launch token).
+rm -f "$tfx/hang-child.pid"
+tdir6="$(cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" init album3 --mode tournament)"
+printf png >"$tdir6/baseline-default.png"; printf '# ctx\n' >"$tdir6/context.md"
+( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir6" --design-brief "$tfx/design.md" --domains none >/dev/null )
+"${tenv[@]}" VD_TIMEOUT=20 VD_CLAUDE="$tbin/codex-hang" bash -c 'cd "$1" && exec "$2/tournament.sh" compete claude "$3"' _ "$trepo" "$uireview" "$tdir6" >/dev/null 2>&1 &
+first=$!
+for _ in $(seq 1 50); do [ -s "$tfx/hang-child.pid" ] && break; sleep 0.2; done
+( cd "$trepo" && "${tenv[@]}" VD_CLAUDE="$tbin/codex-hang" "$uireview/tournament.sh" compete claude "$tdir6" >"$work/t-second.log" 2>&1 ); st=$?
+still="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).phases["compete-r0"].participants.claude.status)' "$tdir6/tournament.json")"
+kill -TERM "$first" 2>/dev/null; wait "$first" 2>/dev/null
+if [ "$st" -ne 0 ] && grep -q 'already running' "$work/t-second.log" && [ "$still" = running ]; then
+  ok "a second launch refused at stage-begin leaves the running participant alone"
+else
+  bad "second launch: status=$st participant=$still $(cat "$work/t-second.log")"
+fi
 echo
 echo "== summary: $pass passed, $fail failed =="
 [ "$fail" -eq 0 ]
