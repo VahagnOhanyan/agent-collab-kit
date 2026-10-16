@@ -416,3 +416,14 @@ test('a tournament package carries no adaptation guidance; implementation still 
   const impl = vs.select(reg, { domains: ['foldables'], stage: 'implement' })
   assert.ok(impl.items.some((i) => i.id === 'adaptive-ui'))
 })
+
+test('asterisks and ampersands in prose are not YAML aliases; aliases where a value starts still refuse', async () => {
+  const vs = await lib(tmp())
+  const prose = '---\nname: ui-prototyping\ndescription: Explore multiple *divergent* UI directions & remix them into #Previews\nallowed-tools: [Read, Write, Bash]\n---\n# body\n'
+  const out = vs.stripFrontmatter(prose, ['allowed-tools'])
+  assert.doesNotMatch(out, /allowed-tools/)
+  assert.match(out, /\*divergent\*/)
+  for (const bad of ['---\nname: x\nb: *a\n---\n', '---\nname: x\nb: &a [1]\n---\n', '---\nname: x\nl:\n  - *a\n---\n', '---\nname: x\nb: [x, *a]\n---\n']) {
+    assert.throws(() => vs.stripFrontmatter(bad, ['allowed-tools']), /alias/, bad)
+  }
+})

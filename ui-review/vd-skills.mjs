@@ -137,7 +137,10 @@ export function stripFrontmatter(text, keys) {
   const out = `---\n${kept.join('\n')}${text.slice(end)}`
   // Re-check what is left: anything that still names a stripped key (an alias, a merge, a flow mapping) is refused.
   const head = out.slice(4, out.indexOf('\n---', 4))
-  for (const k of keys) if (new RegExp(`["']?${k}["']?\\s*:|<<\\s*:|&\\w|\\*\\w`).test(head)) throw new VdError(`frontmatter still carries '${k}' (or a YAML alias/merge) after stripping — refused`, 65)
+  // An anchor or alias is YAML only where a value starts (after `key:`, a list dash, `[`, `{` or `,`); the same
+  // characters inside prose ("multiple *divergent* directions") are plain text and must not refuse the skill.
+  const anchorOrAlias = /(?:^\s*-|[:[{,])\s*[&*][A-Za-z0-9_-]/m
+  for (const k of keys) if (new RegExp(`["']?${k}["']?\\s*:|<<\\s*:`).test(head) || anchorOrAlias.test(head)) throw new VdError(`frontmatter still carries '${k}' (or a YAML alias/merge) after stripping — refused`, 65)
   return out
 }
 
