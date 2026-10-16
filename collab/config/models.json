@@ -208,7 +208,7 @@
     },
     {
       "ref": "gemini-flash-low",
-      "id": "gemini-3.6-flash-low",
+      "id": "gemini-3.8-flash-low",
       "vendor": "google",
       "agent": "gemini",
       "level": "L0",
@@ -221,11 +221,11 @@
       "cost_class": "low",
       "latency_class": "fast",
       "fallback": null,
-      "note": "Bulk mechanical passes over many files. Confirmed live 2026-09-15 via `agy models` and a real whoami call through collab."
+      "note": "Bulk mechanical passes over many files. Confirmed live 2026-09-15 via `agy models` and a real whoami call through collab. 2026-10-15: 3.6 → 3.8 (`agy models` no longer lists 3.6)."
     },
     {
       "ref": "gemini-flash-medium",
-      "id": "gemini-3.6-flash-medium",
+      "id": "gemini-3.8-flash-medium",
       "vendor": "google",
       "agent": "gemini",
       "level": "L1",
@@ -238,11 +238,11 @@
       "cost_class": "medium",
       "latency_class": "fast",
       "fallback": "gemini-flash-low",
-      "note": "Ordinary wide or visual analysis — many files, several screens, long logs. Confirmed live 2026-09-15 via `agy models`."
+      "note": "Ordinary wide or visual analysis — many files, several screens, long logs. Confirmed live 2026-09-15 via `agy models`. 2026-10-15: 3.6 → 3.8; 3.8-flash-medium ran a full visual audit of 8 screenshots (12 findings, schema-valid)."
     },
     {
       "ref": "gemini-flash-high",
-      "id": "gemini-3.6-flash-high",
+      "id": "gemini-3.8-flash-high",
       "vendor": "google",
       "agent": "gemini",
       "level": null,
@@ -254,11 +254,11 @@
       "cost_class": "medium",
       "latency_class": "medium",
       "fallback": "gemini-flash-medium",
-      "note": "Holds no rung of its own — a real step between flash-medium and pro-low, kept only as the fallback pro-low degrades to. Confirmed live 2026-09-15 via `agy models`."
+      "note": "Holds no rung of its own — a real step between flash-medium and pro-low, kept only as the fallback pro-low degrades to. Confirmed live 2026-09-15 via `agy models`. 2026-10-15: 3.6 → 3.8."
     },
     {
       "ref": "gemini-pro-low",
-      "id": "gemini-3.1-pro-low",
+      "id": "gemini-4-argon-low",
       "vendor": "google",
       "agent": "gemini",
       "level": "L2",
@@ -271,11 +271,11 @@
       "cost_class": "high",
       "latency_class": "medium",
       "fallback": "gemini-flash-high",
-      "note": "Independent deep analysis across a large context, where being a different vendor is the point. Confirmed live 2026-09-15 via `agy models`; runs on the owner's Google AI Pro subscription."
+      "note": "Independent deep analysis across a large context, where being a different vendor is the point. Runs on the owner's Google AI Pro subscription. 2026-10-15: `agy models` no longer offers gemini-3.1-pro; the rung moved to Gemini 4 Argon (low effort) on the owner's word, confirmed live by a probe call that read an image (7.5 s)."
     },
     {
       "ref": "gemini-pro-high",
-      "id": "gemini-3.1-pro-high",
+      "id": "gemini-4-argon-high",
       "vendor": "google",
       "agent": "gemini",
       "level": "L3",
@@ -288,7 +288,7 @@
       "cost_class": "highest",
       "latency_class": "slow",
       "fallback": "gemini-pro-low",
-      "note": "The critical rung — arbitration and the hardest independent review. Confirmed live 2026-09-15 via `agy models`; runs on the owner's Google AI Pro subscription, with overage credits at Google's Enterprise Agent Platform pricing above the plan's baseline quota."
+      "note": "The critical rung — arbitration and the hardest independent review. 2026-10-15: moved from gemini-3.1-pro-high (gone from `agy models`) to Gemini 4 Argon (high effort) on the owner's word; listed by agy, not called yet — its low-effort sibling was probed live. Runs on the owner's Google AI Pro subscription, with overage credits at Google's Enterprise Agent Platform pricing above the plan's baseline quota."
     },
     {
       "ref": "minimax-worker",
