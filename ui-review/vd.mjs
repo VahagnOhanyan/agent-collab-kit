@@ -35,7 +35,7 @@
 //   vd.mjs policy                              activation policy MANUAL|SUGGEST|AUTO (VD_ACTIVATION, ui-review.json visual_design.activation)
 //
 // Tournament (vd-tournament.mjs; init with --mode tournament; vendors are launched by tournament.sh):
-//   vd.mjs brief RUN --design-brief FILE [--device name:WxH …] [--competitors a,b,c]   fingerprinted inputs
+//   vd.mjs brief RUN --design-brief FILE --device name:WxH [--competitors a,b,c] [--chrome FILE] [--assets DIR]   fingerprinted inputs
 //   vd.mjs stage-begin RUN PHASE AGENT --vendor V --model M [--context FILE]   staging dir + prompt (JSON)
 //   vd.mjs stage-finish RUN PHASE AGENT [--rc N] [--reason T]   parse, validate, render, seal
 //   vd.mjs stage-abort RUN PHASE AGENT REASON · vd.mjs mark-unavailable RUN PHASE AGENT REASON
@@ -665,7 +665,7 @@ function main(argv) {
       // Style first, adaptation after (owner, 16.10.2026): a tournament brief has no device matrix. The chosen
       // concept is adapted in a later stage; competitors only note the risk (concept.adaptive_risk).
       if (flag(args, '--matrix') || flag(args, '--adaptive-waiver')) throw new vd.VdError('a tournament chooses the style only — adaptation to other sizes comes after the owner approves one; --matrix/--adaptive-waiver are gone', 64)
-      const brief = vt.buildBrief(dir, state, { devices: devices.length ? devices : [{ name: 'phone', width: 440, height: 956 }], designBrief, competitors, skills })
+      const brief = vt.buildBrief(dir, state, { devices: devices.length ? devices : [{ name: 'phone', width: 440, height: 956 }], designBrief, competitors, skills, chrome: flag(args, '--chrome') || null, assets: flag(args, '--assets') || null })
       if (brief.skills) out(`skills (${brief.skills.domains.join(', ')}): ${brief.skills.skills.map((s) => s.id).join(', ')} · ${Math.round(brief.skills.bytes / 1024)} KB`)
       const top = brief.files.filter((f) => !f.name.startsWith('skills/'))
       out(`brief ${brief.sha256.slice(0, 16)}: ${top.map((f) => f.name).join(', ')}${brief.files.length > top.length ? ` + ${brief.files.length - top.length} skill file(s)` : ''}`)

@@ -583,11 +583,11 @@ test('the tournament schemas follow strict structured-output rules, and every pr
     if (s.items) strict(s.items, `${where}[]`)
     assert.ok(!('minimum' in s) && !('maximum' in s), `${where}: no numeric bounds in a codex output schema`)
   }
-  for (const f of ['tournament-concept.schema.json', 'tournament-review.schema.json']) {
+  for (const f of ['tournament-concept.schema.json', 'tournament-review.schema.json', 'tournament-render-fix.schema.json', 'tournament-render-qa.schema.json']) {
     rootSchema = vd.loadSchema(uireview, f)
     strict(rootSchema, f)
   }
-  const known = new Set(['AGENT', 'RUN_DIR', 'BRIEF_DIR', 'BRIEF_SHA', 'DEVICE', 'WIDTH', 'HEIGHT', 'MODEL', 'PROJECT_CONTEXT', 'TARGETS', 'OWN', 'REVIEWS', 'RECIPE', 'NOTE', 'SCHEMA_NOTE', 'IMAGES', 'SKILLS', 'ADAPTIVE'])
+  const known = new Set(['AGENT', 'RUN_DIR', 'BRIEF_DIR', 'BRIEF_SHA', 'DEVICE', 'WIDTH', 'HEIGHT', 'MODEL', 'PROJECT_CONTEXT', 'TARGETS', 'OWN', 'REVIEWS', 'RECIPE', 'NOTE', 'SCHEMA_NOTE', 'IMAGES', 'SKILLS', 'ADAPTIVE', 'CHROME'])
   for (const t of ['compete', 'review', 'refine', 'hybrid']) {
     const text = fs.readFileSync(path.join(uireview, `tournament-${t}.prompt.md`), 'utf8')
     for (const m of text.matchAll(/\{\{([A-Z_]+)\}\}/g)) assert.ok(known.has(m[1]), `${t}: {{${m[1]}}}`)
@@ -862,4 +862,28 @@ test('render fixes are bounded: a third fix is refused and the remaining defects
   assert.throws(() => vt.renderFixBegin(dir, 'compete-r0', 'codex', { schemaDir: uireview }), /already had 2 render fixes/)
   const s = vt.renderCheckSummary(vt.getStaging(dir, 'compete-r0', 'codex'))
   assert.deepEqual([s.fixes, s.remaining.map((d) => d.check)], [2, ['clipped-text']])
+})
+
+test('a brief may carry the app\'s chrome skeleton and ready-cut assets; both are fingerprinted and named in the prompt', () => {
+  const r = root()
+  const dir = run(r, 'init', 'feed', '--mode', 'tournament').out.trim()
+  fs.writeFileSync(path.join(dir, 'baseline-default.png'), 'png')
+  fs.writeFileSync(path.join(dir, 'context.md'), 'c')
+  fs.writeFileSync(path.join(r, 'db.md'), 'b')
+  fs.writeFileSync(path.join(r, 'chrome.html'), '<html><body><div class="tabbar"></div><main id="screen"></main></body></html>')
+  const as = path.join(r, 'assets')
+  fs.mkdirSync(path.join(as, 'sub'), { recursive: true })
+  fs.writeFileSync(path.join(as, 'post-photo.jpg'), 'jpg')
+  fs.writeFileSync(path.join(as, 'avatar.png'), 'png')
+  fs.symlinkSync('/etc/hosts', path.join(as, 'hosts.png'))
+  ok(run(r, 'mark', dir, 'capture', 'done'))
+  ok(run(r, 'brief', dir, '--design-brief', path.join(r, 'db.md'), '--device', 'p:402x874', '--domains', 'none', '--chrome', path.join(r, 'chrome.html'), '--assets', as, '--competitors', 'claude,codex'))
+  const brief = JSON.parse(fs.readFileSync(path.join(dir, 'brief', 'brief.json'), 'utf8'))
+  assert.deepEqual(brief.files.map((f) => f.name).filter((n) => /chrome|assets/.test(n)), ['assets/avatar.png', 'assets/post-photo.jpg', 'chrome.html'])
+  const b = JSON.parse(run(r, 'stage-begin', dir, 'compete-r0', 'claude', '--vendor', 'codex', '--model', 'm').out)
+  const p = fs.readFileSync(b.prompt, 'utf8')
+  assert.match(p, /Start from .*brief\/chrome\.html — the app's own chrome/)
+  assert.match(p, /Ready-cut images in .*brief\/assets\/ .*: avatar\.png, post-photo\.jpg\./)
+  // Without them the prompt says so plainly.
+  assert.equal(vt.chromeText(path.join(r, 'nowhere')), '(no shared chrome skeleton or assets in this brief)')
 })

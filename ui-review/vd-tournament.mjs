@@ -225,7 +225,7 @@ function assertTournament(state) {
 
 // The brief is what makes "equivalent source materials" checkable: every file a competitor is given, with
 // its hash, and one fingerprint over them that each participant records when it begins.
-function buildBriefUnlocked(runDir, state, { devices, designBrief, competitors = COMPETITORS, skills = null, matrix = null, adaptiveWaiver = null }) {
+function buildBriefUnlocked(runDir, state, { devices, designBrief, competitors = COMPETITORS, skills = null, matrix = null, adaptiveWaiver = null, chrome = null, assets = null }) {
   assertTournament(state)
   const t = fs.existsSync(path.join(runDir, T_FILE)) ? readT(runDir) : null
   if (t && Object.keys(t.phases).length) throw new vd.VdError('the brief is locked: a phase already began on it — start a new run to change the inputs', 1)
@@ -249,6 +249,21 @@ function buildBriefUnlocked(runDir, state, { devices, designBrief, competitors =
   }
   copy(ctx, 'context.md')
   copy(designBrief, 'design-brief.md')
+  // The app's chrome as one shared HTML skeleton (status bar, top chrome, tab bar) and ready-cut assets (the
+  // photo, avatars): every competitor starts from the same frame and draws only the screen, instead of
+  // redrawing the app's chrome or cropping a screenshot with its interface in it (Feed pilot, 16.10.2026).
+  if (chrome) {
+    if (!fs.existsSync(chrome) || !fs.statSync(chrome).isFile()) throw new vd.VdError(`--chrome ${chrome}: not a file`, 66)
+    copy(chrome, 'chrome.html')
+  }
+  if (assets) {
+    if (!fs.existsSync(assets) || !fs.statSync(assets).isDirectory()) throw new vd.VdError(`--assets ${assets}: not a directory`, 66)
+    fs.mkdirSync(path.join(bdir, 'assets'))
+    for (const e of fs.readdirSync(assets, { withFileTypes: true })) {
+      if (!e.isFile() || e.name.startsWith('.')) continue // files only: no links, no subdirectories
+      fs.copyFileSync(path.join(assets, e.name), path.join(bdir, 'assets', e.name))
+    }
+  }
   // `skills` — a function (destDir) → package manifest (vd-skills.mjs buildPackage), or null for no package.
   // The package is inside brief/, so it is in the fingerprint: every competitor reads the same guidance.
   const skillsManifest = skills ? skills(path.join(bdir, 'skills')) : null
@@ -363,6 +378,19 @@ export function adaptiveText(task) {
   return `${why}\nFill \`adaptive_risk\`: \`level\` low | medium | high and a one- or two-sentence \`note\` naming which part of THIS style is at risk and at which size — e.g. a dense horizontal strip that cannot hold accessibility text sizes. The owner reads it when choosing; it is not a score and not a gate.`
 }
 
+// What the prompt says about the shared skeleton and assets, when the brief has them.
+export function chromeText(bdir) {
+  const lines = []
+  if (fs.existsSync(path.join(bdir, 'chrome.html'))) {
+    lines.push(`- Start from ${bdir}/chrome.html — the app's own chrome (status bar, top chrome, tab bar) as HTML. Copy it into your document and keep those parts as they are: they are the app's, the same in every concept, and not what this tournament redesigns — unless context.md lists them under CAN CHANGE and you change them on purpose (then say so in \`behaviour_changes\` or the rationale). Put your screen in the element the skeleton marks for it.`)
+  }
+  if (fs.existsSync(path.join(bdir, 'assets'))) {
+    const files = fs.readdirSync(path.join(bdir, 'assets')).sort()
+    lines.push(`- Ready-cut images in ${bdir}/assets/ (use them by relative path \`../../../brief/assets/<file>\`, never crop the screenshot instead): ${files.join(', ')}.`)
+  }
+  return lines.length ? lines.join('\n') : '(no shared chrome skeleton or assets in this brief)'
+}
+
 const schemaFor = (task) => (task === 'review' ? 'tournament-review.schema.json' : 'tournament-concept.schema.json')
 
 // Prepare one participant: staging directory, prompt, image list. Returns what tournament.sh needs.
@@ -405,6 +433,7 @@ function stageBeginUnlocked(runDir, state, phase, agent, { schemaDir, projectCon
     MODEL: model || '',
     PROJECT_CONTEXT: projectContext.trim() || '(no project context registered — rely on the brief)',
     IMAGES: baselines.map((f) => `- ${f}`).join('\n'),
+    CHROME: chromeText(bdir),
     SKILLS: brief.skills
       ? `${bdir}/skills/INDEX.md — the design-skill package for this screen (domains: ${brief.skills.domains.join(', ')}; skills: ${brief.skills.skills.map((s) => s.id).join(', ')}). Read the index first and open the files whose topic your decisions depend on. The brief and the project's design system win over any skill. Name what you relied on in \`skills_used\`.`
       : '(no design-skill package in this brief — leave `skills_used` empty)',

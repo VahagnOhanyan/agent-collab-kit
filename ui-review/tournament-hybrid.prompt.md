@@ -10,6 +10,7 @@ You are **{{AGENT}}**, asked by the owner to build a HYBRID concept for one scre
 {{ADAPTIVE}}
 
 ## Inputs
+{{CHROME}}
 - Brief: {{BRIEF_DIR}} (`context.md`, `design-brief.md`) and the current screen:
 {{IMAGES}}
 - The owner's recipe (which part comes from which concept), verbatim: {{RECIPE}}

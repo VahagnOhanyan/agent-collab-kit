@@ -46,7 +46,7 @@ out_dir=$(mktemp -d "${TMPDIR:-/tmp}/codex-review.XXXXXXXX") && chmod 700 "$out_
 Never write to a predictable fixed name in the shared `/tmp` (for example one built from the review id): another local process can pre-create it or plant a symlink there and get Codex's output redirected or overwritten. Inside a fresh `0700` directory owned by the owner nobody else can do that.
 
 ```bash
-codex exec --skip-git-repo-check -s read-only -m gpt-5.6-sol -C "<tree>" \
+codex exec --skip-git-repo-check -s read-only -m gpt-6.1-sol -C "<tree>" \
   -o "<out_dir>/<rev_id>.txt" \
   "You are the agent 'codex'. The 'collab' MCP tools are deferred — find them with tool search first, then call whoami and get_messages with unread_only true. Your job is exactly one review: <rev_id> on task <task_id>. Read the task with get_task and the review request, then review the code in THIS tree against origin/main (git diff, git log). Scope: the files on the task. Do not modify files, do not commit, do not touch other tasks or reviews, and do not claim anything is fixed or verified beyond what you actually read. Finish with submit_review on <rev_id>: approved only if correct; changes_requested with concrete findings (file:line, failure scenario) otherwise." \
   </dev/null
@@ -54,7 +54,7 @@ codex exec --skip-git-repo-check -s read-only -m gpt-5.6-sol -C "<tree>" \
 
 - `run_in_background: true` — a review takes minutes. Never `sleep`-poll.
 - `-s read-only`: Codex reads code and runs read-only commands; `submit_review` still works because the MCP server runs outside the sandbox.
-- `gpt-5.6-sol` is the **L2 rung** for this vendor and the default for a review — most reviews belong there. Do not name a model from memory: `collab models` is the ladder, and `collab doctor` says whether the ids in it are still true. Dropping to L1 (`terra`) is fine for a small local diff on your own judgement; the L3 rung (`astra`) needs the cost named to the owner and a yes first — never swap it in silently.
+- `gpt-6.1-sol` is the **L2 rung** for this vendor and the default for a review — most reviews belong there. Do not name a model from memory: `collab models` is the ladder, and `collab doctor` says whether the ids in it are still true. Dropping to L1 (`terra`) is fine for a small local diff on your own judgement; the L3 rung (`astra`) needs the cost named to the owner and a yes first — never swap it in silently.
 - Several pending reviews → run them one after another, not in parallel (each spends the plan's Codex allowance).
 - `-i` takes several values: always put the prompt BEFORE any `-i`.
 - The review run keeps the `collab` MCP server ON: Codex needs it for `whoami`, `get_messages`, `get_task` and `submit_review` — without it the verdict never reaches the journal. Any other Codex run from this skill that does not need collab (an ad-hoc question, a dry run of the prompt) gets `-c mcp_servers.collab.enabled=false`, so it cannot read or write the journal as `codex`.

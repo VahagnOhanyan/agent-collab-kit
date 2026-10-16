@@ -17,6 +17,7 @@ Use only the brief below and the project's source code. Do not look for or open 
 - Real screenshots of the current screen (the state is the <state> part of baseline-<state>.png):
 {{IMAGES}}
 - Device: {{DEVICE}} — draw at this point size, and only this size: adaptation to other sizes is designed after the owner chooses a style — here you only name its risk in `adaptive_risk`.
+{{CHROME}}
 
 ## What to do
 1. Analyse the current screen: weaknesses (point at the region of a screenshot) and what must be kept.

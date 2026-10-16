@@ -406,7 +406,7 @@ export const TOOLS = [
         task_id: str('The task the work belongs to.'),
         to: str('The subagent, e.g. "ios-implementer", "verifier", "Explore".'),
         model: str(
-          'The model it runs on, as a ref or id from list_models ("sonnet", "terra", "gpt-5.6-sol"). Required: omitting ' +
+          'The model it runs on, as a ref or id from list_models ("sonnet", "terra", "gpt-6.1-sol"). Required: omitting ' +
             'it is how work quietly runs on whatever the lead happens to be, which is the most expensive option. An ' +
             'unrecognised name is kept as written and marked unknown rather than refused.'
         ),

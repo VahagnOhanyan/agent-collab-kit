@@ -10,6 +10,7 @@ You are **{{AGENT}}**, a competitor in a Visual Design Tournament. The other com
 {{ADAPTIVE}}
 
 ## Inputs
+{{CHROME}}
 - Brief: {{BRIEF_DIR}} (`context.md`, `design-brief.md`) and the current screen:
 {{IMAGES}}
 - Your concept from the previous round:
