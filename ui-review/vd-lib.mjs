@@ -28,9 +28,10 @@ export const STAGES = Object.freeze([
   { id: 'audit', needs: ['capture'], outputs: ['audit.json'], schema: { 'audit.json': 'audit-merged.schema.json' } },
   { id: 'concepts', needs: ['audit'], outputs: ['concepts.json'], schema: { 'concepts.json': 'concepts.schema.json' } },
   { id: 'review', needs: ['concepts'], outputs: ['preview.html'] },
-  { id: 'approval', needs: ['review'], gate: 'approval' },
-  { id: 'spec', needs: ['approval'], outputs: ['spec.json'], schema: { 'spec.json': 'spec.schema.json' }, gate: 'approval' },
-  { id: 'implement', needs: ['spec'], gate: 'approval' },
+  // The owner chooses a concept by word (vd.mjs choose), the spec is written for it, and one grant covers both.
+  { id: 'spec', needs: ['review'], outputs: ['spec.json'], schema: { 'spec.json': 'spec.schema.json' }, noSkip: true },
+  { id: 'approval', needs: ['spec'], gate: 'approval' },
+  { id: 'implement', needs: ['approval'], gate: 'approval' },
   { id: 'validate', needs: ['implement'], outputs: ['validate.json'], schema: { 'validate.json': 'validate.schema.json' } },
   { id: 'report', needs: ['validate'], outputs: ['report.md'] }
 ])
@@ -189,9 +190,9 @@ export function transitionBlocker(state, runDir, stageId, status, { schemaDir, a
   // Validation is not optional once something was implemented: skipping it would make `report` reachable
   // without ever comparing the result with the approved concept.
   if (status === 'skipped' && (stage.gate === 'approval' || stage.noSkip || stageId === 'capture' || stageId === 'validate')) return `stage '${stageId}' cannot be skipped`
+  if (stageId === 'spec' && (status === 'running' || status === 'done') && !state.choice) return 'no concept chosen yet — the spec is written for the concept the owner chose (vd.mjs choose RUN ID "<owner\'s words>")'
   if (stage.gate === 'approval' && (status === 'running' || status === 'done')) {
     if (!approvalCheck) return `stage '${stageId}' needs an approval check`
-    if (stageId === 'implement' && !approvalCheck.spec) return 'implementation needs the spec approval as well as the style approval (checkSpecApproval)'
     if (!approvalCheck.ok) return `approval gate closed: ${approvalCheck.reason}`
   }
   if (stageId === 'validate' && status === 'running' && state.stages.validate.attempts >= MAX_VALIDATE_ATTEMPTS) {
@@ -213,11 +214,11 @@ export function transitionBlocker(state, runDir, stageId, status, { schemaDir, a
     }
     if (stageId === 'spec') {
       const spec = JSON.parse(fs.readFileSync(path.join(runDir, 'spec.json'), 'utf8'))
-      const a = state.approval
-      if (!a || spec.concept_id !== a.concept || spec.concept_version !== a.version) {
-        return `spec.json is for concept ${spec.concept_id}@v${spec.concept_version}, the approval is for ${a ? `${a.concept}@v${a.version}` : 'nothing'}`
+      const c = state.choice
+      if (!c || spec.concept_id !== c.concept || spec.concept_version !== c.version) {
+        return `spec.json is for concept ${spec.concept_id}@v${spec.concept_version}, the chosen one is ${c ? `${c.concept}@v${c.version}` : 'nothing'}`
       }
-      if (spec.concept_fingerprint !== a.fingerprint) return `spec.json names concept fingerprint ${String(spec.concept_fingerprint).slice(0, 16)}…, the approved style is ${String(a.fingerprint).slice(0, 16)}…`
+      if (spec.concept_fingerprint !== c.fingerprint) return `spec.json names concept fingerprint ${String(spec.concept_fingerprint).slice(0, 16)}…, the chosen concept is ${String(c.fingerprint).slice(0, 16)}…`
     }
     if (stage.check) {
       const why = stage.check(state, runDir, { schemaDir })
@@ -248,15 +249,15 @@ export function applyTransition(state, stageId, status, { note = null, now = new
         state.stages[later].note = `re-opened because ${stageId} re-ran`
       }
     }
-    // Re-running anything up to and including the concepts invalidates the approval: it was for other pixels.
-    if (idx <= ids.indexOf('review') && state.approval) {
+    // Re-running anything up to and including the review drops the choice: it was of other pixels.
+    if (idx <= ids.indexOf('review') && state.choice) {
+      state.history.push({ at: s.at, stage: 'review', status: 'pending', note: `choice of ${state.choice.concept}@v${state.choice.version} dropped: ${stageId} re-ran` })
+      state.choice = null
+    }
+    // The approval names the concept and the spec's bytes: re-writing either ends it.
+    if (idx <= ids.indexOf('spec') && state.approval) {
       state.history.push({ at: s.at, stage: 'approval', status: 'pending', note: `approval of ${state.approval.concept}@v${state.approval.version} dropped: ${stageId} re-ran` })
       state.approval = null
-    }
-    // The spec approval names the spec's bytes and the style approval: re-writing either ends it.
-    if (idx <= ids.indexOf('spec') && state.spec_approval) {
-      state.history.push({ at: s.at, stage: 'spec', status: 'pending', note: `spec approval ${state.spec_approval.approval_id || '(unlinked)'} dropped: ${stageId} re-ran` })
-      state.spec_approval = null
     }
   }
   return state
@@ -308,16 +309,61 @@ export function readConcepts(runDir) {
   return JSON.parse(fs.readFileSync(file, 'utf8'))
 }
 
-// The approval request text. It is the collab approval's action summary verbatim — the journal
-// fingerprints the action, so the text recorded here and the text the owner approved must be equal.
-// The FULL fingerprint is in it: the granted record alone then says which pixels were approved, and
-// nothing taken from the editable state.json can stand in for it (Codex review 16.10.2026, finding 8).
+// ---------- the choice, the spec and the one approval ----------
 //
-// This is the style approval. What gets implemented is approved a second time, as a spec
-// (specApprovalSummary): the spec is written after the style is chosen and may add what the owner never saw.
-export function approvalSummary(state, concept, fingerprint) {
+// One approval (owner, 16.10.2026): what protects the owner is that exactly what they saw gets built, and
+// what gets built is the spec. So the owner first CHOOSES a concept by word (`choose` — no grant), the spec
+// is written for that concept, and ONE collab grant covers the pair: its text names the concept's full
+// artifact fingerprint and spec.json's sha256. A spec that adds what the picture did not show is approved
+// with it, in the same words (Codex review 16.10.2026, finding 7); a change of either after the request
+// closes the gate. The full digests are in the text itself, so nothing in the editable state.json can stand
+// in for them (finding 8).
+export const specSha = (runDir) => sha256File(path.join(runDir, 'spec.json'))
+
+// The approval request text — the collab approval's action summary verbatim (the journal fingerprints it).
+export function approvalSummary(state, concept, fingerprint, sha) {
   const risk = concept.adaptive_risk ? ` — adaptive risk ${concept.adaptive_risk.split(':')[0]}` : ''
-  return `visual-design: approve the style of concept ${concept.id}@v${concept.version} (${concept.name}) of run ${state.run_id} — artifacts sha256:${fingerprint}${concept.adaptive_note ? ` — ${concept.adaptive_note}` : ''}${risk}`
+  return `visual-design: implement concept ${concept.id}@v${concept.version} (${concept.name}) of run ${state.run_id} — concept sha256:${fingerprint} — spec.json sha256:${sha}${concept.adaptive_note ? ` — ${concept.adaptive_note}` : ''}${risk}`
+}
+
+// The owner's choice of a style: a concept as it is now, with their words. Not a grant — nothing past the
+// spec moves on it — but the spec must be written for exactly this concept.
+export function chooseConcept(state, runDir, conceptId, words, { now = new Date() } = {}) {
+  if (!words) throw new VdError("a choice needs the owner's words", 64)
+  if (state.stages.review.status !== 'done') throw new VdError('the review stage (preview.html shown to the owner) is not done yet')
+  const concepts = readConcepts(runDir)
+  const concept = concepts.concepts.find((c) => c.id === conceptId)
+  if (!concept) throw new VdError(`no concept '${conceptId}' in concepts.json (have: ${concepts.concepts.map((c) => c.id).join(', ')})`, 64)
+  // Adaptation comes after the style (owner, 16.10.2026) — but never without its risk note: a tournament
+  // concept whose note was dropped from concepts.json is refused. A run built earlier with a device matrix
+  // still holds its concepts to the verdict they were checked against.
+  if (concept.source && !concept.adaptive_file && !String(concept.adaptive_risk || '').trim()) {
+    throw new VdError(`concept ${concept.id} has no adaptive risk note — the owner chooses a style knowing how hard it is to adapt (re-collect the concept)`, 1)
+  }
+  if (concept.adaptive_file) {
+    const f = path.join(runDir, concept.adaptive_file)
+    const a = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null
+    if (!a || !a.verdict || !a.verdict.pass) {
+      const why = !a ? 'no adaptive verdict' : a.verdict.spec_missing ? 'no adaptive specification' : `fails in ${a.verdict.failing.join(', ')}`
+      throw new VdError(`concept ${concept.id}@v${concept.version} ${why} — fix it in a refinement round, or the owner accepts the exceptions (vd.mjs adaptive-accept RUN ${concept.id} <config>/<check>… "<owner's words>")`, 1)
+    }
+  }
+  state.choice = { concept: concept.id, version: concept.version, fingerprint: conceptFingerprint(runDir, concept), words, at: now.toISOString() }
+  state.approval = null
+  return state.choice
+}
+
+export function recordApprovalRequest(state, runDir, { now = new Date() } = {}) {
+  const c = state.choice
+  if (!c) throw new VdError('no concept chosen yet (vd.mjs choose RUN ID "<owner\'s words>")', 1)
+  if (state.stages.spec.status !== 'done') throw new VdError('the spec is not done — the one approval covers the concept and its final spec together', 1)
+  const concept = readConcepts(runDir).concepts.find((x) => x.id === c.concept)
+  if (!concept || concept.version !== c.version) throw new VdError(`the chosen concept ${c.concept}@v${c.version} is not in concepts.json any more`, 1)
+  const fingerprint = conceptFingerprint(runDir, concept)
+  if (fingerprint !== c.fingerprint) throw new VdError(`concept ${c.concept} changed since the owner chose it — choose again`, 1)
+  const sha = specSha(runDir)
+  state.approval = { concept: concept.id, version: concept.version, fingerprint, spec_sha256: sha, summary: approvalSummary(state, concept, fingerprint, sha), approval_id: null, requested_at: now.toISOString() }
+  return state.approval
 }
 
 // ---------- revocations ----------
@@ -356,47 +402,6 @@ export function recordRevocation({ approval_id, run_id, kind, reason }, { file =
   return rec
 }
 
-export function recordApprovalRequest(state, runDir, conceptId, { now = new Date() } = {}) {
-  const concepts = readConcepts(runDir)
-  const concept = concepts.concepts.find((c) => c.id === conceptId)
-  if (!concept) throw new VdError(`no concept '${conceptId}' in concepts.json (have: ${concepts.concepts.map((c) => c.id).join(', ')})`, 64)
-  if (state.stages.review.status !== 'done') throw new VdError('the review stage (preview.html shown to the owner) is not done yet')
-  // The style is approved without an adaptive verdict: adaptation comes after it (owner, 16.10.2026) — but
-  // never without its risk note: a tournament concept whose note was dropped from concepts.json is refused.
-  // A run built earlier with a device matrix still holds its concepts to the verdict they were checked against.
-  if (concept.source && !concept.adaptive_file && !String(concept.adaptive_risk || '').trim()) {
-    throw new VdError(`concept ${concept.id} has no adaptive risk note — the owner chooses a style knowing how hard it is to adapt (re-collect the concept)`, 1)
-  }
-  if (concept.adaptive_file) {
-    const f = path.join(runDir, concept.adaptive_file)
-    const a = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null
-    if (!a || !a.verdict || !a.verdict.pass) {
-      const why = !a ? 'no adaptive verdict' : a.verdict.spec_missing ? 'no adaptive specification' : `fails in ${a.verdict.failing.join(', ')}`
-      throw new VdError(`concept ${concept.id}@v${concept.version} ${why} — fix it in a refinement round, or the owner accepts the exceptions (vd.mjs adaptive-accept RUN ${concept.id} <config>/<check>… "<owner's words>")`, 1)
-    }
-  }
-  const fingerprint = conceptFingerprint(runDir, concept)
-  state.approval = {
-    concept: concept.id,
-    version: concept.version,
-    fingerprint,
-    summary: approvalSummary(state, concept, fingerprint),
-    approval_id: null,
-    requested_at: now.toISOString()
-  }
-  return state.approval
-}
-
-// Is the gate open? Reads the collab approval record and re-fingerprints the concept on disk.
-//
-// What was approved is the granted record's text, and only that: the request recorded in state.json is
-// an editable file, so every value from it is re-derived from disk and the summary is rebuilt from the
-// concept and fingerprint as they are NOW. Editing state.json (another concept, a refreshed fingerprint)
-// yields a summary the owner never approved.
-//
-// Not covered here: who wrote the approval record. Only the owner can grant through collab, but the
-// journal is files in the tree and collab is not a security boundary (docs/tooling/collab.md) — a
-// process that writes .collab/approvals/ directly is outside what this check can see.
 // The granted action summary of a collab approval, or { reason } why there is none to trust.
 function grantedSummary(approvalId, approvalsDir, revocations) {
   let revoked
@@ -413,71 +418,37 @@ function grantedSummary(approvalId, approvalsDir, revocations) {
   return { summary: rec.action && typeof rec.action === 'object' ? rec.action.summary : rec.action, resolved_by: rec.resolved_by || null }
 }
 
+// Is the gate open? What was approved is the granted record's text, and only that: every value the run
+// recorded is re-derived from disk — the concept's fingerprint and spec.json's sha256 as they are NOW —
+// and the summary rebuilt from them must be the granted one. Editing state.json yields a summary the owner
+// never approved; editing the concept or the spec does too.
+//
+// Not covered here: who wrote the approval record. Only the owner can grant through collab, but the
+// journal is files in the tree and collab is not a security boundary (docs/tooling/collab.md) — a
+// process that writes .collab/approvals/ directly is outside what this check can see.
 export function checkApproval(state, runDir, approvalsDir, { revocations = revocationsFile() } = {}) {
   const a = state.approval
-  if (!a) return { ok: false, reason: 'no approval requested for this run (vd.mjs approval-request <run> <concept>)' }
+  if (!a) return { ok: false, reason: 'no approval requested for this run (choose a concept, write the spec, then vd.mjs approval-request <run>)' }
   if (!a.approval_id) return { ok: false, reason: 'the approval request is not linked to a collab approval yet (vd.mjs approval-link <run> <apr_id>)' }
   const g = grantedSummary(a.approval_id, approvalsDir, revocations)
   if (g.reason) return { ok: false, reason: g.reason }
-  const rec = { resolved_by: g.resolved_by }
-  const summary = g.summary
-  if (summary !== a.summary) return { ok: false, reason: `collab approval ${a.approval_id} approves a different action: '${summary}'` }
-  let concepts
+  if (g.summary !== a.summary) return { ok: false, reason: `collab approval ${a.approval_id} approves a different action: '${g.summary}'` }
+  let concept, fp, sha
   try {
-    concepts = readConcepts(runDir)
-  } catch (e) {
-    return { ok: false, reason: e.message }
-  }
-  const concept = concepts.concepts.find((c) => c.id === a.concept)
-  if (!concept) return { ok: false, reason: `approved concept ${a.concept} is no longer in concepts.json` }
-  if (concept.version !== a.version) return { ok: false, reason: `concept ${a.concept} is now v${concept.version}, the owner approved v${a.version}` }
-  let fp
-  try {
+    concept = readConcepts(runDir).concepts.find((c) => c.id === a.concept)
+    if (!concept) return { ok: false, reason: `approved concept ${a.concept} is no longer in concepts.json` }
+    if (concept.version !== a.version) return { ok: false, reason: `concept ${a.concept} is now v${concept.version}, the owner approved v${a.version}` }
     fp = conceptFingerprint(runDir, concept)
+    if (!fs.existsSync(path.join(runDir, 'spec.json'))) return { ok: false, reason: 'spec.json is missing' }
+    sha = specSha(runDir)
   } catch (e) {
     return { ok: false, reason: e.message }
   }
   if (fp !== a.fingerprint) return { ok: false, reason: `concept ${a.concept} artifacts changed after the approval request (fingerprint mismatch)` }
-  if (summary !== approvalSummary(state, concept, fp)) {
-    return { ok: false, reason: `the granted action does not describe concept ${concept.id}@v${concept.version} as it is on disk (fingerprint mismatch)` }
+  if (g.summary !== approvalSummary(state, concept, fp, sha)) {
+    return { ok: false, reason: `the granted action does not describe concept ${concept.id}@v${concept.version} and spec.json as they are on disk — one of them changed after the request` }
   }
-  return { ok: true, reason: `granted ${a.approval_id} for ${a.concept}@v${a.version}`, resolved_by: rec.resolved_by || null }
-}
-
-// ---------- the spec approval ----------
-
-// The spec is written after the style approval, so it can add navigation, behaviour or components the owner
-// never saw (Codex review 16.10.2026, finding 7). Implementation therefore needs a second grant naming the
-// exact bytes of spec.json and the style approval it builds on. Both are re-derived from disk at every check.
-export const specSha = (runDir) => sha256File(path.join(runDir, 'spec.json'))
-export function specApprovalSummary(state, sha) {
-  const a = state.approval || {}
-  return `visual-design: implement spec.json sha256:${sha} of run ${state.run_id} — the style of concept ${a.concept}@v${a.version} approved in ${a.approval_id}`
-}
-
-export function recordSpecApprovalRequest(state, runDir, approvalsDir, { now = new Date(), revocations = revocationsFile() } = {}) {
-  if (state.stages.spec.status !== 'done') throw new VdError('the spec stage is not done — the spec is approved once it is final', 1)
-  const style = checkApproval(state, runDir, approvalsDir, { revocations })
-  if (!style.ok) throw new VdError(`the style approval does not hold: ${style.reason}`, 1)
-  const sha = specSha(runDir)
-  state.spec_approval = { sha256: sha, style_approval_id: state.approval.approval_id, summary: specApprovalSummary(state, sha), approval_id: null, requested_at: now.toISOString() }
-  return state.spec_approval
-}
-
-// The implement gate: the style approval holds, and a granted spec approval names spec.json as it is now.
-// `spec: true` marks the result as this check — transitionBlocker refuses `implement` on any other.
-export function checkSpecApproval(state, runDir, approvalsDir, { revocations = revocationsFile() } = {}) {
-  const style = checkApproval(state, runDir, approvalsDir, { revocations })
-  if (!style.ok) return { ok: false, spec: true, reason: style.reason }
-  const s = state.spec_approval
-  if (!s) return { ok: false, spec: true, reason: 'the spec is not approved yet (vd.mjs spec-approval-request <run>)' }
-  if (!s.approval_id) return { ok: false, spec: true, reason: 'the spec approval request is not linked to a collab approval yet (vd.mjs spec-approval-link <run> <apr_id>)' }
-  if (s.approval_id === state.approval.approval_id) return { ok: false, spec: true, reason: 'the spec approval is the style approval — the spec needs its own grant' }
-  const g = grantedSummary(s.approval_id, approvalsDir, revocations)
-  if (g.reason) return { ok: false, spec: true, reason: g.reason }
-  if (!fs.existsSync(path.join(runDir, 'spec.json'))) return { ok: false, spec: true, reason: 'spec.json is missing' }
-  if (g.summary !== specApprovalSummary(state, specSha(runDir))) return { ok: false, spec: true, reason: `collab approval ${s.approval_id} does not describe spec.json as it is on disk — the spec changed after the request, or the grant is for something else` }
-  return { ok: true, spec: true, reason: `${style.reason}; spec granted ${s.approval_id}`, resolved_by: g.resolved_by }
+  return { ok: true, reason: `granted ${a.approval_id} for ${a.concept}@v${a.version} with spec.json ${sha.slice(0, 12)}…`, resolved_by: g.resolved_by }
 }
 
 // ---------- audit ----------

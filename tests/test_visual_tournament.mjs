@@ -151,7 +151,7 @@ test('a tournament run has its own stage graph; a studio run is unchanged', () =
   const r = root()
   const t = run(r, 'init', 'trip-detail', '--mode', 'tournament').out.trim()
   const s = run(r, 'init', 'trip-detail').out.trim()
-  assert.deepEqual(Object.keys(vd.readState(t).stages), ['capture', 'brief', 'compete', 'crossreview', 'refine', 'review', 'approval', 'spec', 'implement', 'validate', 'report'])
+  assert.deepEqual(Object.keys(vd.readState(t).stages), ['capture', 'brief', 'compete', 'crossreview', 'refine', 'review', 'spec', 'approval', 'implement', 'validate', 'report'])
   assert.equal(vd.readState(t).mode, 'tournament')
   assert.deepEqual(Object.keys(vd.readState(s).stages), vd.STAGE_IDS)
   assert.equal(vd.readState(s).mode, undefined)
@@ -405,23 +405,38 @@ test('hybrid: recipe resolved to the rounds the owner saw, built by one competit
 
 // ---------- approval gate on tournament concepts ----------
 
+// The owner chooses conceptId, the spec is written for it (done) — the step before the one approval.
+function chooseAndSpec(r, dir, conceptId) {
+  ok(run(r, 'choose', dir, conceptId, 'Владелец: беру этот'))
+  const st = vd.readState(dir)
+  fs.writeFileSync(path.join(dir, 'spec.json'), JSON.stringify({
+    spec_version: 1, run_id: st.run_id, concept_id: st.choice.concept, concept_version: st.choice.version, concept_fingerprint: st.choice.fingerprint, screen: 'trip-detail',
+    tokens: { color: [], typography: [], spacing: [], radius: [], elevation: [] },
+    components: [], layout: { hierarchy: [], constraints: [], safe_area: 'x', responsive: [] }, interactions: [], motion: [],
+    accessibility: { contrast: 'x', dynamic_type: 'x', hit_targets: 'x', voiceover: [], reduce_motion: 'x' },
+    assets: [], behaviour_changes: [], design_system_changes: []
+  }))
+  ok(run(r, 'mark', dir, 'spec', 'done'))
+}
+
 function grant(r, dir, conceptId) {
   ok(run(r, 'preview', dir))
   ok(run(r, 'mark', dir, 'review', 'done'))
-  const summary = run(r, 'approval-request', dir, conceptId).out.trim()
+  chooseAndSpec(r, dir, conceptId)
+  const summary = run(r, 'approval-request', dir).out.trim()
   const id = `apr_t${Math.random().toString(36).slice(2, 8)}`
   fs.writeFileSync(path.join(r, '.collab', 'approvals', `${id}.json`), JSON.stringify({ status: 'granted', action: { summary } }))
   ok(run(r, 'approval-link', dir, id))
   return id
 }
 
-test('no tournament concept reaches spec without the owner\'s grant; editing the spec JSON after the grant closes the gate', () => {
+test('no tournament concept reaches a spec without the owner\'s choice nor implementation without the grant; editing the concept JSON after the grant closes the gate', () => {
   const r = root()
   const dir = tournamentAtRefine(r)
   ok(run(r, 'preview', dir))
   ok(run(r, 'mark', dir, 'review', 'done'))
-  assert.equal(run(r, 'mark', dir, 'approval', 'done').code, 1)
   assert.equal(run(r, 'mark', dir, 'spec', 'running').code, 1)
+  assert.equal(run(r, 'mark', dir, 'approval', 'done').code, 1)
   grant(r, dir, 'X')
   ok(run(r, 'check-approval', dir))
   ok(run(r, 'mark', dir, 'approval', 'done'))
@@ -442,7 +457,7 @@ test('approval-revoke closes the gate for good: the same granted record cannot b
   assert.equal(run(r, 'approval-revoke', dir).code, 64)
   ok(run(r, 'approval-revoke', dir, 'Владелец передумал'))
   assert.equal(run(r, 'check-approval', dir).code, 1)
-  run(r, 'approval-request', dir, 'C')
+  ok(run(r, 'approval-request', dir, 'C'))
   ok(run(r, 'approval-link', dir, id))
   const c = run(r, 'check-approval', dir)
   assert.equal(c.code, 1)
@@ -623,9 +638,10 @@ test('the adaptive risk reaches concepts.json, the preview and the style approva
   const html = fs.readFileSync(path.join(dir, 'preview.html'), 'utf8')
   assert.match(html, /the step strip needs a second row/)
   assert.match(html, /Риск адаптивности/)
-  const s = run(r, 'approval-request', dir, 'C')
+  chooseAndSpec(r, dir, 'C')
+  const s = run(r, 'approval-request', dir)
   assert.equal(s.code, 0, s.out)
-  assert.match(s.out.trim(), /^visual-design: approve the style of concept C@v\d+ .* — artifacts sha256:[0-9a-f]{64} — adaptive risk medium$/)
+  assert.match(s.out.trim(), /^visual-design: implement concept C@v\d+ .* — concept sha256:[0-9a-f]{64} — spec\.json sha256:[0-9a-f]{64} — adaptive risk medium$/)
   // The note is in the fingerprinted words: softening it after the request is a different concept.
   const fp = vd.readState(dir).approval.fingerprint
   assert.notEqual(vd.conceptFingerprint(dir, { ...C, adaptive_risk: 'low: fine' }), fp)
@@ -775,7 +791,7 @@ test('a risk note dropped from concepts.json after collect refuses the style app
   const doc = JSON.parse(fs.readFileSync(f, 'utf8'))
   delete doc.concepts.find((c) => c.id === 'C').adaptive_risk
   fs.writeFileSync(f, JSON.stringify(doc))
-  const x = run(r, 'approval-request', dir, 'C')
+  const x = run(r, 'choose', dir, 'C', 'беру C')
   assert.equal(x.code, 1)
   assert.match(x.out, /no adaptive risk note/)
 })

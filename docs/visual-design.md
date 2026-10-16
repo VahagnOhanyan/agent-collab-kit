@@ -31,9 +31,9 @@
 | audit | capture | `audit.json` по `audit-merged.schema.json` (хотя бы один источник `ok`) |
 | concepts | audit | `concepts.json` по `concepts.schema.json` |
 | review | concepts | `preview.html` |
-| approval | review | collab-одобрение `granted`, текст действия совпал, отпечаток артефактов совпал |
-| spec | approval | `spec.json` по `spec.schema.json` для одобренной концепции и версии (и гейт ещё открыт) |
-| implement | spec | открыты оба гейта — одобрение стиля и одобрение спецификации, — и в момент начала, и в момент завершения |
+| spec | review | владелец выбрал концепцию (`choose`); `spec.json` по `spec.schema.json` для выбранной концепции, версии и отпечатка; пропустить нельзя |
+| approval | spec | одно collab-одобрение `granted`: текст совпал, отпечаток концепции и sha256 `spec.json` на диске совпали |
+| implement | approval | гейт открыт и в момент начала, и в момент завершения |
 | validate | implement | `validate.json`; не больше 3 попыток — четвёртую `vd.mjs` отказывает |
 | report | validate | `report.md` |
 
@@ -65,27 +65,24 @@ report.md
 
 ## Одобрение
 
-Одобрений два: **стиль** (какая концепция) и **спецификация** (что именно будет реализовано). Спецификация
-пишется после выбора стиля и может добавить навигацию, поведение или компоненты, которых владелец не видел
-(ревью Codex 16.10.2026, находка 7), поэтому реализация требует второго одобрения на её точные байты.
+Одно одобрение (решение владельца 16.10.2026). Защищается одно — чтобы построили ровно то, что владелец видел, а
+строят спецификацию. Поэтому:
 
-1. `vd.mjs approval-request <run> <ID>` записывает запрос и печатает текст действия:
-   `visual-design: approve the style of concept B@v1 (Premium) of run <id> — artifacts sha256:<полные 64 hex>[ — adaptive risk <уровень>]`.
-   Полный отпечаток — в самом тексте: одобренная запись сама называет пиксели, и ничто из редактируемого
-   `state.json` не может его подменить (находка 8).
-2. Ведущая сессия зовёт `request_user_approval` с этим текстом **дословно** (журнал снимает отпечаток с текста).
-3. `vd.mjs approval-link <run> <apr_id>`; владелец отвечает `collab approve <apr_id>` в своём терминале.
-4. `vd.mjs check-approval <run>` открыт, только если запись `granted`, текст совпал, версия и отпечаток
-   файлов концепции (картинка Codex, HTML, его PNG, рецепт гибрида) совпали с теми, что были при запросе.
+1. Владелец **выбирает** концепцию словом — `vd.mjs choose <run> <ID> "<слова владельца>"`. Это не одобрение:
+   дальше спецификации на нём ничего не двигается, но спецификация пишется ровно для этой концепции.
+2. Пишется `spec.json` (её `concept_id`, версия и `concept_fingerprint` обязаны совпасть с выбором); `mark spec done`.
+3. `vd.mjs approval-request <run>` печатает текст **одного** одобрения пары:
+   `visual-design: implement concept B@v1 (Premium) of run <id> — concept sha256:<64 hex> — spec.json sha256:<64 hex>[ — adaptive risk <уровень>]`.
+   Оба отпечатка полностью в самом тексте: одобренная запись сама называет пиксели и байты спецификации, и ничто
+   из редактируемого `state.json` не может их подменить (ревью Codex, находки 7 и 8).
+4. Ведущая сессия зовёт `request_user_approval` с этим текстом **дословно**, а в `details` перечисляет, что
+   спецификация добавляет сверх картинки (навигация, поведение, новые компоненты и токены).
+5. `vd.mjs approval-link <run> <apr_id>`; владелец отвечает `collab approve <apr_id>` в своём терминале.
+6. `vd.mjs check-approval <run>` и `mark implement running` открыты, только если запись `granted`, не отозвана,
+   и концепция и `spec.json` на диске сейчас — те самые, что названы в тексте.
 
-5. После `mark spec done`: `vd.mjs spec-approval-request <run>` печатает
-   `visual-design: implement spec.json sha256:<64 hex> of run <id> — the style of concept B@v1 approved in <apr стиля>`;
-   тот же путь через `request_user_approval` → `spec-approval-link` → `collab approve`.
-   `vd.mjs check-approval <run> --spec` и `mark implement running` открыты, только если держатся оба
-   одобрения и `spec.json` на диске побайтно тот, что назван в одобренном тексте.
-
-**Отзыв.** `vd.mjs approval-revoke <run> "<слова владельца>"` (только до начала реализации) записывает оба
-одобрения в журнал отзывов вне репозитория — `~/.agent-collab-kit/vd-revocations.jsonl` (`VD_REVOCATIONS_FILE`),
+**Отзыв.** `vd.mjs approval-revoke <run> "<слова владельца>"` (только до начала реализации) записывает
+одобрение в журнал отзывов вне репозитория — `~/.agent-collab-kit/vd-revocations.jsonl` (`VD_REVOCATIONS_FILE`),
 владелец 0600, только дописывание; битая строка закрывает все ворота, пока журнал не починят. Каждая проверка ворот читает журнал напрямую: вернуть старое `approval` в
 `state.json` и стереть отметку отзыва больше не открывает ворота. Граница честная: журнал защищает от правки
 запуска, а не от процесса под той же учётной записью — collab тоже не граница безопасности.
@@ -98,7 +95,7 @@ report.md
 
 `init` · `status [RUN]` · `next RUN` · `mark RUN STAGE STATUS [--note]` · `cancel RUN REASON` ·
 `merge-audit RUN [--sources …]` · `combine RUN part=ID,…` · `refine-accept RUN ID src:N,…|-` · `concepts-collect RUN` · `render-html RUN [ID…]` ·
-`preview RUN` · `approval-request RUN ID` · `approval-link RUN APR` · `spec-approval-request RUN` · `spec-approval-link RUN APR` · `check-approval RUN [--spec]` · `feedback RUN TEXT` ·
+`preview RUN` · `choose RUN ID WORDS` · `approval-request RUN` · `approval-link RUN APR` · `check-approval RUN` · `feedback RUN TEXT` ·
 `diff RUN STATE --concept ID [--inventory F]` · `validate-gate RUN` · `check-json FILE SCHEMA` · `model REF`.
 Справка — `node vd.mjs` без аргументов. Коды выхода: 0 · 1 гейт закрыт / проверка не прошла · 64 вызов ·
 65 данные · 66 нет входа · 69 нет инструмента.

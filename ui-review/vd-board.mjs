@@ -132,8 +132,6 @@ export function dashboardData(root, { inventory = null, approvalsDir } = {}) {
     } catch {}
     const tv = st.mode === 'tournament' ? vt.tournamentView(r.dir) : null
     const gate = st.approval ? vd.checkApproval(st, r.dir, approvalsDir) : null
-    // `open` is the style gate; implementation also needs the spec grant (`implement_open`).
-    const implementGate = st.approval ? vd.checkSpecApproval(st, r.dir, approvalsDir) : null
     return {
       run_id: st.run_id,
       screen: st.screen,
@@ -145,7 +143,7 @@ export function dashboardData(root, { inventory = null, approvalsDir } = {}) {
       baselines: vd.matchOutputs(r.dir, 'baseline-*.png').map((f) => rel(f)),
       concepts,
       preview: fs.existsSync(path.join(r.dir, 'preview.html')) ? rel('preview.html') : '',
-      approval: st.approval ? { concept: `${st.approval.concept}@v${st.approval.version}`, id: st.approval.approval_id, open: gate.ok, reason: gate.reason, spec_id: st.spec_approval ? st.spec_approval.approval_id : null, implement_open: implementGate.ok, implement_reason: implementGate.reason } : null,
+      approval: st.approval ? { concept: `${st.approval.concept}@v${st.approval.version}`, id: st.approval.approval_id, open: gate.ok, reason: gate.reason } : null,
       competitors: tv ? tv.competitors.map((c) => ({ agent: c.agent, current: c.current, statuses: c.statuses })) : [],
       adaptive: {
         concepts: concepts.length ? Object.fromEntries((vd.readConcepts(r.dir).concepts || []).filter((c) => c.adaptive_note).map((c) => [c.id, c.adaptive_note])) : {},
@@ -267,7 +265,7 @@ function runs() {
       for (const a of r.adaptive.app) for (const x of a.rows) box.append(badge('приложение ' + a.stage + ' ' + x.config + ': ' + x.status, /pass/.test(x.status) ? 'ok' : /fail|missing/.test(x.status) ? 'failed' : ''))
       c.append(box)
     }
-    if (r.approval) c.append(el('p', { class: 'mut', text: 'Одобрение стиля: ' + r.approval.concept + ' ' + (r.approval.id || '(не связано)') + ' — ' + (r.approval.open ? 'открыто' : 'закрыто: ' + r.approval.reason) + ' · реализация: ' + (r.approval.implement_open ? 'открыта (спецификация ' + r.approval.spec_id + ')' : 'закрыта — ' + r.approval.implement_reason) }))
+    if (r.approval) c.append(el('p', { class: 'mut', text: 'Одобрение (концепция + спецификация): ' + r.approval.concept + ' ' + (r.approval.id || '(не связано)') + ' — ' + (r.approval.open ? 'открыто' : 'закрыто: ' + r.approval.reason) }))
     if (r.preview) c.append(el('a', { href: r.preview, text: 'сравнение экрана →' }))
     const b = el('button', { text: 'продолжить' }); b.addEventListener('click', () => cmd('/visual-design resume ' + r.run_id))
     c.append(' ', b); box.append(c)
