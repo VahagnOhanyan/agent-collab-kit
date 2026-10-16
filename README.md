@@ -34,6 +34,7 @@ collab connect             # подключить проект; журнал (.c
 | `collab` | Журнал агентов: задачи, ревью, решения, одобрения владельца. MCP-сервер + CLI | `collab/`, `bin/collab`, модель угроз — `collab/SECURITY.md` |
 | `/codex-review` | Ручной запуск Codex на ждущие ревью из журнала | `skills/codex-review/` |
 | `/ui-review` | Скриншот экрана → варианты дизайна от Codex → **одобрение владельца** → реализация → сравнение | `skills/ui-review/`, скрипты `ui-review/` |
+| `/visual-design` | Visual Design Studio: опись экранов → снимки → независимый аудит (Codex, Gemini, Claude) → три концепции с картинкой Codex и HTML-прототипом → просмотрщик → **одобрение владельца через collab** (по отпечатку пикселей) → спецификация → реализация → сверка «было / макет / стало» с ограниченным числом попыток. Стадии и гейт держит `vd.mjs`, а не текст скилла | `skills/visual-design/`, `ui-review/vd.mjs`, `gemini.sh`, `gemini/agents/visual-critic.md`; подробно — `docs/visual-design.md` |
 | `implementer` | Агент-исполнитель; писать может только в области, заданные владельцем | `agents/implementer.md`, хук `hooks/scope-guard.mjs` |
 | `verifier` | Агент-проверяющий, ничего не меняет | `agents/verifier.md`, хук `hooks/readonly-guard.mjs` |
 | `model` обязателен в `Agent()` | Вызов субагента без явной `model` (кроме `subagent_type: "fork"`) отменяется до делегирования, а не ловится потом по транскрипту | `hooks/model-guard.mjs` — установщик сам вписывает его в `settings.json` каждого конфига Claude Code (`PreToolUse`, matcher `Agent`), поэтому он действует во всех проектах машины без строки в проекте. Чужие хуки в файле не трогаются, откат возвращает файл |
@@ -176,6 +177,7 @@ collab ui --no-open --port 4870 [--project <id>]
 node --test collab/test/*.test.mjs ui/test/*.test.mjs          # журнал и панель
 node --test tests/test_*_guard.mjs tests/test_agent_hook_commands.mjs tests/test_context_watch.mjs   # хуки, ~40 с
 bash tests/test_ui_review_scripts.sh
+node --test tests/test_visual_design.mjs                         # Visual Design Studio: стадии, гейт одобрения, resume
 AGENT_COLLAB_KIT_TEST_SOURCE="$PWD" node --test tests/test_install_*.mjs # установщик, ~3 мин (файлы параллельно)
 ```
 

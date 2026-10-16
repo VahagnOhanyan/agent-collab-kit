@@ -21,7 +21,7 @@ ok()  { pass=$((pass + 1)); echo "ok   - $1"; }
 bad() { fail=$((fail + 1)); echo "FAIL - $1"; }
 
 echo "== 1. bash -n on every shipped script =="
-for script in capture.sh codex.sh compare.sh; do
+for script in capture.sh codex.sh compare.sh gemini.sh; do
   if bash -n "$uireview/$script" 2>"$work/synerr-$script.txt"; then
     ok "bash -n $script"
   else
@@ -258,6 +258,111 @@ SH
     ok "codex.sh places the prompt BEFORE the first -i (the variadic-flag bug is avoided)"
   else
     bad "codex.sh prompt/-i ordering: prompt_line=$prompt_line first_i_line=$first_i_line"
+  fi
+
+  echo
+  echo "== 4. codex.sh Visual Design stages: model rung from the registry, own schema and output =="
+
+  cat >"$cfx/models.json" <<'JSON'
+{"models":[{"ref":"sol","id":"test-sol-id"},{"ref":"astra","id":"test-astra-id"}]}
+JSON
+  run_stage() { # run_stage <stage> [extra args…] → exit status; argv appended to $argv_log
+    : >"$argv_log"
+    ( cd "$repo" && PATH="$cfx/bin:$PATH" KIT_COLLAB_BIN="$cfx/bin/collab" KIT_MODELS_JSON="$cfx/models.json" \
+        "$uireview/codex.sh" "$@" >"$work/codex-stage.log" 2>&1 )
+  }
+
+  if run_stage audit "$rundir" && grep -Eq '^ARG\[[0-9]+\]=test-sol-id$' "$argv_log" && grep -q 'audit.schema.json' "$argv_log" && grep -q 'audit-codex.json' "$argv_log"; then
+    ok "codex.sh audit runs on the registry's sol rung with audit.schema.json → audit-codex.json"
+  else
+    bad "codex.sh audit: $(cat "$work/codex-stage.log")"
+  fi
+
+  if run_stage concepts "$rundir" && grep -Eq '^ARG\[[0-9]+\]=test-astra-id$' "$argv_log" && grep -q 'Refined' "$argv_log" && grep -q 'explore.schema.json' "$argv_log"; then
+    ok "codex.sh concepts renders on the astra rung with the fixed Refined/Premium/Cinematic directions"
+  else
+    bad "codex.sh concepts: $(cat "$work/codex-stage.log")"
+  fi
+
+  if UI_REVIEW_MODEL=owner-pick run_stage audit "$rundir" && grep -Eq '^ARG\[[0-9]+\]=owner-pick$' "$argv_log"; then
+    ok "UI_REVIEW_MODEL still overrides the registry rung"
+  else
+    bad "UI_REVIEW_MODEL override ignored"
+  fi
+
+  if run_stage validate "$rundir" A; then
+    bad "codex.sh validate without after-*.png must refuse"
+  else
+    ok "codex.sh validate refuses without after-*.png"
+  fi
+  : >"$rundir/after-default.png"; : >"$rundir/concept-A.html.png"
+  if run_stage validate "$rundir" A && grep -q 'validate.schema.json' "$argv_log" && grep -q 'concept-A.html.png' "$argv_log" && grep -q 'after-default.png' "$argv_log"; then
+    ok "codex.sh validate passes baseline + concept + after images with validate.schema.json"
+  else
+    bad "codex.sh validate: $(cat "$work/codex-stage.log")"
+  fi
+
+  echo
+  echo "== 5. gemini.sh: fake agy, JSON pulled out of prose, drift and failures are recorded =="
+
+  cat >"$cfx/bin/agy" <<SH
+#!/usr/bin/env bash
+if [ "\$1" = models ]; then printf 'gemini-test-flash\tGemini Test\nclaude-x\tX\n'; exit 0; fi
+printf '%s\n' "\$@" >"$cfx/agy-argv.log"
+mode="\$(cat "$cfx/agy-mode" 2>/dev/null)"
+if [ "\$mode" = prose ]; then
+  printf '{"status":"SUCCESS","response":"I looked at it. Nothing to report in JSON."}'
+else
+  printf '%s' '{"status":"SUCCESS","response":"Here is the audit:\\n{\\"model\\":\\"gemini-test-flash\\",\\"rubric_note\\":\\"n\\",\\"findings\\":[{\\"id\\":\\"G1\\",\\"screen\\":\\"s\\",\\"state\\":\\"default\\",\\"screenshot\\":\\"baseline-default.png\\",\\"axis\\":\\"typography\\",\\"issue\\":\\"title {weak}\\",\\"evidence\\":\\"top\\",\\"severity\\":\\"minor\\",\\"user_impact\\":\\"u\\",\\"proposal\\":\\"p\\",\\"complexity\\":\\"low\\",\\"confidence\\":\\"medium\\",\\"files\\":[]}]}\\nDone."}'
+fi
+SH
+  chmod +x "$cfx/bin/agy"
+  gem() { ( cd "$repo" && VD_AGY="$cfx/bin/agy" "$@" "$uireview/gemini.sh" audit "$rundir" >"$work/gem.log" 2>&1 ); }
+
+  if gem env VD_GEMINI_MODEL=gemini-test-flash && [ -f "$rundir/audit-gemini.json" ] && grep -q '"G1"' "$rundir/audit-gemini.json" \
+     && grep -qx 'visual-critic' "$cfx/agy-argv.log" && grep -qx -- '--sandbox' "$cfx/agy-argv.log"; then
+    ok "gemini.sh extracts the JSON audit from prose and runs agy as the sandboxed visual-critic agent"
+  else
+    bad "gemini.sh happy path: $(cat "$work/gem.log")"
+  fi
+
+  echo prose >"$cfx/agy-mode"
+  gem env VD_GEMINI_MODEL=gemini-test-flash; st=$?
+  if [ "$st" -eq 65 ] && [ -f "$rundir/audit-gemini.failed" ] && [ ! -f "$rundir/audit-gemini.json" ]; then
+    ok "gemini.sh records a reply without JSON as a failed source (exit 65)"
+  else
+    bad "gemini.sh prose reply: status=$st $(cat "$work/gem.log")"
+  fi
+  rm -f "$cfx/agy-mode"
+
+  gem env VD_GEMINI_MODEL=gemini-3.6-gone; st=$?
+  if [ "$st" -eq 69 ] && grep -q 'registry drift' "$rundir/audit-gemini.failed" 2>/dev/null; then
+    ok "gemini.sh reports a model agy does not offer as drift (exit 69), no silent substitute"
+  else
+    bad "gemini.sh drift: status=$st $(cat "$work/gem.log")"
+  fi
+
+  echo
+  echo "== 6. capture.sh drives the simulator only under apple-lock =="
+
+  cat >"$fx/bin/fake-lock" <<SH
+#!/usr/bin/env bash
+printf '%s\n' "\$@" >"$work/lock-argv.log"
+exit 0
+SH
+  chmod +x "$fx/bin/fake-lock"
+  ( HOME="$fx/home" KIT_COLLAB_BIN="$fx/bin/collab" APPLE_LOCK_BIN="$fx/bin/fake-lock" "$uireview/capture.sh" "$work/x.png" --env A=B >/dev/null 2>&1 )
+  if [ -f "$work/lock-argv.log" ] && grep -q 'capture.sh$' "$work/lock-argv.log" && grep -qx -- '--env' "$work/lock-argv.log" && grep -qx 'A=B' "$work/lock-argv.log"; then
+    ok "capture.sh re-runs itself through apple-lock with its original arguments"
+  else
+    bad "capture.sh did not go through apple-lock: $(cat "$work/lock-argv.log" 2>/dev/null)"
+  fi
+
+  ( HOME="$fx/home" KIT_COLLAB_BIN="$fx/bin/collab" APPLE_LOCK_BIN="$fx/bin/no-such-lock" "$uireview/capture.sh" "$work/x.png" >/dev/null 2>&1 ); st=$?
+  if [ "$st" -eq 69 ]; then
+    ok "capture.sh refuses (exit 69) when apple-lock is missing"
+  else
+    bad "capture.sh without apple-lock: status=$st"
   fi
 fi
 

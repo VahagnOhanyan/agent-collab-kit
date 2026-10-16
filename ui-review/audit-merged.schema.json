@@ -1,0 +1,37 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "sources", "findings"],
+  "properties": {
+    "run_id": { "type": "string" },
+    "sources": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["source", "status", "model", "reason"],
+        "properties": {
+          "source": { "type": "string" },
+          "status": { "type": "string", "enum": ["ok", "failed", "skipped"] },
+          "model": { "type": "string" },
+          "reason": { "type": "string" }
+        }
+      }
+    },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "required": ["id", "source", "state", "issue", "evidence", "severity", "proposal", "complexity", "confidence"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^VD-[0-9]{2,}$" },
+          "source": { "type": "string" },
+          "severity": { "type": "string", "enum": ["blocker", "major", "minor", "nit"] },
+          "complexity": { "type": "string", "enum": ["low", "medium", "high"] },
+          "confidence": { "type": "string", "enum": ["low", "medium", "high"] }
+        }
+      }
+    }
+  }
+}

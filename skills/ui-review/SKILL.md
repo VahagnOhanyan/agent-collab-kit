@@ -62,7 +62,7 @@ Screen & purpose · User goal · Surrounding screens & navigation · Every inter
 ```bash
 $HOME/.agent-collab-kit/current/ui-review/codex.sh explore .ui-review/<slug>/<run> 4     # run_in_background: true; owner's count wins (3–5)
 ```
-Then check: `image_tool` is not `NONE`; every variant has `local_image`; **Read each image**. Missing renders → report which step failed. Claude cannot render images — never substitute its own drawings or HTML and call them mockups. Call out variants that dropped a MUST PRESERVE item or changed the data.
+Then check: `image_tool` is not `NONE`; every variant has `local_image`; **Read each image**. Missing renders → report which step failed. Claude cannot render images — never substitute its own drawings or HTML and call them Codex mockups. (An HTML prototype on the project's real tokens, labelled as Claude's, is a separate artifact — the visual-design skill builds one per concept; owner decision 15.10.2026.) Call out variants that dropped a MUST PRESERVE item or changed the data.
 
 ## 4. Two perspectives
 1. `$HOME/.agent-collab-kit/current/ui-review/codex.sh evaluate .ui-review/<slug>/<run>` — a fresh Codex session: scores, one recommendation (hybrid allowed, rendered), risks.

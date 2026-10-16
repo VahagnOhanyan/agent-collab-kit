@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["run_id", "parts", "concepts"],
+  "properties": {
+    "run_id": { "type": "string" },
+    "parts": { "type": "array", "items": { "type": "string" }, "description": "Named parts a hybrid can take from different concepts (typography, cards, sheet, ...)." },
+    "concepts": {
+      "type": "array",
+      "minItems": 1,
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "version", "direction", "codex_image", "html", "html_image", "changes", "preserved", "behaviour_changes", "authors"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[A-Z]$" },
+          "name": { "type": "string" },
+          "version": { "type": "integer", "minimum": 1 },
+          "direction": { "type": "string" },
+          "codex_image": { "type": "string", "description": "Run-relative path of the image Codex rendered, or empty." },
+          "html": { "type": "string", "description": "Run-relative path of the HTML prototype, or empty." },
+          "html_image": { "type": "string", "description": "Run-relative path of the PNG rendered from the HTML prototype, or empty." },
+          "merge_spec": { "type": "string", "description": "Hybrid only: run-relative path of the merge description (which part from which concept)." },
+          "changes": { "type": "array", "items": { "type": "string" } },
+          "preserved": { "type": "array", "items": { "type": "string" } },
+          "behaviour_changes": { "type": "array", "items": { "type": "string" }, "description": "Anything that changes behaviour or navigation — approved separately, never implied by approving the look." },
+          "authors": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Which agent/model produced which artifact, e.g. codex_image: codex/gpt-6-astra." }
+        }
+      }
+    }
+  }
+}

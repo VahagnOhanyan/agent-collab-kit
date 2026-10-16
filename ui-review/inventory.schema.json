@@ -1,0 +1,52 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["project", "screens"],
+  "properties": {
+    "project": { "type": "string" },
+    "screens": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "name", "entry_point", "navigation_path", "test_data", "devices", "orientations", "dependencies", "components", "states"],
+        "properties": {
+          "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+          "name": { "type": "string" },
+          "entry_point": { "type": "string", "description": "file:line of the view and how navigation reaches it." },
+          "navigation_path": { "type": "array", "items": { "type": "string" } },
+          "test_data": { "type": "string", "description": "Deterministic fixture or seeded data the capture uses. Never the owner's real content." },
+          "devices": { "type": "array", "items": { "type": "string" } },
+          "orientations": { "type": "array", "items": { "type": "string", "enum": ["portrait", "landscape"] } },
+          "dependencies": { "type": "array", "items": { "type": "string" } },
+          "components": { "type": "array", "items": { "type": "string" } },
+          "states": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": ["id", "description", "env", "steps", "masks", "capturable"],
+              "properties": {
+                "id": { "type": "string", "pattern": "^[a-z0-9][a-z0-9-]*$" },
+                "description": { "type": "string" },
+                "env": { "type": "object", "additionalProperties": { "type": "string" }, "description": "Launch env passed to capture.sh --env." },
+                "steps": { "type": "array", "items": { "type": "string" }, "description": "Interactions after launch (tap/drag), in order; empty if the launch alone reaches the state." },
+                "masks": {
+                  "type": "array",
+                  "description": "Regions excluded from pixel comparison (maps, clocks, remote media), in screenshot pixels.",
+                  "items": {
+                    "type": "object",
+                    "additionalProperties": false,
+                    "required": ["x", "y", "w", "h", "reason"],
+                    "properties": { "x": { "type": "integer" }, "y": { "type": "integer" }, "w": { "type": "integer" }, "h": { "type": "integer" }, "reason": { "type": "string" } }
+                  }
+                },
+                "capturable": { "type": "string", "enum": ["auto", "manual", "unreachable"], "description": "auto: env + steps reach it; manual: the owner navigates; unreachable: not reachable in the simulator — say why in description." }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

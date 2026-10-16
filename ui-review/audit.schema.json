@@ -1,0 +1,32 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["model", "rubric_note", "findings"],
+  "properties": {
+    "model": { "type": "string", "description": "The model that produced this audit, as the CLI reports it." },
+    "rubric_note": { "type": "string", "description": "One paragraph: how the rubric axes were applied to these screenshots. No overall numeric score." },
+    "findings": {
+      "type": "array",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["id", "screen", "state", "screenshot", "axis", "issue", "evidence", "severity", "user_impact", "proposal", "complexity", "confidence", "files"],
+        "properties": {
+          "id": { "type": "string", "description": "Local id within this audit, e.g. G1, X1, C1." },
+          "screen": { "type": "string" },
+          "state": { "type": "string", "description": "The captured UI state (the <state> part of baseline-<state>.png)." },
+          "screenshot": { "type": "string", "description": "File name of the screenshot the finding is seen on." },
+          "axis": { "type": "string", "enum": ["hierarchy", "typography", "spacing_alignment", "color_contrast", "iconography", "density", "imagery", "consistency", "interaction", "motion", "accessibility", "implementation"] },
+          "issue": { "type": "string" },
+          "evidence": { "type": "string", "description": "What in the screenshot (region, element) or code (file:line) shows it. A claim without evidence is a hypothesis: say so and use confidence low." },
+          "severity": { "type": "string", "enum": ["blocker", "major", "minor", "nit"] },
+          "user_impact": { "type": "string" },
+          "proposal": { "type": "string" },
+          "complexity": { "type": "string", "enum": ["low", "medium", "high"] },
+          "confidence": { "type": "string", "enum": ["low", "medium", "high"] },
+          "files": { "type": "array", "items": { "type": "string" }, "description": "Source files involved (file or file:line). Empty for a purely visual finding." }
+        }
+      }
+    }
+  }
+}
