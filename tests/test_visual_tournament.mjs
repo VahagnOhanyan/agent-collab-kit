@@ -1,0 +1,595 @@
+// Visual Design Tournament — phases, sealing, the review matrix, rounds, hybrids, the approval gate on
+// tournament concepts, series, dashboard, consistency, policy.
+// Run: node --test tests/test_visual_tournament.mjs
+//
+// Self-contained like test_visual_design.mjs: every test builds its own root in a temp dir; no model,
+// simulator or collab installation is touched. Headless Chrome is replaced by a fake that writes a PNG
+// (VD_CHROME), so "rendered" here means "the shared render step ran and produced the file".
+
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import * as vd from '../ui-review/vd-lib.mjs'
+import * as vt from '../ui-review/vd-tournament.mjs'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+process.env.VD_STAGING_STORE = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-staging-store-'))
+const uireview = path.join(here, '..', 'ui-review')
+const cli = path.join(uireview, 'vd.mjs')
+
+const fakeChromeDir = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-fake-chrome-'))
+const fakeChrome = path.join(fakeChromeDir, 'chrome')
+fs.writeFileSync(fakeChrome, `#!/usr/bin/env node
+const a = process.argv.find((x) => x.startsWith('--screenshot='))
+const src = process.argv.at(-1).replace('file://', '')
+require('fs').writeFileSync(a.slice(13), 'PNG of ' + require('fs').readFileSync(src, 'utf8').length)
+`)
+fs.chmodSync(fakeChrome, 0o755)
+
+function root() {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vt-test-'))
+  fs.mkdirSync(path.join(dir, '.collab', 'approvals'), { recursive: true })
+  return dir
+}
+function run(rootDir, ...args) {
+  const r = spawnSync(process.execPath, [cli, ...args], {
+    cwd: rootDir,
+    encoding: 'utf8',
+    env: { ...process.env, VD_ROOT: rootDir, VD_APPROVALS_DIR: path.join(rootDir, '.collab', 'approvals'), VD_CHROME: fakeChrome, KIT_COLLAB_BIN: '/nonexistent' }
+  })
+  return { code: r.status, out: (r.stdout || '') + (r.stderr || '') }
+}
+const ok = (r) => assert.equal(r.code, 0, r.out)
+
+const tok = (role, value, token = 'Theme.x') => ({ role, value, token })
+function conceptReply(model, name, { html, extra = {}, response } = {}) {
+  return {
+    model,
+    analysis: { weaknesses: ['title too light (top)'], strengths_to_keep: ['map'] },
+    concept: {
+      name,
+      direction: `${name} direction`,
+      rationale: [`${name}: hierarchy first`],
+      components: [{ name: 'Sheet', parent: '', role: 'container', reuse: 'existing: TripSheet' }],
+      typography: [tok('screen title', extra.title || '28 semibold')],
+      colors: [tok('card surface', '#111')],
+      spacing: [tok('card gap', '12')],
+      radii: [tok('sheet corner', extra.radius || '24')],
+      materials: [],
+      motion: [tok('sheet expand', 'spring 0.35')],
+      interactions: ['unchanged: drag sheet'],
+      preserved: ['steps list'],
+      behaviour_changes: extra.behaviour || [],
+      adaptive: ['small phones: one column'],
+      accessibility: ['contrast 4.5'],
+      risks: ['sheet detents']
+    },
+    html: html ?? `<!doctype html><html><body style="margin:0;position:relative;width:402px;height:874px;overflow:hidden"><div>${name}</div><img src="../../../brief/baseline-default.png">${'x'.repeat(300)}</body></html>`,
+    response: response || { adopted: [], rejected: [], change_summary: [] },
+    skills_used: extra.skills_used || [],
+    adaptive: extra.adaptive || adaptiveSpec()
+  }
+}
+const adaptiveSpec = (configs = ['standard']) => ({ main_layout: 'm', compact_layout: 'c', expanded_layout: 'e', rearrangement: ['r'], typography_scaling: 't', sheet_adaptation: 's', navigation_adaptation: 'n', safe_area: 'sa', state_preservation: 'sp', foldable: { folded: 'f', unfolded: 'u', half_open: 'h', hinge_rule: 'hr' }, per_configuration: configs.map((c) => ({ config: c, layout: 'compact', notes: '' })) })
+const scores = (v = 7) => Object.fromEntries(['compact_usability', 'expanded_composition', 'dynamic_type', 'safe_areas', 'fold_awareness', 'navigation_consistency', 'gesture_conflicts', 'layout_stability', 'adaptation_quality', 'hierarchy', 'typography', 'spacing', 'premium', 'photography', 'map_overlays', 'ux_consistency', 'accessibility', 'platform', 'motion', 'feasibility', 'design_system'].map((k) => [k, v]))
+function reviewEntry(author, v = 7) {
+  return {
+    author,
+    strengths: ['clear title, because the size step is 28→17'],
+    weaknesses: [{ issue: 'low contrast date', evidence: 'top right', severity: 'minor' }],
+    improvements: [{ element: 'date', change: 'secondary label colour', why: 'contrast', priority: 'must' }],
+    ux_regressions: [],
+    accessibility: [],
+    implementation_risks: ['custom detent'],
+    scores: scores(v),
+    confidence: 'medium',
+    summary: `${author} is solid`,
+    adaptive_issues: []
+  }
+}
+
+// begin → write the reply where the vendor would → finish. Returns the begin JSON.
+function play(r, dir, phase, agent, reply, { rc = 0, log = '' } = {}) {
+  const b = run(r, 'stage-begin', dir, phase, agent, '--vendor', 'codex', '--model', `${agent}-model`)
+  ok(b)
+  const begin = JSON.parse(b.out)
+  if (reply !== undefined) fs.writeFileSync(begin.raw, typeof reply === 'string' ? reply : JSON.stringify(reply))
+  if (log) fs.writeFileSync(begin.log, log)
+  const f = run(r, 'stage-finish', dir, phase, agent, '--rc', String(rc))
+  return { begin, finish: f }
+}
+
+function tournamentAtBrief(r, { competitors } = {}) {
+  const dir = run(r, 'init', 'trip-detail', '--mode', 'tournament').out.trim()
+  fs.writeFileSync(path.join(dir, 'baseline-default.png'), 'png')
+  fs.writeFileSync(path.join(dir, 'context.md'), '# Trip detail\nMUST PRESERVE: steps\n')
+  const db = path.join(r, 'design-brief.md')
+  fs.writeFileSync(db, '# Aweiro design brief\n')
+  ok(run(r, 'mark', dir, 'capture', 'done'))
+  ok(run(r, 'brief', dir, '--design-brief', db, '--device', 'iPhone 17e:402x874', '--device', 'Pro Max:440x956', '--domains', 'none', '--matrix', 'none', '--adaptive-waiver', 'test fixture without a device matrix', ...(competitors ? ['--competitors', competitors] : [])))
+  ok(run(r, 'mark', dir, 'brief', 'done'))
+  return dir
+}
+
+function tournamentAtCompete(r) {
+  const dir = tournamentAtBrief(r)
+  for (const a of vt.COMPETITORS) assert.equal(play(r, dir, 'compete-r0', a, conceptReply(`${a}-model`, `${a} concept`)).finish.code, 0)
+  ok(run(r, 'collect', dir, 'compete-r0'))
+  ok(run(r, 'mark', dir, 'compete', 'done'))
+  return dir
+}
+
+function reviewAll(r, dir, phase, round = 'r0') {
+  const t = vt.readT(dir)
+  for (const a of vt.expectedParticipants(t, phase)) {
+    const targets = vt.reviewTargets(t, phase, a).map((x) => x.author)
+    assert.equal(play(r, dir, phase, a, { model: `${a}-model`, skills_used: [], reviews: targets.map((x) => reviewEntry(x)) }).finish.code, 0)
+  }
+  ok(run(r, 'collect', dir, phase))
+}
+
+function tournamentAtRefine(r) {
+  const dir = tournamentAtCompete(r)
+  reviewAll(r, dir, 'review-r0')
+  ok(run(r, 'mark', dir, 'crossreview', 'done'))
+  for (const a of vt.COMPETITORS) {
+    const resp = { adopted: [{ from: 'gemini', point: 'date contrast', detail: 'secondary label' }], rejected: [{ from: 'codex', point: 'remove map', detail: 'the map is the product' }], change_summary: ['date uses secondary label'] }
+    assert.equal(play(r, dir, 'refine-r1', a, conceptReply(`${a}-model`, `${a} concept`, { response: resp, extra: { radius: '20' } })).finish.code, 0)
+  }
+  ok(run(r, 'collect', dir, 'refine-r1'))
+  ok(run(r, 'mark', dir, 'refine', 'done'))
+  return dir
+}
+
+// ---------- graph ----------
+
+test('a tournament run has its own stage graph; a studio run is unchanged', () => {
+  const r = root()
+  const t = run(r, 'init', 'trip-detail', '--mode', 'tournament').out.trim()
+  const s = run(r, 'init', 'trip-detail').out.trim()
+  assert.deepEqual(Object.keys(vd.readState(t).stages), ['capture', 'brief', 'compete', 'crossreview', 'refine', 'review', 'approval', 'spec', 'implement', 'validate', 'report'])
+  assert.equal(vd.readState(t).mode, 'tournament')
+  assert.deepEqual(Object.keys(vd.readState(s).stages), vd.STAGE_IDS)
+  assert.equal(vd.readState(s).mode, undefined)
+  assert.equal(run(r, 'init', 'x', '--mode', 'nope').code, 64)
+})
+
+test('compete, crossreview and brief cannot be skipped; compete cannot be done before its phase is collected', () => {
+  const r = root()
+  const dir = tournamentAtBrief(r)
+  for (const st of ['brief', 'compete', 'crossreview']) assert.match(run(r, 'mark', dir, st, 'skipped').out, /cannot be skipped/)
+  const m = run(r, 'mark', dir, 'compete', 'done')
+  assert.equal(m.code, 1)
+  assert.match(m.out, /compete-r0 is not collected/)
+})
+
+// ---------- brief ----------
+
+test('the brief is fingerprinted: every participant records it, a changed brief file stops the next begin, and a begun brief is locked', () => {
+  const r = root()
+  const dir = tournamentAtBrief(r)
+  const brief = JSON.parse(fs.readFileSync(path.join(dir, 'brief', 'brief.json'), 'utf8'))
+  assert.deepEqual(brief.files.map((f) => f.name), ['baseline-default.png', 'context.md', 'design-brief.md'])
+  const { begin } = play(r, dir, 'compete-r0', 'claude', conceptReply('m', 'A'))
+  assert.ok(begin.staging.includes('vd-stage-'))
+  assert.equal(vt.readT(dir).phases['compete-r0'].participants.claude.brief_sha256, brief.sha256)
+  assert.match(run(r, 'brief', dir, '--design-brief', path.join(r, 'design-brief.md')).out, /locked/)
+  fs.appendFileSync(path.join(dir, 'brief', 'context.md'), 'edited\n')
+  const b = run(r, 'stage-begin', dir, 'compete-r0', 'codex', '--vendor', 'codex')
+  assert.equal(b.code, 1)
+  assert.match(b.out, /brief files changed/)
+})
+
+test('the prompt every competitor gets is the same apart from its own name, and names the device size', () => {
+  const r = root()
+  const dir = tournamentAtBrief(r)
+  const prompts = vt.COMPETITORS.map((a) => {
+    const b = JSON.parse(run(r, 'stage-begin', dir, 'compete-r0', a, '--vendor', 'codex', '--model', 'm').out)
+    return fs.readFileSync(b.prompt, 'utf8').replaceAll(`**${a}**`, '**X**')
+  })
+  assert.equal(prompts[0], prompts[1])
+  assert.equal(prompts[1], prompts[2])
+  assert.match(prompts[0], /402px;height:874px/)
+  assert.doesNotMatch(prompts[0], /\{\{[A-Z_]+\}\}/, 'every placeholder is filled')
+})
+
+// ---------- sealing ----------
+
+test('sealing: a finished concept stays outside the run until every competitor finished; collect then moves it in', () => {
+  const r = root()
+  const dir = tournamentAtBrief(r)
+  const first = play(r, dir, 'compete-r0', 'claude', conceptReply('m', 'Claude A'))
+  assert.equal(first.finish.code, 0, first.finish.out)
+  assert.ok(fs.existsSync(path.join(first.begin.staging, 'competitors', 'claude', 'r0', 'concept.html.png')), 'rendered in staging')
+  assert.ok(!fs.existsSync(path.join(dir, 'competitors')), 'nothing in the run yet')
+  assert.ok(!path.resolve(first.begin.staging).startsWith(path.resolve(r)), 'staging is outside the repository')
+  play(r, dir, 'compete-r0', 'codex', conceptReply('m', 'Codex B'))
+  const c1 = run(r, 'collect', dir, 'compete-r0')
+  assert.equal(c1.code, 1)
+  assert.match(c1.out, /gemini not begun/)
+  run(r, 'stage-begin', dir, 'compete-r0', 'gemini', '--vendor', 'gemini')
+  assert.match(run(r, 'collect', dir, 'compete-r0').out, /gemini running/)
+  fs.writeFileSync(path.join(vt.getStaging(dir, 'compete-r0', 'gemini'), 'raw.json'), JSON.stringify({ status: 'SUCCESS', response: 'Here:\n' + JSON.stringify(conceptReply('g', 'Gemini C')) }))
+  ok(run(r, 'stage-finish', dir, 'compete-r0', 'gemini'))
+  const c2 = run(r, 'collect', dir, 'compete-r0')
+  ok(c2)
+  for (const a of vt.COMPETITORS) for (const f of ['concept.json', 'concept.html', 'concept.html.png', 'concept.Pro-Max.png']) assert.ok(fs.existsSync(path.join(dir, 'competitors', a, 'r0', f)), `${a}/${f}`)
+  assert.ok(!fs.existsSync(first.begin.staging), 'staging removed after collect')
+  const concepts = vd.readConcepts(dir)
+  assert.deepEqual(concepts.concepts.map((c) => `${c.id}:${c.source.agent}:${c.source.round}`), ['C:claude:r0', 'X:codex:r0', 'G:gemini:r0'])
+  assert.equal(concepts.concepts[1].spec_file, 'competitors/codex/r0/concept.json')
+  assert.equal(concepts.concepts[1].authors.concept, 'codex/codex-model', 'the launched model, not what the reply claims')
+  assert.match(run(r, 'collect', dir, 'compete-r0').out, /already collected/)
+  assert.match(run(r, 'stage-begin', dir, 'compete-r0', 'claude', '--vendor', 'claude').out, /already collected/)
+})
+
+test('a first-round log that names another competitor\'s files, another run or another staging dir is reported as an isolation breach; the prompt itself is not', () => {
+  const r = root()
+  const dir = tournamentAtBrief(r)
+  const clean = play(r, dir, 'compete-r0', 'codex', conceptReply('m', 'B'))
+  fs.writeFileSync(clean.begin.log, '') // nothing
+  const leaky = play(r, dir, 'compete-r0', 'claude', conceptReply('m', 'A'), { log: 'read .ui-review/trip-detail/2026-10-15-1/concept-E.html and /x/competitors/codex/r0/concept.json' })
+  assert.match(leaky.finish.out, /isolation breach.*quarantined/)
+  assert.equal(vt.readT(dir).phases['compete-r0'].participants.claude.status, 'failed', 'a breach is quarantined, not sealed')
+  assert.ok(!JSON.stringify(vt.readT(dir)).includes('vd-stage-'), 'no staging path in the shared tournament.json')
+  const t = vt.readT(dir)
+  assert.deepEqual(t.phases['compete-r0'].participants.claude.isolation.hits, ['.ui-review/trip-detail/2026-10-15-1', 'competitors/codex'])
+  assert.deepEqual(t.phases['compete-r0'].participants.codex.isolation.hits, [])
+  const prompt = fs.readFileSync(leaky.begin.prompt, 'utf8')
+  assert.deepEqual(vt.isolationHits(prompt.replace(prompt, ''), { runDir: dir, runId: vd.readState(dir).run_id, agent: 'claude', staging: leaky.begin.staging }), [])
+})
+
+// ---------- failures ----------
+
+test('a failed competitor is recorded with its reason, gets one retry, is never replaced; two concepts are the minimum', () => {
+  const r = root()
+  const dir = tournamentAtBrief(r)
+  play(r, dir, 'compete-r0', 'claude', conceptReply('m', 'A'))
+  play(r, dir, 'compete-r0', 'codex', conceptReply('m', 'B'))
+  const f1 = play(r, dir, 'compete-r0', 'gemini', 'quota exhausted, no JSON')
+  assert.equal(f1.finish.code, 1)
+  assert.match(run(r, 'collect', dir, 'compete-r0').out, /attempt left/)
+  const f2 = play(r, dir, 'compete-r0', 'gemini', undefined, { rc: 75 })
+  assert.match(f2.finish.out, /exited 75/)
+  assert.match(run(r, 'stage-begin', dir, 'compete-r0', 'gemini', '--vendor', 'gemini').out, /failed compete-r0 2 times/)
+  ok(run(r, 'collect', dir, 'compete-r0'))
+  const t = vt.readT(dir)
+  assert.equal(t.phases['compete-r0'].participants.gemini.status, 'failed')
+  assert.deepEqual(vd.readConcepts(dir).concepts.map((c) => c.id), ['C', 'X'])
+  ok(run(r, 'mark', dir, 'compete', 'done'))
+  assert.deepEqual(vt.expectedParticipants(vt.readT(dir), 'review-r0'), ['claude', 'codex'], 'a failed competitor neither reviews nor is reviewed')
+})
+
+test('one concept is not a tournament: compete cannot be marked done', () => {
+  const r = root()
+  const dir = tournamentAtBrief(r)
+  play(r, dir, 'compete-r0', 'claude', conceptReply('m', 'A'))
+  ok(run(r, 'mark-unavailable', dir, 'compete-r0', 'codex', 'Codex weekly limit at 100%'))
+  ok(run(r, 'mark-unavailable', dir, 'compete-r0', 'gemini', 'not in the composition'))
+  ok(run(r, 'collect', dir, 'compete-r0'))
+  const m = run(r, 'mark', dir, 'compete', 'done')
+  assert.equal(m.code, 1)
+  assert.match(m.out, /only 1 competitor.*codex unavailable \(Codex weekly limit at 100%\)/)
+})
+
+test('mark-unavailable needs a reason and cannot overwrite a running or sealed participant', () => {
+  const r = root()
+  const dir = tournamentAtBrief(r)
+  assert.equal(run(r, 'mark-unavailable', dir, 'compete-r0', 'codex').code, 64)
+  play(r, dir, 'compete-r0', 'codex', conceptReply('m', 'B'))
+  assert.match(run(r, 'mark-unavailable', dir, 'compete-r0', 'codex', 'x').out, /sealed/)
+})
+
+test('a concept without a self-contained render fails: external URLs, no document, or no renderer', () => {
+  const r = root()
+  const dir = tournamentAtBrief(r)
+  assert.match(play(r, dir, 'compete-r0', 'claude', conceptReply('m', 'A', { html: '<html><body><img src="https://cdn.example/x.png">' + 'x'.repeat(300) + '</body></html>' })).finish.out, /external URL/)
+  assert.match(play(r, dir, 'compete-r0', 'codex', conceptReply('m', 'B', { html: 'a description of a nice screen' })).finish.out, /not a document/)
+  const b = JSON.parse(run(r, 'stage-begin', dir, 'compete-r0', 'gemini', '--vendor', 'codex').out)
+  fs.writeFileSync(b.raw, JSON.stringify(conceptReply('g', 'C')))
+  const noChrome = spawnSync(process.execPath, [cli, 'stage-finish', dir, 'compete-r0', 'gemini'], { cwd: r, encoding: 'utf8', env: { ...process.env, VD_ROOT: r, VD_CHROME: '/nonexistent/chrome', PATH: '/usr/bin:/bin' } })
+  // findChrome may still find a system Chrome on a developer machine; without one the concept must fail.
+  if (!fs.existsSync('/Applications/Google Chrome.app') && !fs.existsSync('/Applications/Chromium.app')) assert.match(noChrome.stdout + noChrome.stderr, /render failed/)
+})
+
+test('reply extraction: codex object, claude envelope (structured_output or prose), gemini envelope; errors refuse', () => {
+  const obj = { model: 'm', skills_used: [], reviews: [] }
+  assert.deepEqual(vt.extractReply(JSON.stringify(obj), 'codex'), obj)
+  assert.deepEqual(vt.extractReply(JSON.stringify({ type: 'result', result: 'x', structured_output: obj }), 'claude'), obj)
+  assert.deepEqual(vt.extractReply(JSON.stringify({ type: 'result', result: 'Sure:\n' + JSON.stringify(obj) }), 'claude'), obj)
+  assert.throws(() => vt.extractReply(JSON.stringify({ type: 'result', is_error: true, result: 'Credit balance too low' }), 'claude'), /Credit balance/)
+  assert.deepEqual(vt.extractReply(JSON.stringify({ status: 'SUCCESS', response: 'ok ' + JSON.stringify(obj) }), 'gemini'), obj)
+  assert.throws(() => vt.extractReply(JSON.stringify({ status: 'RESOURCE_EXHAUSTED', response: '' }), 'gemini'), /RESOURCE_EXHAUSTED/)
+})
+
+// ---------- cross-review ----------
+
+test('the review matrix: every competitor reviews every other one and never itself', () => {
+  const r = root()
+  const dir = tournamentAtCompete(r)
+  const m = vt.reviewMatrix(vt.readT(dir), 'review-r0')
+  assert.equal(m.length, 6)
+  assert.ok(m.every((x) => x.reviewer !== x.author))
+  for (const a of vt.COMPETITORS) assert.deepEqual(m.filter((x) => x.reviewer === a).map((x) => x.author).sort(), vt.COMPETITORS.filter((x) => x !== a).sort())
+  assert.match(run(r, 'matrix', dir).out, /claude → codex \(r0\)/)
+})
+
+test('a review that covers the wrong concepts or scores outside 1..10 is refused; review files are split per pair', () => {
+  const r = root()
+  const dir = tournamentAtCompete(r)
+  assert.match(play(r, dir, 'review-r0', 'claude', { model: 'm', skills_used: [], reviews: [reviewEntry('claude'), reviewEntry('codex')] }).finish.out, /matrix assigns \[codex, gemini\]/)
+  assert.match(play(r, dir, 'review-r0', 'codex', { model: 'm', skills_used: [], reviews: [reviewEntry('claude', 11), reviewEntry('gemini')] }).finish.out, /outside 1\.\.10/)
+  const r2 = root()
+  const d2 = tournamentAtCompete(r2)
+  reviewAll(r2, d2, 'review-r0')
+  const files = fs.readdirSync(path.join(d2, 'reviews')).sort()
+  assert.deepEqual(files, ['claude-on-codex.r0.json', 'claude-on-gemini.r0.json', 'codex-on-claude.r0.json', 'codex-on-gemini.r0.json', 'gemini-on-claude.r0.json', 'gemini-on-codex.r0.json'])
+  ok(run(r2, 'mark', d2, 'crossreview', 'done'))
+})
+
+test('the refine prompt gives a competitor its own concept and only the reviews of it', () => {
+  const r = root()
+  const dir = tournamentAtCompete(r)
+  reviewAll(r, dir, 'review-r0')
+  const b = JSON.parse(run(r, 'stage-begin', dir, 'refine-r1', 'codex', '--vendor', 'codex').out)
+  const p = fs.readFileSync(b.prompt, 'utf8')
+  assert.match(p, /competitors\/codex\/r0\/concept\.json/)
+  assert.match(p, /claude-on-codex\.r0\.json/)
+  assert.match(p, /gemini-on-codex\.r0\.json/)
+  assert.doesNotMatch(p, /on-claude|on-gemini/)
+})
+
+// ---------- rounds ----------
+
+test('refinement: r1 becomes a new version, r0 stays on disk, pick shows r0 again as yet another version', () => {
+  const r = root()
+  const dir = tournamentAtRefine(r)
+  const c = vd.readConcepts(dir).concepts.find((x) => x.id === 'X')
+  assert.equal(c.version, 2)
+  assert.equal(c.source.round, 'r1')
+  assert.deepEqual(c.source.rounds, ['r0', 'r1'])
+  assert.ok(c.changes.includes('ROUND r1: date uses secondary label'))
+  assert.ok(fs.existsSync(path.join(dir, 'competitors', 'codex', 'r0', 'concept.html')))
+  const spec = JSON.parse(fs.readFileSync(path.join(dir, 'competitors', 'codex', 'r1', 'concept.json'), 'utf8'))
+  assert.equal(spec.response.rejected[0].detail, 'the map is the product')
+  ok(run(r, 'pick', dir, 'codex', 'r0'))
+  const back = vd.readConcepts(dir).concepts.find((x) => x.id === 'X')
+  assert.equal(back.source.round, 'r0')
+  assert.equal(back.version, 3)
+})
+
+test('one refinement round by default: a second needs the owner\'s words and the review of r1 first; at most three', () => {
+  const r = root()
+  const dir = tournamentAtRefine(r)
+  assert.match(run(r, 'stage-begin', dir, 'refine-r2', 'codex', '--vendor', 'codex').out, /needs review-r1/)
+  reviewAll(r, dir, 'review-r1')
+  assert.match(run(r, 'stage-begin', dir, 'refine-r2', 'codex', '--vendor', 'codex').out, /was not requested/)
+  assert.equal(run(r, 'request-round', dir, '2').code, 64)
+  assert.equal(run(r, 'request-round', dir, '4', 'more').code, 64)
+  ok(run(r, 'request-round', dir, '2', 'Владелец: ещё один круг по типографике'))
+  ok(run(r, 'stage-begin', dir, 'refine-r2', 'codex', '--vendor', 'codex'))
+  assert.match(run(r, 'mark', dir, 'refine', 'done').out, /refine-r2 is not collected/)
+})
+
+// ---------- hybrid ----------
+
+test('hybrid: recipe resolved to the rounds the owner saw, built by one competitor, reviewed by the others, approvable as H', () => {
+  const r = root()
+  const dir = tournamentAtRefine(r)
+  ok(run(r, 'combine', dir, 'layout=G,typography=C,cards=X'))
+  assert.equal(run(r, 'hybrid-request', dir, 'nobody').code, 64)
+  ok(run(r, 'hybrid-request', dir, 'claude', 'Gemini layout, Claude type and motion, Codex cards'))
+  const h = vt.readT(dir).hybrids.h1
+  assert.deepEqual(h.sources.map((s) => `${s.id}:${s.agent}:${s.round}`), ['G:gemini:r1', 'C:claude:r1', 'X:codex:r1'])
+  const b = JSON.parse(run(r, 'stage-begin', dir, 'hybrid-h1', 'claude', '--vendor', 'claude').out)
+  const p = fs.readFileSync(b.prompt, 'utf8')
+  assert.match(p, /"layout":"G"/)
+  assert.match(p, /competitors\/gemini\/r1\/concept\.html\.png/)
+  assert.match(run(r, 'stage-begin', dir, 'hybrid-h1', 'codex', '--vendor', 'codex').out, /not a participant/)
+  fs.writeFileSync(b.raw, JSON.stringify(conceptReply('m', 'Hybrid', { extra: { behaviour: ['tap card opens album'] }, response: { adopted: [{ from: 'gemini', point: 'layout', detail: 'taken' }], rejected: [], change_summary: ['one radius family: 20'] } })))
+  ok(run(r, 'stage-finish', dir, 'hybrid-h1', 'claude'))
+  ok(run(r, 'collect', dir, 'hybrid-h1'))
+  assert.ok(fs.existsSync(path.join(dir, 'competitors', 'hybrid', 'h1', 'concept.html.png')))
+  const H = vd.readConcepts(dir).concepts.find((c) => c.id === 'H')
+  assert.equal(H.merge_spec, 'merge-H.json')
+  assert.deepEqual(H.behaviour_changes, ['tap card opens album'])
+  assert.deepEqual(vt.expectedParticipants(vt.readT(dir), 'review-h1'), ['codex', 'gemini'])
+  for (const a of ['codex', 'gemini']) assert.equal(play(r, dir, 'review-h1', a, { model: 'm', skills_used: [], reviews: [reviewEntry('hybrid')] }).finish.code, 0)
+  ok(run(r, 'collect', dir, 'review-h1'))
+  assert.ok(fs.existsSync(path.join(dir, 'reviews', 'codex-on-hybrid.h1.json')))
+})
+
+// ---------- approval gate on tournament concepts ----------
+
+function grant(r, dir, conceptId) {
+  ok(run(r, 'preview', dir))
+  ok(run(r, 'mark', dir, 'review', 'done'))
+  const summary = run(r, 'approval-request', dir, conceptId).out.trim()
+  const id = `apr_t${Math.random().toString(36).slice(2, 8)}`
+  fs.writeFileSync(path.join(r, '.collab', 'approvals', `${id}.json`), JSON.stringify({ status: 'granted', action: { summary } }))
+  ok(run(r, 'approval-link', dir, id))
+  return id
+}
+
+test('no tournament concept reaches spec without the owner\'s grant; editing the spec JSON after the grant closes the gate', () => {
+  const r = root()
+  const dir = tournamentAtRefine(r)
+  ok(run(r, 'preview', dir))
+  ok(run(r, 'mark', dir, 'review', 'done'))
+  assert.equal(run(r, 'mark', dir, 'approval', 'done').code, 1)
+  assert.equal(run(r, 'mark', dir, 'spec', 'running').code, 1)
+  grant(r, dir, 'X')
+  ok(run(r, 'check-approval', dir))
+  ok(run(r, 'mark', dir, 'approval', 'done'))
+  const f = path.join(dir, 'competitors', 'codex', 'r1', 'concept.json')
+  const spec = JSON.parse(fs.readFileSync(f, 'utf8'))
+  spec.concept.behaviour_changes = []
+  fs.writeFileSync(f, JSON.stringify(spec))
+  const c = run(r, 'check-approval', dir)
+  assert.equal(c.code, 1)
+  assert.match(c.out, /fingerprint mismatch/)
+})
+
+test('approval-revoke closes the gate for good: the same granted record cannot be linked again', () => {
+  const r = root()
+  const dir = tournamentAtRefine(r)
+  const id = grant(r, dir, 'C')
+  ok(run(r, 'check-approval', dir))
+  assert.equal(run(r, 'approval-revoke', dir).code, 64)
+  ok(run(r, 'approval-revoke', dir, 'Владелец передумал'))
+  assert.equal(run(r, 'check-approval', dir).code, 1)
+  run(r, 'approval-request', dir, 'C')
+  ok(run(r, 'approval-link', dir, id))
+  const c = run(r, 'check-approval', dir)
+  assert.equal(c.code, 1)
+  assert.match(c.out, /revoked/)
+})
+
+test('the preview of a tournament shows rounds, the review matrix and responses, and its script parses', () => {
+  const r = root()
+  const dir = tournamentAtRefine(r)
+  ok(run(r, 'preview', dir))
+  const html = fs.readFileSync(path.join(dir, 'preview.html'), 'utf8')
+  const data = JSON.parse(html.match(/<script type="application\/json" id="data">([\s\S]*?)<\/script>/)[1])
+  assert.equal(data.device.width, 402, 'the brief device')
+  assert.deepEqual(data.tournament.competitors.map((c) => c.rounds.map((x) => x.round).join('+')), ['r0+r1', 'r0+r1', 'r0+r1'])
+  assert.equal(data.tournament.reviews.length, 6)
+  assert.equal(data.tournament.reviews[0].average, 7)
+  assert.doesNotThrow(() => new Function(html.match(/<script>([\s\S]*?)<\/script>/)[1]))
+  assert.match(html, /своё не ревьюит/)
+})
+
+// ---------- series ----------
+
+function inventory(r) {
+  const st = (id, capturable = 'auto') => ({ id, description: id, env: {}, steps: [], masks: [], capturable })
+  const sc = (id, states) => ({ id, name: id, entry_point: 'X.swift:1', navigation_path: [], test_data: 'seed', devices: ['iPhone 17e'], orientations: ['portrait'], dependencies: [], components: [], states })
+  const inv = { project: 'p', screens: [sc('trip-detail', [st('default'), st('album', 'manual')]), sc('feed', [st('default')]), sc('profile', [st('default')]), sc('paywall', [st('default', 'unreachable')])] }
+  const f = path.join(r, 'inventory.json')
+  fs.writeFileSync(f, JSON.stringify(inv))
+  return f
+}
+
+test('a series over the entire app: capturable screens in batches, an estimate, nothing launched; next creates tournament runs', () => {
+  const r = root()
+  const inv = inventory(r)
+  const p = run(r, 'tournament-plan', '--scope', 'entire-app', '--inventory', inv, '--batch', '2')
+  ok(p)
+  assert.match(p.out, /3 screen\(s\) in 2 batch\(es\)/)
+  assert.match(p.out, /Nothing was launched/)
+  const id = fs.readdirSync(path.join(r, '.ui-review', 'tournaments'))[0].replace('.json', '')
+  const s = vt.readSeries(r, id)
+  assert.deepEqual(s.batches, [['trip-detail', 'feed'], ['profile']])
+  assert.deepEqual(s.skipped, [{ id: 'paywall', reason: 'no capturable state' }])
+  assert.equal(s.estimate.agent_calls.codex.calls, 9)
+  assert.deepEqual(s.screens['trip-detail'].manual_states, ['album'])
+  assert.ok(!fs.existsSync(path.join(r, '.ui-review', 'trip-detail')), 'planning creates no run')
+  ok(run(r, 'tournament-next', id))
+  const runs = vd.listRuns(r)
+  assert.deepEqual(runs.map((x) => `${x.state.screen}:${x.state.mode}`).sort(), ['feed:tournament', 'trip-detail:tournament'])
+  ok(run(r, 'tournament-next', id))
+  assert.equal(vd.listRuns(r).length, 2, 'a batch still open is returned again, not a new one')
+  assert.match(run(r, 'tournament-status', id).out, /trip-detail.*capture/)
+  ok(run(r, 'tournament-cancel', id, 'not now'))
+  assert.ok(vd.listRuns(r).every((x) => x.state.cancelled))
+  assert.equal(run(r, 'tournament-next', id).code, 1)
+  assert.equal(run(r, 'tournament-plan', '--scope', 'nope', '--inventory', inv).code, 64)
+})
+
+test('series timings come from finished tournaments once a pilot ran', () => {
+  const r = root()
+  tournamentAtRefine(r)
+  const m = vt.measuredSeconds(r)
+  assert.ok('codex/compete' in m && 'codex/refine' in m)
+  const s = vt.planSeries(r, { scope: 'feed', inventory: inventory(r) })
+  assert.ok(!s.estimate.assumed_timings.includes('codex/compete'))
+})
+
+// ---------- dashboard, consistency, policy ----------
+
+test('dashboard covers runs, competitors, series and inventory coverage; its script parses', () => {
+  const r = root()
+  const dir = tournamentAtRefine(r)
+  vt.planSeries(r, { scope: 'entire-app', inventory: inventory(r) })
+  const d = run(r, 'dashboard', '--inventory', path.join(r, 'inventory.json'))
+  ok(d)
+  const html = fs.readFileSync(path.join(r, '.ui-review', 'dashboard.html'), 'utf8')
+  const data = JSON.parse(html.match(/<script type="application\/json" id="data">([\s\S]*?)<\/script>/)[1])
+  const tr = data.runs.find((x) => x.mode === 'tournament')
+  assert.equal(tr.competitors.length, 3)
+  assert.equal(tr.concepts.length, 3)
+  assert.ok(tr.concepts[0].image.startsWith('trip-detail/'), 'image paths are relative to .ui-review/')
+  assert.equal(data.series.length, 1)
+  assert.deepEqual(data.coverage.find((c) => c.screen === 'trip-detail').states.map((s) => s.captured), [true, false])
+  assert.doesNotThrow(() => new Function(html.match(/<script>([\s\S]*?)<\/script>/)[1]))
+  assert.ok(dir)
+})
+
+test('consistency compares the approved concepts of different screens and proposes, never applies', () => {
+  const r = root()
+  const a = tournamentAtRefine(r)
+  grant(r, a, 'X')
+  // A second screen whose approved concept draws the sheet corner differently.
+  const b = run(r, 'init', 'feed', '--mode', 'tournament').out.trim()
+  fs.writeFileSync(path.join(b, 'baseline-default.png'), 'png')
+  fs.writeFileSync(path.join(b, 'context.md'), 'feed')
+  ok(run(r, 'mark', b, 'capture', 'done'))
+  ok(run(r, 'brief', b, '--design-brief', path.join(r, 'design-brief.md'), '--device', 'p:402x874', '--domains', 'none', '--matrix', 'none', '--adaptive-waiver', 'test fixture without a device matrix', '--competitors', 'claude,codex'))
+  for (const ag of ['claude', 'codex']) play(r, b, 'compete-r0', ag, conceptReply('m', ag, { extra: { radius: '32', title: '28 semibold' } }))
+  ok(run(r, 'collect', b, 'compete-r0'))
+  ok(run(r, 'mark', b, 'brief', 'done'))
+  ok(run(r, 'mark', b, 'compete', 'done'))
+  reviewAll(r, b, 'review-r0')
+  ok(run(r, 'mark', b, 'crossreview', 'done'))
+  ok(run(r, 'mark', b, 'refine', 'skipped'))
+  grant(r, b, 'C')
+  ok(run(r, 'consistency'))
+  const c = JSON.parse(fs.readFileSync(path.join(r, '.ui-review', 'consistency.json'), 'utf8'))
+  assert.equal(c.screens.length, 2)
+  const corner = c.conflicts.find((k) => k.role === 'sheet corner')
+  assert.ok(corner, JSON.stringify(c.conflicts))
+  assert.deepEqual(corner.uses.map((u) => u.value).sort(), ['20', '32'])
+  assert.ok(!c.conflicts.some((k) => k.role === 'screen title'), 'equal values are not a conflict')
+  assert.match(fs.readFileSync(path.join(r, '.ui-review', 'consistency.md'), 'utf8'), /новая версия и новое одобрение/)
+  ok(run(r, 'check-approval', a)) // proposing changed nothing
+})
+
+test('activation policy: SUGGEST by default, the env or ui-review.json can set MANUAL or AUTO, anything else is refused', () => {
+  const r = root()
+  assert.match(run(r, 'policy').out, /^SUGGEST/)
+  const cfg = path.join(r, 'ui-review.json')
+  fs.writeFileSync(cfg, JSON.stringify({ visual_design: { activation: 'auto' } }))
+  const env = (extra) => spawnSync(process.execPath, [cli, 'policy'], { cwd: r, encoding: 'utf8', env: { ...process.env, VD_ROOT: r, ...extra } })
+  assert.match(env({ VD_UI_REVIEW_JSON: cfg }).stdout, /^AUTO: .*still needs the owner's collab approval/)
+  assert.match(env({ VD_ACTIVATION: 'manual' }).stdout, /^MANUAL/)
+  assert.equal(env({ VD_ACTIVATION: 'always' }).status, 65)
+})
+
+test('the tournament schemas follow strict structured-output rules, and every prompt placeholder is one stageBegin fills', () => {
+  let rootSchema
+  const strict = (s, where) => {
+    // OpenAI's structured output refuses a $ref with any sibling keyword (pilot 16.10: `$ref cannot have keywords {'description'}`).
+    if (s.$ref) assert.deepEqual(Object.keys(s), ['$ref'], `${where}: $ref must stand alone`)
+    if (s.$ref) s = rootSchema.$defs[s.$ref.replace('#/$defs/', '')]
+    if (s.type === 'object' && s.properties) {
+      assert.equal(s.additionalProperties, false, `${where}: additionalProperties`)
+      assert.deepEqual([...s.required].sort(), Object.keys(s.properties).sort(), `${where}: required`)
+      for (const [k, v] of Object.entries(s.properties)) strict(v, `${where}.${k}`)
+    }
+    if (s.items) strict(s.items, `${where}[]`)
+    assert.ok(!('minimum' in s) && !('maximum' in s), `${where}: no numeric bounds in a codex output schema`)
+  }
+  for (const f of ['tournament-concept.schema.json', 'tournament-review.schema.json']) {
+    rootSchema = vd.loadSchema(uireview, f)
+    strict(rootSchema, f)
+  }
+  const known = new Set(['AGENT', 'RUN_DIR', 'BRIEF_DIR', 'BRIEF_SHA', 'DEVICE', 'WIDTH', 'HEIGHT', 'MODEL', 'PROJECT_CONTEXT', 'TARGETS', 'OWN', 'REVIEWS', 'RECIPE', 'NOTE', 'SCHEMA_NOTE', 'IMAGES', 'SKILLS', 'ADAPTIVE'])
+  for (const t of ['compete', 'review', 'refine', 'hybrid']) {
+    const text = fs.readFileSync(path.join(uireview, `tournament-${t}.prompt.md`), 'utf8')
+    for (const m of text.matchAll(/\{\{([A-Z_]+)\}\}/g)) assert.ok(known.has(m[1]), `${t}: {{${m[1]}}}`)
+  }
+})

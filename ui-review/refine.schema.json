@@ -1,0 +1,80 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": ["model", "concepts", "pick", "risks"],
+  "$defs": {
+    "refinement": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["element", "change", "why", "finding_ids", "behaviour_change"],
+      "properties": {
+        "element": { "type": "string", "description": "The part of the concept this touches, named as on screen (e.g. 'step card title', 'Members/Steps switch over the map')." },
+        "change": { "type": "string", "description": "What to change and to what, concretely enough to draw or build: token, size, colour role, position, copy." },
+        "why": { "type": "string", "description": "What the change fixes for the user." },
+        "finding_ids": { "type": "array", "items": { "type": "string" }, "description": "audit.json finding ids (VD-xx) this answers; empty if none." },
+        "behaviour_change": { "type": "boolean", "description": "true if it changes behaviour or navigation, not only the look — the owner approves those separately." }
+      }
+    }
+  },
+  "properties": {
+    "model": { "type": "string" },
+    "concepts": {
+      "type": "array",
+      "description": "One entry per concept shown, in the order given.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["concept_id", "verdict", "keep", "refinements", "scores", "notes"],
+        "properties": {
+          "concept_id": { "type": "string" },
+          "verdict": { "type": "string", "enum": ["keep", "refine", "drop"], "description": "keep = good as drawn; refine = good base, but only with the refinements below; drop = not worth building on." },
+          "keep": { "type": "array", "items": { "type": "string" }, "description": "What in this concept must survive any refinement." },
+          "refinements": { "type": "array", "items": { "$ref": "#/$defs/refinement" }, "description": "Empty for keep; for drop, what would have to change to reconsider it." },
+          "scores": {
+            "type": "object",
+            "additionalProperties": false,
+            "description": "Integers 1-5, 5 is always better (implementation_ease 5 = easiest, regression_safety 5 = safest) — the evaluate.schema.json rubric.",
+            "required": ["visual_quality", "ux_clarity", "product_fit", "design_system_consistency", "ios_nativeness", "accessibility", "implementation_ease", "maintainability", "regression_safety", "functional_preservation"],
+            "properties": {
+              "visual_quality": { "type": "integer" },
+              "ux_clarity": { "type": "integer" },
+              "product_fit": { "type": "integer" },
+              "design_system_consistency": { "type": "integer" },
+              "ios_nativeness": { "type": "integer" },
+              "accessibility": { "type": "integer" },
+              "implementation_ease": { "type": "integer" },
+              "maintainability": { "type": "integer" },
+              "regression_safety": { "type": "integer" },
+              "functional_preservation": { "type": "integer" }
+            }
+          },
+          "notes": { "type": "string" }
+        }
+      }
+    },
+    "pick": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": ["base_concept_id", "refinements", "borrow", "why"],
+      "properties": {
+        "base_concept_id": { "type": "string" },
+        "refinements": { "type": "array", "items": { "$ref": "#/$defs/refinement" }, "description": "Refinements to the base that make it the recommendation — 'X, but changed like this'." },
+        "borrow": {
+          "type": "array",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["from_concept_id", "element", "why"],
+            "properties": {
+              "from_concept_id": { "type": "string" },
+              "element": { "type": "string" },
+              "why": { "type": "string" }
+            }
+          }
+        },
+        "why": { "type": "string" }
+      }
+    },
+    "risks": { "type": "array", "items": { "type": "string" } }
+  }
+}

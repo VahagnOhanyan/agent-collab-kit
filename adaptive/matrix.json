@@ -1,0 +1,164 @@
+{
+  "schema_version": 1,
+  "about": "Default device adaptation matrix for iPhone apps. A project overrides or narrows it with `adaptive_matrix` in its ui-review.json (same shape). Sizes are points; `simulator` is a simctl device name, `xcode` main|beta (beta = DEVELOPER_DIR of the beta Xcode), `display` a simctl screen ID for multi-display devices. `type_scale` is the body-size ratio of the Dynamic Type category to .large (17 pt), used by concept renders; `content_size` is the simctl category the app is captured at. `hinge` is the band a concept must keep text and controls out of (assumed geometry until measured on the device — see `hinge_source`). Safe-area insets are approximate (status bar / home indicator) — the app check measures the real frames; a concept check uses these.",
+  "configurations": [
+    {
+      "id": "compact",
+      "label": "Компактный iPhone",
+      "class": "compact",
+      "width": 390,
+      "height": 844,
+      "simulator": "iPhone 16e",
+      "xcode": "main",
+      "safe": {
+        "top": 47,
+        "bottom": 34
+      },
+      "type_scale": 1,
+      "content_size": "large",
+      "mandatory": true,
+      "note": "smallest iPhone simulator installed; a 375 pt (SE/mini) class is not installed — covered by the HTML render at 375×667 if the project adds it"
+    },
+    {
+      "id": "standard",
+      "label": "Обычный iPhone",
+      "class": "compact",
+      "width": 402,
+      "height": 874,
+      "simulator": "iPhone 17",
+      "xcode": "main",
+      "safe": {
+        "top": 62,
+        "bottom": 34
+      },
+      "type_scale": 1,
+      "content_size": "large",
+      "mandatory": true
+    },
+    {
+      "id": "large",
+      "label": "Большой iPhone (Pro Max)",
+      "class": "compact",
+      "width": 440,
+      "height": 956,
+      "simulator": "iPhone 18 Pro Max",
+      "xcode": "main",
+      "safe": {
+        "top": 62,
+        "bottom": 34
+      },
+      "type_scale": 1,
+      "content_size": "large",
+      "mandatory": true
+    },
+    {
+      "id": "duo-folded",
+      "label": "iPhone Duo сложен (внешний)",
+      "class": "compact",
+      "width": 466,
+      "height": 678,
+      "simulator": "iPhone Duo",
+      "xcode": "beta",
+      "display": 1,
+      "safe": {
+        "top": 44,
+        "bottom": 20
+      },
+      "type_scale": 1,
+      "content_size": "large",
+      "mandatory": true,
+      "note": "system bars move to the trailing edge on the outer display (HIG)"
+    },
+    {
+      "id": "duo-unfolded",
+      "label": "iPhone Duo раскрыт (внутренний)",
+      "class": "regular",
+      "width": 951,
+      "height": 669,
+      "simulator": "iPhone Duo",
+      "xcode": "beta",
+      "display": 3,
+      "safe": {
+        "top": 20,
+        "bottom": 20
+      },
+      "type_scale": 1,
+      "content_size": "large",
+      "mandatory": true,
+      "capture": "manual",
+      "capture_reason": "the simulator unfolds only in the beta DeviceHub window — the owner unfolds it",
+      "hinge": {
+        "axis": "vertical",
+        "at": 475.5,
+        "width": 27,
+        "applies": "half-open posture; flat-open shows no division"
+      },
+      "hinge_source": "measured in the simulator 16.10.2026: the unfolded inner display is landscape 951×669 pt (screenshot 2853×2007 px @3x), the system bar sits vertically on the trailing edge and the app window is 871×669; the fold is the vertical line at 475.5 pt (matches mirzaaghazadeh/iphone-duo-skills). Band width 27 pt is a community kit value, not Apple — measure ReservedRegion(.division).frame on the device.",
+      "note": "trailing system bar ≈ 80 pt (app window 871 of 951) — keep custom controls clear of the trailing edge",
+      "app_width": 871
+    },
+    {
+      "id": "duo-half-open",
+      "label": "iPhone Duo полураскрыт",
+      "class": "regular",
+      "width": 951,
+      "height": 669,
+      "simulator": "iPhone Duo",
+      "xcode": "beta",
+      "display": 3,
+      "safe": {
+        "top": 20,
+        "bottom": 20
+      },
+      "type_scale": 1,
+      "content_size": "large",
+      "mandatory": true,
+      "capture": "unverified",
+      "capture_reason": "posture is set by hand in DeviceHub; no CLI — the render checks the hinge band instead",
+      "hinge": {
+        "axis": "vertical",
+        "at": 475.5,
+        "width": 27,
+        "applies": "active"
+      },
+      "hinge_source": "measured in the simulator 16.10.2026: the unfolded inner display is landscape 951×669 pt (screenshot 2853×2007 px @3x), the system bar sits vertically on the trailing edge and the app window is 871×669; the fold is the vertical line at 475.5 pt (matches mirzaaghazadeh/iphone-duo-skills). Band width 27 pt is a community kit value, not Apple — measure ReservedRegion(.division).frame on the device.",
+      "note": "trailing system bar ≈ 80 pt (app window 871 of 951) — keep custom controls clear of the trailing edge",
+      "app_width": 871
+    },
+    {
+      "id": "ax-xxxl",
+      "label": "Крупный текст (AX5)",
+      "class": "compact",
+      "width": 402,
+      "height": 874,
+      "simulator": "iPhone 17",
+      "xcode": "main",
+      "safe": {
+        "top": 62,
+        "bottom": 34
+      },
+      "type_scale": 3.12,
+      "content_size": "accessibility-extra-extra-extra-large",
+      "mandatory": true,
+      "note": "body 53 pt at AX5 vs 17 pt at .large"
+    },
+    {
+      "id": "landscape",
+      "label": "Альбомная ориентация",
+      "class": "compact",
+      "width": 874,
+      "height": 402,
+      "simulator": "iPhone 17",
+      "xcode": "main",
+      "safe": {
+        "top": 0,
+        "bottom": 21
+      },
+      "type_scale": 1,
+      "content_size": "large",
+      "mandatory": false,
+      "capture": "n/a",
+      "capture_reason": "set by the project when the app supports landscape; simctl cannot rotate (XCUIDevice.orientation in a UI test can)"
+    }
+  ]
+}

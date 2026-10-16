@@ -428,7 +428,9 @@ test('every schema the workflow ships is itself valid JSON and the validator sup
 
 test('the codex output schemas follow strict structured-output rules (every property required, no extras)', () => {
   // codex exec --output-schema rejects a schema with optional properties.
+  let root
   const strict = (s, where) => {
+    if (s.$ref) s = root.$defs[s.$ref.replace('#/$defs/', '')]
     if (s.type === 'object' && s.properties) {
       assert.equal(s.additionalProperties, false, `${where}: additionalProperties`)
       assert.deepEqual([...s.required].sort(), Object.keys(s.properties).sort(), `${where}: required`)
@@ -436,7 +438,10 @@ test('the codex output schemas follow strict structured-output rules (every prop
     }
     if (s.items) strict(s.items, `${where}[]`)
   }
-  for (const f of ['audit.schema.json', 'validate.schema.json', 'explore.schema.json']) strict(vd.loadSchema(uireview, f), f)
+  for (const f of ['audit.schema.json', 'validate.schema.json', 'explore.schema.json', 'refine.schema.json']) {
+    root = vd.loadSchema(uireview, f)
+    strict(root, f)
+  }
 })
 
 test('model resolves a registry ref and refuses an unknown one', () => {
@@ -447,4 +452,149 @@ test('model resolves a registry ref and refuses an unknown one', () => {
   assert.equal(ok.stdout.trim(), 'gpt-x-sol')
   const bad = spawnSync(process.execPath, [cli, 'model', 'nope'], { encoding: 'utf8', env: { ...process.env, KIT_MODELS_JSON: models } })
   assert.equal(bad.status, 65)
+})
+
+// ---------- refinements ("X, but change it like this") ----------
+
+const scores5 = { visual_quality: 4, ux_clarity: 4, product_fit: 4, design_system_consistency: 4, ios_nativeness: 4, accessibility: 3, implementation_ease: 4, maintainability: 4, regression_safety: 4, functional_preservation: 5 }
+const refinement = (element, behaviour = false) => ({ element, change: `${element}: change`, why: 'w', finding_ids: ['VD-01'], behaviour_change: behaviour })
+function refineReply(model, pickBase = 'B') {
+  return {
+    model,
+    concepts: [
+      { concept_id: 'A', verdict: 'drop', keep: [], refinements: [], scores: scores5, notes: '' },
+      { concept_id: 'B', verdict: 'refine', keep: ['card'], refinements: [refinement('sheet colour'), refinement('playback reveal', true)], scores: scores5, notes: 'n' },
+      { concept_id: 'C', verdict: 'keep', keep: ['photo'], refinements: [], scores: scores5, notes: '' }
+    ],
+    pick: { base_concept_id: pickBase, refinements: [refinement('dates line')], borrow: [{ from_concept_id: 'C', element: 'cover', why: 'w' }], why: 'w' },
+    risks: ['r']
+  }
+}
+
+test('refine.schema.json accepts a full critic reply and refuses one without refinements per concept', () => {
+  const schema = vd.loadSchema(uireview, 'refine.schema.json')
+  assert.deepEqual(vd.validateSchema(refineReply('g'), schema), [])
+  const bad = refineReply('g')
+  delete bad.concepts[1].refinements
+  assert.ok(vd.validateSchema(bad, schema).some((e) => /missing 'refinements'/.test(e)))
+  const badVerdict = refineReply('g')
+  badVerdict.concepts[0].verdict = 'maybe'
+  assert.ok(vd.validateSchema(badVerdict, schema).length)
+})
+
+test('gemini-parse validates against the schema it is given (refine) and writes the reply', () => {
+  const dir = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-parse-'))
+  const raw = path.join(dir, 'raw.json')
+  fs.writeFileSync(raw, JSON.stringify({ status: 'SUCCESS', response: 'Here:\n' + JSON.stringify(refineReply('g')) + '\nbye' }))
+  const r = spawnSync(process.execPath, [path.join(uireview, 'gemini-parse.mjs'), raw, path.join(dir, 'out.json'), path.join(dir, 'fail'), 'refine.schema.json'], { encoding: 'utf8' })
+  assert.equal(r.status, 0, r.stderr)
+  assert.match(r.stdout, /pick B \+ 1 refinement/)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'out.json'), 'utf8')).concepts.length, 3)
+})
+
+test('accepting refinements makes a new concept version; behaviour ones are listed as behaviour changes', () => {
+  const r = root()
+  const dir = runAtReview(r)
+  json(dir, 'refine-gemini.json', refineReply('g'))
+  json(dir, 'refine-codex.json', refineReply('c'))
+  const a = run(r, 'refine-accept', dir, 'B', 'gemini:1,gemini:2,codex:p1')
+  assert.equal(a.code, 0, a.out)
+  assert.equal(run(r, 'concepts-collect', dir).code, 0)
+  const c = JSON.parse(fs.readFileSync(path.join(dir, 'concepts.json'), 'utf8'))
+  const B = c.concepts.find((x) => x.id === 'B')
+  assert.equal(B.version, 2)
+  assert.ok(B.changes.includes('REFINE (gemini): sheet colour — sheet colour: change'))
+  assert.ok(B.changes.includes('REFINE (codex): dates line — dates line: change'))
+  assert.deepEqual(B.behaviour_changes, ['REFINE (gemini): playback reveal — playback reveal: change'])
+  assert.equal(B.authors.refinements, 'gemini, codex')
+  assert.equal(c.concepts.find((x) => x.id === 'A').version, 1)
+  // a re-collect without a change keeps v2; clearing the list is again a new version
+  assert.equal(run(r, 'concepts-collect', dir).code, 0)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir, 'concepts.json'), 'utf8')).concepts.find((x) => x.id === 'B').version, 2)
+  assert.equal(run(r, 'refine-accept', dir, 'B', '-').code, 0)
+  assert.equal(run(r, 'concepts-collect', dir).code, 0)
+  const B3 = JSON.parse(fs.readFileSync(path.join(dir, 'concepts.json'), 'utf8')).concepts.find((x) => x.id === 'B')
+  assert.equal(B3.version, 3)
+  assert.ok(!B3.changes.some((x) => x.startsWith('REFINE')))
+})
+
+test('approval gate: accepting a refinement after the grant closes it — the owner approved the concept without it', () => {
+  const r = root()
+  const dir = runAtReview(r)
+  json(dir, 'refine-gemini.json', refineReply('g'))
+  const summary = requestAndLink(r, dir, 'B')
+  grant(r, 'apr_test_1', summary)
+  assert.equal(run(r, 'check-approval', dir).code, 0)
+  assert.equal(run(r, 'refine-accept', dir, 'B', 'gemini:1').code, 0)
+  assert.equal(run(r, 'concepts-collect', dir).code, 0)
+  assert.equal(run(r, 'check-approval', dir).code, 1)
+})
+
+test('refine-accept refuses refs that do not point at a refinement of that concept', () => {
+  const r = root()
+  const dir = runAtReview(r)
+  json(dir, 'refine-gemini.json', refineReply('g'))
+  fs.writeFileSync(path.join(dir, 'refine-codex.failed'), 'agy exited 1')
+  const cases = [
+    ['B', 'gemini:3', /has 2 refinement/],
+    ['B', 'gemini:0', /must be/],
+    ['A', 'gemini:p1', /pick is B, not A/],
+    ['B', 'codex:1', /refine-codex failed/],
+    ['B', 'other:1', /no refine-other\.json/],
+    ['Z', 'gemini:1', /no concept 'Z'/]
+  ]
+  for (const [id, ref, re] of cases) {
+    const x = run(r, 'refine-accept', dir, id, ref)
+    assert.notEqual(x.code, 0, ref)
+    assert.match(x.out, re, ref)
+  }
+  assert.ok(!fs.existsSync(path.join(dir, 'refinements-accepted.json')), 'a refused ref writes nothing')
+})
+
+test('preview shows every critic\'s refinements and accepted ones, reports a failed critic, and its script parses', () => {
+  const r = root()
+  const dir = runAtReview(r)
+  json(dir, 'refine-gemini.json', refineReply('g'))
+  fs.writeFileSync(path.join(dir, 'refine-codex.failed'), 'quota')
+  assert.equal(run(r, 'refine-accept', dir, 'B', 'gemini:1').code, 0)
+  assert.equal(run(r, 'preview', dir).code, 0)
+  const html = fs.readFileSync(path.join(dir, 'preview.html'), 'utf8')
+  const data = JSON.parse(html.match(/<script type="application\/json" id="data">([\s\S]*?)<\/script>/)[1])
+  assert.equal(data.refines.gemini.status, 'ok')
+  assert.equal(data.refines.gemini.pick.base_concept_id, 'B')
+  assert.deepEqual(data.refines.codex, { status: 'failed', reason: 'quota' })
+  assert.deepEqual(data.accepted.B.map((x) => x.ref), ['gemini:1'])
+  const script = html.match(/<script>([\s\S]*?)<\/script>/)[1]
+  assert.doesNotThrow(() => new Function(script), 'the page script is valid JavaScript')
+  assert.match(html, /Доработки оценщиков/)
+})
+
+test('a hybrid takes a source\'s accepted behaviour refinement in the same collect, and a second collect keeps its version', () => {
+  const r = root()
+  const dir = runAtReview(r)
+  json(dir, 'refine-gemini.json', refineReply('g'))
+  assert.equal(run(r, 'refine-accept', dir, 'B', 'gemini:2').code, 0)
+  assert.equal(run(r, 'combine', dir, 'typography=B,sheet=C').code, 0)
+  fs.writeFileSync(path.join(dir, 'concept-H.html'), '<html>H</html>')
+  assert.equal(run(r, 'concepts-collect', dir).code, 0)
+  const H1 = vd.readConcepts(dir).concepts.find((k) => k.id === 'H')
+  assert.deepEqual(H1.behaviour_changes, ['B: REFINE (gemini): playback reveal — playback reveal: change', 'C: tap on cover opens the album'])
+  assert.equal(run(r, 'concepts-collect', dir).code, 0)
+  const H2 = vd.readConcepts(dir).concepts.find((k) => k.id === 'H')
+  assert.equal(H2.version, H1.version)
+  assert.deepEqual(H2.behaviour_changes, H1.behaviour_changes)
+})
+
+test('a critic that writes ids as B@v1 is read as B, so its refinements can be accepted', () => {
+  const r = root()
+  const dir = runAtReview(r)
+  const reply = refineReply('c')
+  for (const c of reply.concepts) c.concept_id += '@v1'
+  reply.pick.base_concept_id = 'B@v1'
+  reply.pick.borrow[0].from_concept_id = 'C@v1'
+  json(dir, 'refine-codex.json', reply)
+  const x = run(r, 'refine-accept', dir, 'B', 'codex:1,codex:p1')
+  assert.equal(x.code, 0, x.out)
+  const refines = vd.readRefines(dir, uireview)
+  assert.equal(refines.codex.pick.borrow[0].from_concept_id, 'C')
 })

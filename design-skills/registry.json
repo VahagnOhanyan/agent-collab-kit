@@ -1,0 +1,859 @@
+{
+  "schema_version": 1,
+  "about": "Design skills the Visual Design Studio gives its agents. Third-party skills are pinned to the commit that was audited (docs/design-skills.md) and copied without content edits; the only change on install is dropping the frontmatter keys listed in `strip_frontmatter` (tool grants). `digest` is sha256 over the upstream files as audited — a sync whose files differ is refused.",
+  "precedence": "The project's own design system, design brief and confirmed decisions win over every skill; Apple HIG facts win over a skill's taste; a skill's API guidance is advice for THIS codebase only where the project has not decided otherwise.",
+  "domains": {
+    "swiftui": "SwiftUI architecture, state, view structure — baseline",
+    "typography": "type scale, Dynamic Type, SF fonts — baseline",
+    "accessibility": "VoiceOver, Dynamic Type, contrast, targets — baseline",
+    "layout": "stacks, grids, scroll, adaptive layout",
+    "motion": "animation, transitions, hero/zoom, motion design",
+    "gestures": "drag, magnify, rotate, gesture composition and conflicts",
+    "photography": "photo grids, image loading/downsampling, viewers, PhotosPicker",
+    "maps": "map content, camera, annotations (MapKit vocabulary; the app may use another SDK)",
+    "sheets": "bottom sheets, detents, presentation",
+    "liquid-glass": "Liquid Glass materials, system chrome, glass over media",
+    "foldables": "iPhone Duo / foldable displays — baseline (Duo support is mandatory)",
+    "performance": "SwiftUI performance audit",
+    "prototyping": "SwiftUI Preview prototyping during implementation",
+    "platform": "Apple HIG fact lookup",
+    "adaptive": "adaptive layout by available space, Dynamic Type, safe areas, keyboard, state across size changes — baseline"
+  },
+  "skills": [
+    {
+      "id": "swiftui-expert-skill",
+      "title": "SwiftUI Expert (AvdLee)",
+      "source": {
+        "kind": "adopted",
+        "repo": "https://github.com/AvdLee/SwiftUI-Agent-Skill",
+        "commit": "b24e68a",
+        "path": "skills/swiftui-expert-skill",
+        "adopted_from": "~/.claude/skills/swiftui-expert-skill"
+      },
+      "license": {
+        "spdx": "MIT",
+        "file": null,
+        "notice": "MIT — Copyright (c) Antoine van der Lee"
+      },
+      "include": [
+        "SKILL.md",
+        "references/*.md"
+      ],
+      "exclude": [
+        "scripts/*",
+        "agents/*",
+        "assets/*"
+      ],
+      "baseline": true,
+      "domains": [
+        "swiftui",
+        "layout",
+        "sheets",
+        "photography"
+      ],
+      "stages": [
+        "tournament",
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [
+          "SKILL.md"
+        ],
+        "by_domain": {
+          "layout": [
+            "references/layout-best-practices.md",
+            "references/view-structure.md",
+            "references/scroll-patterns.md"
+          ],
+          "sheets": [
+            "references/sheet-navigation-patterns.md"
+          ],
+          "photography": [
+            "references/image-optimization.md"
+          ],
+          "motion": [
+            "references/animation-basics.md"
+          ],
+          "liquid-glass": [
+            "references/liquid-glass.md"
+          ],
+          "foldables": [
+            "references/iphone-duo.md"
+          ],
+          "adaptive": [
+            "references/layout-best-practices.md"
+          ]
+        }
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "notes": "Broad reference (~10k lines). Coexists with twostraws/swiftui-pro, which was evaluated and not taken (narrow review checklist with contradicting rules: view models by default, one type per file).",
+      "digest": "389578d82f561272922d144eb113edfda23b3264cb41343ea99ab932d26b47b9"
+    },
+    {
+      "id": "hig",
+      "title": "Apple HIG corpus (Prisma Labs)",
+      "source": {
+        "kind": "adopted",
+        "repo": "https://github.com/Prisma-Labs-Dev/apple-skills",
+        "commit": "ccc8976",
+        "path": "skills/hig",
+        "adopted_from": "~/.claude/skills/hig"
+      },
+      "license": {
+        "spdx": "MIT",
+        "file": null,
+        "notice": "MIT — Prisma Labs"
+      },
+      "include": [
+        "**"
+      ],
+      "exclude": [],
+      "baseline": false,
+      "domains": [
+        "platform"
+      ],
+      "stages": [
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [],
+        "by_domain": {}
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "notes": "Fact lookup, not design direction; not put into tournament briefs (the design brief carries the HIG minimums).",
+      "digest": "902f6c0aedbfd66d7d9a226e3ff277c68735cfa45e63d9c01d5ad731df965f78"
+    },
+    {
+      "id": "guide-swiftui-performance-audit",
+      "title": "SwiftUI performance audit (Dimillian via Prisma Labs)",
+      "source": {
+        "kind": "adopted",
+        "repo": "https://github.com/Prisma-Labs-Dev/apple-skills",
+        "commit": "ccc8976",
+        "path": "skills/guide-swiftui-performance-audit",
+        "adopted_from": "~/.claude/skills/guide-swiftui-performance-audit"
+      },
+      "license": {
+        "spdx": "MIT",
+        "file": null,
+        "notice": "MIT — Thomas Ricouard / Prisma Labs"
+      },
+      "include": [
+        "**"
+      ],
+      "exclude": [],
+      "baseline": false,
+      "domains": [
+        "performance"
+      ],
+      "stages": [
+        "implement",
+        "validate"
+      ],
+      "brief": {
+        "always": [],
+        "by_domain": {}
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "notes": "Implementation and validation stages only.",
+      "digest": "6619babba4739ae963630af52b5cd07daec8fd462ec13e101cd1ffb12127affa"
+    },
+    {
+      "id": "ios-accessibility",
+      "title": "iOS accessibility (dpearson2699)",
+      "source": {
+        "kind": "adopted",
+        "repo": "https://github.com/dpearson2699/swift-ios-skills",
+        "commit": "8d90fd121a263355a4fb44fd082af1416a5c1c2a",
+        "path": "skills/ios-accessibility",
+        "adopted_from": "~/.claude/skills/ios-accessibility"
+      },
+      "license": {
+        "spdx": "PolyForm-Perimeter-1.0.0",
+        "file": "LICENSE",
+        "license_from": "dpearson2699",
+        "notice": "Required Notice: Copyright (c) 2025 dpearson2699 (https://github.com/dpearson2699) — PolyForm Perimeter 1.0.0, https://polyformproject.org/licenses/perimeter/1.0.0"
+      },
+      "include": [
+        "SKILL.md",
+        "references/*.md"
+      ],
+      "exclude": [
+        "evals/*"
+      ],
+      "baseline": true,
+      "domains": [
+        "accessibility"
+      ],
+      "stages": [
+        "tournament",
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [
+          "SKILL.md"
+        ],
+        "by_domain": {}
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "notes": "Owner accepted PolyForm Perimeter use with the notice kept beside every copy (16.10.2026). Not to be republished as a skill pack.",
+      "digest": "16f403741cb8883aaae25d362bc8b71a958095fb1ae707cb9bf0533b4bc5301f"
+    },
+    {
+      "id": "swiftui-iphone-duo",
+      "title": "SwiftUI on iPhone Duo (FloWritesCode)",
+      "source": {
+        "kind": "adopted",
+        "repo": "https://github.com/FloWritesCode/fwc-swiftui-skills",
+        "commit": "c2454e6",
+        "path": "skills/swiftui-iphone-duo",
+        "adopted_from": "~/.claude/skills/swiftui-iphone-duo"
+      },
+      "license": {
+        "spdx": "MIT",
+        "file": null,
+        "notice": "MIT — FloWritesCode"
+      },
+      "include": [
+        "**"
+      ],
+      "exclude": [],
+      "baseline": false,
+      "domains": [
+        "foldables"
+      ],
+      "stages": [
+        "tournament",
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [],
+        "by_domain": {
+          "foldables": [
+            "SKILL.md",
+            "reference.md"
+          ]
+        }
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "supersedes": [
+        {
+          "skill": "swiftui-expert-skill",
+          "files": [
+            "references/iphone-duo.md"
+          ]
+        }
+      ],
+      "digest": "6c09f0a20441aa63a9f6715bcbd86641f07c5081250c904ec410224385ca947f"
+    },
+    {
+      "id": "typography",
+      "title": "Typography (rshankras)",
+      "source": {
+        "kind": "git",
+        "repo": "https://github.com/rshankras/claude-code-apple-skills",
+        "commit": "9ffb83138209057875698dd11c1720c657c47a92",
+        "path": "skills/design/typography"
+      },
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE",
+        "notice": "MIT — Copyright (c) 2025 Ravishankar"
+      },
+      "include": [
+        "SKILL.md"
+      ],
+      "exclude": [],
+      "strip_frontmatter": [
+        "allowed-tools"
+      ],
+      "baseline": true,
+      "domains": [
+        "typography"
+      ],
+      "stages": [
+        "tournament",
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [
+          "SKILL.md"
+        ],
+        "by_domain": {}
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "notes": "Upstream frontmatter grants Write/Edit; dropped on install.",
+      "digest": "e9e9c7782c2f0f281d6235cebafa74cc13b17e44d813217f904763d691ed703b"
+    },
+    {
+      "id": "animation-patterns",
+      "title": "Animation patterns (rshankras)",
+      "source": {
+        "kind": "git",
+        "repo": "https://github.com/rshankras/claude-code-apple-skills",
+        "commit": "9ffb83138209057875698dd11c1720c657c47a92",
+        "path": "skills/design/animation-patterns"
+      },
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE",
+        "notice": "MIT — Copyright (c) 2025 Ravishankar"
+      },
+      "include": [
+        "SKILL.md",
+        "*.md"
+      ],
+      "exclude": [],
+      "strip_frontmatter": [
+        "allowed-tools"
+      ],
+      "baseline": false,
+      "domains": [
+        "motion"
+      ],
+      "stages": [
+        "tournament",
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [],
+        "by_domain": {
+          "motion": [
+            "SKILL.md",
+            "transitions.md",
+            "phase-keyframe-animators.md",
+            "core-animations.md"
+          ]
+        }
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "supersedes": [
+        {
+          "skill": "swiftui-expert-skill",
+          "files": [
+            "references/animation-basics.md"
+          ]
+        }
+      ],
+      "notes": "Chosen over dpearson2699/swiftui-animation (equivalent depth, MIT, design-oriented); taking both would duplicate the motion guidance.",
+      "digest": "4eb4658a7b50414c82ec074a5af7420ecf980449139129f75a043422fa4f8421"
+    },
+    {
+      "id": "ui-prototyping",
+      "title": "UI prototyping with Previews (rshankras)",
+      "source": {
+        "kind": "git",
+        "repo": "https://github.com/rshankras/claude-code-apple-skills",
+        "commit": "9ffb83138209057875698dd11c1720c657c47a92",
+        "path": "skills/design/ui-prototyping"
+      },
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE",
+        "notice": "MIT — Copyright (c) 2025 Ravishankar"
+      },
+      "include": [
+        "SKILL.md"
+      ],
+      "exclude": [],
+      "strip_frontmatter": [
+        "allowed-tools"
+      ],
+      "baseline": false,
+      "domains": [
+        "prototyping"
+      ],
+      "stages": [
+        "implement"
+      ],
+      "brief": {
+        "always": [],
+        "by_domain": {}
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "notes": "Implementation stage only — tournament concepts are HTML renders. Upstream frontmatter grants Bash and Write; dropped on install. The visual-design approval gate still governs any production edit.",
+      "digest": "7902c5f885db829bda09ca071fa963ae0d51f98d97eba7f943d50b16dcea63da"
+    },
+    {
+      "id": "swiftui-gestures",
+      "title": "SwiftUI gestures (dpearson2699)",
+      "source": {
+        "kind": "git",
+        "repo": "https://github.com/dpearson2699/swift-ios-skills",
+        "commit": "8d90fd121a263355a4fb44fd082af1416a5c1c2a",
+        "path": "skills/swiftui-gestures"
+      },
+      "license": {
+        "spdx": "PolyForm-Perimeter-1.0.0",
+        "file": "LICENSE",
+        "notice": "Required Notice: Copyright (c) 2025 dpearson2699 (https://github.com/dpearson2699) — PolyForm Perimeter 1.0.0, https://polyformproject.org/licenses/perimeter/1.0.0"
+      },
+      "include": [
+        "SKILL.md",
+        "references/*.md"
+      ],
+      "exclude": [
+        "evals/*"
+      ],
+      "baseline": false,
+      "domains": [
+        "gestures"
+      ],
+      "stages": [
+        "tournament",
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [],
+        "by_domain": {
+          "gestures": [
+            "SKILL.md",
+            "references/gesture-patterns.md"
+          ]
+        }
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "digest": "88cab0142b220b1b77c567df0258a0cc4028b25873943f3e62481dad64a63a38"
+    },
+    {
+      "id": "photokit",
+      "title": "PhotoKit and image presentation (dpearson2699)",
+      "source": {
+        "kind": "git",
+        "repo": "https://github.com/dpearson2699/swift-ios-skills",
+        "commit": "8d90fd121a263355a4fb44fd082af1416a5c1c2a",
+        "path": "skills/photokit"
+      },
+      "license": {
+        "spdx": "PolyForm-Perimeter-1.0.0",
+        "file": "LICENSE",
+        "notice": "Required Notice: Copyright (c) 2025 dpearson2699 (https://github.com/dpearson2699) — PolyForm Perimeter 1.0.0, https://polyformproject.org/licenses/perimeter/1.0.0"
+      },
+      "include": [
+        "SKILL.md",
+        "references/*.md"
+      ],
+      "exclude": [
+        "evals/*"
+      ],
+      "baseline": false,
+      "domains": [
+        "photography"
+      ],
+      "stages": [
+        "tournament",
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [],
+        "by_domain": {
+          "photography": [
+            "SKILL.md",
+            "references/image-loading-caching.md",
+            "references/photokit-patterns.md"
+          ]
+        }
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "supersedes": [
+        {
+          "skill": "swiftui-expert-skill",
+          "files": [
+            "references/image-optimization.md"
+          ]
+        }
+      ],
+      "digest": "1593136aac8104bf64417dab8573aa323d2480acaf1c2fae01875970f4724dd8"
+    },
+    {
+      "id": "mapkit",
+      "title": "MapKit (dpearson2699)",
+      "source": {
+        "kind": "git",
+        "repo": "https://github.com/dpearson2699/swift-ios-skills",
+        "commit": "8d90fd121a263355a4fb44fd082af1416a5c1c2a",
+        "path": "skills/mapkit"
+      },
+      "license": {
+        "spdx": "PolyForm-Perimeter-1.0.0",
+        "file": "LICENSE",
+        "notice": "Required Notice: Copyright (c) 2025 dpearson2699 (https://github.com/dpearson2699) — PolyForm Perimeter 1.0.0, https://polyformproject.org/licenses/perimeter/1.0.0"
+      },
+      "include": [
+        "SKILL.md",
+        "references/*.md"
+      ],
+      "exclude": [
+        "evals/*"
+      ],
+      "baseline": false,
+      "domains": [
+        "maps"
+      ],
+      "stages": [
+        "tournament",
+        "implement",
+        "review"
+      ],
+      "brief": {
+        "always": [],
+        "by_domain": {
+          "maps": [
+            "SKILL.md"
+          ]
+        }
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "notes": "MapKit vocabulary (camera, annotations, overlays). A project on another map SDK keeps its own map rules; the brief index says so.",
+      "digest": "60fcefe58364349b321437dd44605d7002d23c8af73b02400873a67066fc6367"
+    },
+    {
+      "id": "liquid-glass",
+      "title": "Liquid Glass (heyparsadev)",
+      "source": {
+        "kind": "git",
+        "repo": "https://github.com/heyparsadev/liquid-glass-skill",
+        "commit": "443af09db6127cf87895f615051cc644dfd2e693",
+        "path": "skills/liquid-glass"
+      },
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE",
+        "notice": "MIT — Copyright (c) 2026 heyparsadev"
+      },
+      "include": [
+        "SKILL.md",
+        "references/*.md",
+        "patterns/*.md",
+        "checklists/*.md",
+        "examples/04-PhotoDetailScreen.swift"
+      ],
+      "exclude": [
+        "scripts/*",
+        "evals/*"
+      ],
+      "baseline": false,
+      "domains": [
+        "liquid-glass",
+        "sheets"
+      ],
+      "stages": [
+        "tournament",
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [],
+        "by_domain": {
+          "liquid-glass": [
+            "SKILL.md",
+            "references/02-hig-principles.md",
+            "references/07-anti-patterns.md",
+            "references/08-system-chrome.md",
+            "examples/04-PhotoDetailScreen.swift"
+          ],
+          "sheets": [
+            "patterns/glass-modal-sheet.md"
+          ]
+        }
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "supersedes": [
+        {
+          "skill": "swiftui-expert-skill",
+          "files": [
+            "references/liquid-glass.md"
+          ]
+        }
+      ],
+      "notes": "Current to iOS 27. The linter script is not copied (SKILL.md mentions it; it is absent by design).",
+      "digest": "4eaa5f20f918ac27c4ef851b7b6389cb6a41b37fa134664fdad7937795232119"
+    },
+    {
+      "id": "adaptive-ui",
+      "title": "Adaptive UI (agent-collab-kit)",
+      "source": {
+        "kind": "kit",
+        "repo": "agent-collab-kit",
+        "commit": "kit",
+        "path": "skills/adaptive-ui"
+      },
+      "license": {
+        "spdx": "kit",
+        "file": null,
+        "notice": "Part of agent-collab-kit"
+      },
+      "include": [
+        "SKILL.md"
+      ],
+      "exclude": [],
+      "baseline": true,
+      "domains": [
+        "adaptive"
+      ],
+      "stages": [
+        "tournament",
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [
+          "SKILL.md"
+        ],
+        "by_domain": {}
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "notes": "Kit-written baseline: SDK-verified Duo facts and gating, space-not-device rules, keyboard, state preservation, the device-matrix contract.",
+      "digest": "kit"
+    },
+    {
+      "id": "iphone-duo-adaptive-layout",
+      "title": "iPhone Duo adaptive layout (mirzaaghazadeh)",
+      "source": {
+        "kind": "git",
+        "repo": "https://github.com/mirzaaghazadeh/iphone-duo-skills",
+        "commit": "42c24f2d800eb4e4ed0d84c2dc8770fbf7b05e69",
+        "path": "skills/iphone-duo-adaptive-layout"
+      },
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE",
+        "notice": "MIT — Copyright (c) 2026 Navid Mirzaaghazadeh"
+      },
+      "include": [
+        "SKILL.md"
+      ],
+      "exclude": [],
+      "baseline": false,
+      "domains": [
+        "foldables"
+      ],
+      "stages": [
+        "tournament",
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [],
+        "by_domain": {
+          "foldables": [
+            "SKILL.md"
+          ]
+        }
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "notes": "API facts checked against the iOS 27.1 SDK (audit 16.10.2026). Samples lack compile-time gating — on the 27.0 release toolchain wrap them in #if canImport(SwiftUI, _version: 8.0.85) (see adaptive-ui).",
+      "digest": "b2de32107d482e49f3e8e030bccf458dcf91307f106afdd2aff32c9bce869f6b"
+    },
+    {
+      "id": "iphone-duo-dual-pane-patterns",
+      "title": "iPhone Duo dual-pane patterns (mirzaaghazadeh)",
+      "source": {
+        "kind": "git",
+        "repo": "https://github.com/mirzaaghazadeh/iphone-duo-skills",
+        "commit": "42c24f2d800eb4e4ed0d84c2dc8770fbf7b05e69",
+        "path": "skills/iphone-duo-dual-pane-patterns"
+      },
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE",
+        "notice": "MIT — Copyright (c) 2026 Navid Mirzaaghazadeh"
+      },
+      "include": [
+        "SKILL.md"
+      ],
+      "exclude": [],
+      "baseline": false,
+      "domains": [
+        "foldables"
+      ],
+      "stages": [
+        "tournament",
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [],
+        "by_domain": {
+          "foldables": [
+            "SKILL.md"
+          ]
+        }
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "notes": "API facts checked against the iOS 27.1 SDK (audit 16.10.2026). Samples lack compile-time gating — on the 27.0 release toolchain wrap them in #if canImport(SwiftUI, _version: 8.0.85) (see adaptive-ui).",
+      "digest": "336da3068d4eaa5f5a1842ef39a39e285a7bddbd30fa6a46de2e5ca5f510b201"
+    },
+    {
+      "id": "iphone-duo-vertical-bars",
+      "title": "iPhone Duo vertical bars (mirzaaghazadeh)",
+      "source": {
+        "kind": "git",
+        "repo": "https://github.com/mirzaaghazadeh/iphone-duo-skills",
+        "commit": "42c24f2d800eb4e4ed0d84c2dc8770fbf7b05e69",
+        "path": "skills/iphone-duo-vertical-bars"
+      },
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE",
+        "notice": "MIT — Copyright (c) 2026 Navid Mirzaaghazadeh"
+      },
+      "include": [
+        "SKILL.md"
+      ],
+      "exclude": [],
+      "baseline": false,
+      "domains": [
+        "foldables"
+      ],
+      "stages": [
+        "tournament",
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [],
+        "by_domain": {
+          "foldables": [
+            "SKILL.md"
+          ]
+        }
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "notes": "API facts checked against the iOS 27.1 SDK (audit 16.10.2026). Samples lack compile-time gating — on the 27.0 release toolchain wrap them in #if canImport(SwiftUI, _version: 8.0.85) (see adaptive-ui).",
+      "digest": "c0dd337f86a61749251731ff519d40e753da83567d8b7be4da401b022e346625"
+    }
+  ],
+  "evaluated_not_taken": [
+    {
+      "id": "twostraws/SwiftUI-Agent-Skill swiftui-pro",
+      "commit": "ce32af1",
+      "why": "narrow code-review checklist; its rules (view models by default, one type per file, no computed some View) contradict swiftui-expert-skill and project practice"
+    },
+    {
+      "id": "heyimjames/ios-design-skills",
+      "commit": "195b5cc",
+      "why": "aesthetic dogma with mandatory output format and exact values; would fight a design system the owner said to extend, not redesign; pre-iOS 27"
+    },
+    {
+      "id": "dpearson2699 swiftui-animation",
+      "commit": "8d90fd1",
+      "why": "duplicates animation-patterns"
+    },
+    {
+      "id": "dpearson2699 swiftui-navigation",
+      "commit": "8d90fd1",
+      "why": "no presentationDetents coverage — not the bottom-sheet answer"
+    },
+    {
+      "id": "rshankras liquid-glass",
+      "commit": "9ffb831",
+      "why": "heyparsadev's is deeper and current to iOS 27"
+    },
+    {
+      "id": "rshankras / dpearson2699 performance, data-flow, accessibility-audit, ui-review",
+      "commit": "—",
+      "why": "duplicates of installed skills; ui-review also collides with the kit's own skill name"
+    },
+    {
+      "id": "mirzaaghazadeh camera, games, flutter, react-native, capacitor, readiness, design-review, hinge-and-scenes",
+      "commit": "42c24f2",
+      "why": "off-platform or niche (capacitor recommends a third-party npm plugin); readiness/design-review/hinge-and-scenes overlap swiftui-iphone-duo and the HIG summary — 11 Duo skills would clutter triggering"
+    },
+    {
+      "id": "ZHUOLIN0928/swiftui-interface-design-skill",
+      "commit": "eafbd1b",
+      "why": "process and taste with an \"Apple Fidelity\" redesign rubric; ~10 lines of adaptive guidance; hard-wired to a ~/.codex script path"
+    },
+    {
+      "id": "dpearson2699 swiftui-layout-components",
+      "commit": "8d90fd1",
+      "why": "containerRelativeFrame, onGeometryChange and safeAreaBar are already in swiftui-expert-skill references"
+    }
+  ]
+}

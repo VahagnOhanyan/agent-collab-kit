@@ -15,6 +15,8 @@
 //   vd.mjs merge-audit RUN [--sources codex,gemini,claude]
 //   vd.mjs combine RUN part=ID[,part=ID…]      hybrid recipe → merge-H.json (+ consistency warnings)
 //   vd.mjs concepts-collect RUN                explore.json + variant-*.png + concept-*.html(.png) → concepts.json
+//   vd.mjs refine-accept RUN ID src:N[,src:pN…]|-   accept critics' refinements into concept ID (→ new version after
+//                                              concepts-collect); `-` clears. src:N = N-th refinement for ID, src:pN = pick's
 //   vd.mjs render-html RUN [ID…]               concept-<ID>.html → concept-<ID>.html.png (headless Chrome)
 //   vd.mjs preview RUN                         preview.html
 //   vd.mjs approval-request RUN ID             records the request, prints the exact collab action summary
@@ -25,6 +27,24 @@
 //   vd.mjs validate-gate RUN                   exit 0 if validate.json has no blocking mismatch
 //   vd.mjs check-json FILE SCHEMA              validate any file against one of the schemas here
 //   vd.mjs model REF                           model id for a registry ref (collab models), for the shell scripts
+//   vd.mjs approval-revoke RUN REASON          drop the approval before implementation (that apr id never reopens this run)
+//   vd.mjs policy                              activation policy MANUAL|SUGGEST|AUTO (VD_ACTIVATION, ui-review.json visual_design.activation)
+//
+// Tournament (vd-tournament.mjs; init with --mode tournament; vendors are launched by tournament.sh):
+//   vd.mjs brief RUN --design-brief FILE [--device name:WxH …] [--competitors a,b,c]   fingerprinted inputs
+//   vd.mjs stage-begin RUN PHASE AGENT --vendor V --model M [--context FILE]   staging dir + prompt (JSON)
+//   vd.mjs stage-finish RUN PHASE AGENT [--rc N] [--reason T]   parse, validate, render, seal
+//   vd.mjs stage-abort RUN PHASE AGENT REASON · vd.mjs mark-unavailable RUN PHASE AGENT REASON
+//   vd.mjs collect RUN PHASE                   move sealed results in (only when every participant finished)
+//   vd.mjs matrix RUN [PHASE]                  who reviews whom
+//   vd.mjs pick RUN AGENT ROUND                show that competitor's other round (new version)
+//   vd.mjs request-round RUN N WORDS           an extra refinement round (2..3), with the owner's words
+//   vd.mjs hybrid-request RUN AUTHOR [WORDS]   hybrid from merge-H.json (vd.mjs combine) built by AUTHOR
+//   vd.mjs tview RUN                           the tournament read model (JSON)
+//   vd.mjs tournament-plan --scope entire-app|<screen>[,…] [--inventory F] [--batch N]   a series + estimate
+//   vd.mjs tournament-next|tournament-status SERIES · vd.mjs tournament-cancel SERIES REASON
+//   vd.mjs dashboard [--inventory F]           .ui-review/dashboard.html over every run and series
+//   vd.mjs consistency [--pending]             approved concepts across screens → .ui-review/consistency.{json,md}
 //
 // RUN is a run directory or a run id (<screen>/<date>-<n>) under the repo's .ui-review/.
 // Env: VD_APPROVALS_DIR (default <repo>/.collab/approvals), VD_CHROME (headless Chrome binary),
@@ -38,8 +58,103 @@ import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import * as vd from './vd-lib.mjs'
+import * as vt from './vd-tournament.mjs'
+import * as board from './vd-board.mjs'
+import * as vs from './vd-skills.mjs'
+import * as va from './vd-adaptive.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
+
+// Concept HTML is model-written: no file access beyond what a file:// page loads by relative path (images
+// of the brief), no fetch/XHR of local files, and no network — every request goes to a dead proxy and no
+// host resolves (Codex review 16.10.2026: the earlier --allow-file-access-from-files let a page read local
+// files and send them out). Containment beyond this — an OS sandbox — is not provided; see docs/adaptive-ui.md.
+const CHROME_ISOLATION = ['--proxy-server=http://127.0.0.1:9', '--proxy-bypass-list=<-loopback>', '--host-resolver-rules=MAP * ~NOTFOUND', '--disable-background-networking', '--disable-sync', '--no-first-run', '--disable-extensions']
+
+// One headless-Chrome render: the same browser, flags and scale for every concept, whoever wrote it.
+function renderHtml(chrome, html, png, { width, height, scale = 3 }) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-chrome-'))
+  const r = spawnSync(chrome, ['--headless=new', '--disable-gpu', '--hide-scrollbars', ...CHROME_ISOLATION, `--user-data-dir=${profile}`, `--window-size=${width},${height}`, `--force-device-scale-factor=${scale}`, `--screenshot=${png}`, `file://${html}`], { encoding: 'utf8', timeout: 60000 })
+  fs.rmSync(profile, { recursive: true, force: true })
+  if (r.status !== 0 || !fs.existsSync(png)) throw new vd.VdError(`Chrome failed on ${path.basename(html)}: ${(r.stderr || '').slice(-400)}`, 69)
+}
+
+// The Device Matrix read model: configurations, each concept's adaptive verdict and renders, its adaptive
+// specification and the reviewers' adaptive issues about it, and the app's simulator checks (baseline/after).
+function adaptiveView(dir, tview) {
+  const apps = ['baseline', 'after'].map((s) => path.join(dir, `adaptive-${s}.json`)).filter((f) => fs.existsSync(f)).map(readJson)
+  let configs = null
+  try {
+    configs = fs.existsSync(path.join(dir, 'tournament.json')) ? readJson(path.join(dir, 'tournament.json')).matrix : null
+  } catch {}
+  if (!configs && !apps.length) return null
+  if (!configs) configs = va.loadMatrix({ override: path.join(repoRoot(), '.ui-review', 'adaptive-matrix.json') })
+  const concepts = {}
+  if (fs.existsSync(path.join(dir, 'concepts.json'))) {
+    for (const c of readJson(path.join(dir, 'concepts.json')).concepts) {
+      if (!c.adaptive_file || !fs.existsSync(path.join(dir, c.adaptive_file))) continue
+      const a = readJson(path.join(dir, c.adaptive_file))
+      const spec = c.spec_file && fs.existsSync(path.join(dir, c.spec_file)) ? readJson(path.join(dir, c.spec_file)).adaptive || null : null
+      const agent = c.source ? c.source.agent : null
+      concepts[c.id] = { note: c.adaptive_note, verdict: a.verdict, renders: a.renders, spec, reviews: tview ? tview.reviews.filter((r) => r.author === agent) : [] }
+    }
+  }
+  return { configs: configs.map((c) => ({ id: c.id, label: c.label, width: c.width, height: c.height, capture: c.capture, capture_reason: c.capture_reason || '', mandatory: !!c.mandatory })), concepts, app: apps }
+}
+
+// The page's DOM after its scripts ran (the adaptive checker writes its report into it).
+function dumpDom(chrome, html, { width, height }) {
+  const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-chrome-'))
+  const r = spawnSync(chrome, ['--headless=new', '--disable-gpu', '--hide-scrollbars', ...CHROME_ISOLATION, `--user-data-dir=${profile}`, `--window-size=${width},${height}`, '--virtual-time-budget=4000', '--dump-dom', `file://${html}`], { encoding: 'utf8', timeout: 60000, maxBuffer: 64 * 1024 * 1024 })
+  fs.rmSync(profile, { recursive: true, force: true })
+  return r.stdout || ''
+}
+
+function parseDevices(list) {
+  return list.map((d) => {
+    const m = /^([A-Za-z0-9 ._-]+):(\d+)x(\d+)$/.exec(d)
+    if (!m) throw new vd.VdError(`device '${d}' must be name:WIDTHxHEIGHT (points)`, 64)
+    return { name: m[1].trim(), width: Number(m[2]), height: Number(m[3]) }
+  })
+}
+
+function flagAll(args, name) {
+  const vals = []
+  for (let i = args.indexOf(name); i >= 0; i = args.indexOf(name)) {
+    vals.push(args[i + 1])
+    args.splice(i, 2)
+  }
+  return vals
+}
+
+function boolFlag(args, name) {
+  const i = args.indexOf(name)
+  if (i < 0) return false
+  args.splice(i, 1)
+  return true
+}
+
+// The project's ui-review.json (trusted registry): VD_UI_REVIEW_JSON, else `collab project --json`.
+function uiReviewConfig() {
+  const direct = process.env.VD_UI_REVIEW_JSON
+  if (direct) return fs.existsSync(direct) ? readJson(direct) : {}
+  const bin = process.env.KIT_COLLAB_BIN || path.join(os.homedir(), '.agent-collab-kit', 'current', 'bin', 'collab')
+  if (!fs.existsSync(bin)) return {}
+  const r = spawnSync(bin, ['project', '--json'], { encoding: 'utf8', cwd: repoRoot() })
+  try {
+    const p = JSON.parse(r.stdout)
+    const f = path.join(p.registryDir, p.projectId, 'ui-review.json')
+    return fs.existsSync(f) ? readJson(f) : {}
+  } catch {
+    return {}
+  }
+}
+
+const POLICIES = {
+  MANUAL: 'only on an explicit /visual-design command',
+  SUGGEST: 'when a task is visual (a screen looks wrong, a redesign, "make it nicer"), offer /visual-design in one line and wait — never start it',
+  AUTO: 'start capture + audit (+ concepts after the cost is named and accepted) on its own for visual tasks; implementation still needs the owner\'s collab approval'
+}
 
 function repoRoot() {
   if (process.env.VD_ROOT) return path.resolve(process.env.VD_ROOT)
@@ -74,7 +189,7 @@ function flag(args, name) {
 
 function printStatus(dir, state) {
   out(`${state.run_id}  (${dir})${state.cancelled ? `  CANCELLED: ${state.cancelled.reason}` : ''}`)
-  for (const id of vd.STAGE_IDS) {
+  for (const id of vd.stageIdsFor(state)) {
     const s = state.stages[id]
     out(`  ${id.padEnd(10)} ${s.status.padEnd(8)}${s.attempts ? ` ×${s.attempts}` : ''}${s.note ? `  — ${s.note}` : ''}`)
   }
@@ -120,10 +235,12 @@ function main(argv) {
   const [cmd, ...args] = argv
   switch (cmd) {
     case 'init': {
+      const mode = flag(args, '--mode') || 'studio'
       const screen = args[0]
-      if (!screen) throw new vd.VdError('usage: vd.mjs init <screen>', 64)
+      if (!screen) throw new vd.VdError('usage: vd.mjs init <screen> [--mode studio|tournament]', 64)
+      if (!['studio', 'tournament'].includes(mode)) throw new vd.VdError(`unknown mode '${mode}'`, 64)
       const { dir, runId } = vd.allocateRunDir(repoRoot(), screen)
-      vd.writeState(dir, vd.newState({ runId, screen }))
+      vd.writeState(dir, vd.newState({ runId, screen, mode }))
       out(dir)
       return 0
     }
@@ -163,7 +280,7 @@ function main(argv) {
       if (!stage || !status) throw new vd.VdError('usage: vd.mjs mark RUN STAGE STATUS [--note TEXT]', 64)
       const dir = resolveRun(run)
       const state = vd.readState(dir)
-      const st = vd.STAGES.find((s) => s.id === stage)
+      const st = vd.stagesFor(state).find((s) => s.id === stage)
       const approvalCheck = st && st.gate === 'approval' ? vd.checkApproval(state, dir, approvalsDir()) : undefined
       const blocker = vd.transitionBlocker(state, dir, stage, status, { schemaDir: here, approvalCheck })
       if (blocker) {
@@ -219,6 +336,7 @@ function main(argv) {
     case 'concepts-collect': {
       const dir = resolveRun(args[0])
       const state = vd.readState(dir)
+      if (state.mode === 'tournament') throw new vd.VdError('a tournament builds concepts.json on collect (vd.mjs collect RUN PHASE), not from loose files', 64)
       const explore = fs.existsSync(path.join(dir, 'explore.json')) ? readJson(path.join(dir, 'explore.json')) : { variants: [] }
       const prevFile = path.join(dir, 'concepts.json')
       const prev = fs.existsSync(prevFile) ? readJson(prevFile) : { concepts: [] }
@@ -226,6 +344,7 @@ function main(argv) {
       const prevFps = fs.existsSync(fpFile) ? readJson(fpFile) : {}
       const fps = {}
       const meta = fs.existsSync(path.join(dir, 'concepts-meta.json')) ? readJson(path.join(dir, 'concepts-meta.json')) : {}
+      const accepted = vd.readAccepted(dir)
       const ids = new Set([
         ...explore.variants.map((v) => v.id),
         ...vd.matchOutputs(dir, 'concept-*.html').map((f) => f.replace(/^concept-(.+)\.html$/, '$1'))
@@ -263,11 +382,21 @@ function main(argv) {
           // meta says: the owner approves H knowing what comes along.
           const merge = readJson(path.join(dir, 'merge-H.json'))
           const inherited = (merge.from || []).flatMap((src) => {
+            // Sources sort before H, so their list from THIS pass (meta + accepted REFINE lines) is already
+            // built: taking it keeps a collect idempotent and shows a just-accepted refinement at once.
+            const cur = concepts.find((x) => x.id === src)
+            if (cur) return cur.behaviour_changes.map((b) => `${src}: ${b}`)
             const srcMeta = meta[src] || {}
             const prevSrc = prev.concepts.find((x) => x.id === src) || {}
             return (srcMeta.behaviour_changes || prevSrc.behaviour_changes || []).map((b) => `${src}: ${b}`)
           })
           c.behaviour_changes = [...new Set([...c.behaviour_changes, ...inherited])]
+        }
+        const refined = accepted[id] || []
+        if (refined.length) {
+          c.changes = [...c.changes, ...refined.map(vd.refinementLine)]
+          c.behaviour_changes = [...c.behaviour_changes, ...refined.filter((r) => r.behaviour_change).map(vd.refinementLine)]
+          c.authors.refinements = [...new Set(refined.map((r) => r.source))].join(', ')
         }
         if (!c.codex_image && !c.html && !c.html_image) continue
         // A concept whose artifacts changed is a new version: an approval of v1 does not cover v2.
@@ -286,6 +415,17 @@ function main(argv) {
       for (const c of concepts) out(`${c.id}@v${c.version} ${c.name}: codex=${c.codex_image || '—'} html=${c.html || '—'} png=${c.html_image || '—'}`)
       return 0
     }
+    case 'refine-accept': {
+      const dir = resolveRun(args[0])
+      const id = args[1]
+      if (!id || !args[2]) throw new vd.VdError('usage: vd.mjs refine-accept RUN ID src:N[,src:pN…]|-', 64)
+      const refs = args[2] === '-' ? [] : args[2].split(',').filter(Boolean)
+      const list = vd.acceptRefinements(dir, here, id, refs)
+      for (const r of list) out(`${id} ← ${r.ref}${r.behaviour_change ? ' [behaviour]' : ''}: ${r.element} — ${r.change}`)
+      if (!list.length) out(`${id}: no accepted refinements`)
+      out('next: vd.mjs concepts-collect RUN (new concept version), vd.mjs preview RUN, show the owner again')
+      return 0
+    }
     case 'render-html': {
       const dir = resolveRun(args[0])
       const width = Number(flag(args, '--width') || 440)
@@ -301,10 +441,7 @@ function main(argv) {
         const html = path.join(dir, `concept-${id}.html`)
         if (!fs.existsSync(html)) throw new vd.VdError(`${html} missing`, 66)
         const png = path.join(dir, `concept-${id}.html.png`)
-        const profile = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-chrome-'))
-        const r = spawnSync(chrome, ['--headless=new', '--disable-gpu', '--hide-scrollbars', `--user-data-dir=${profile}`, `--window-size=${width},${height}`, `--force-device-scale-factor=${scale}`, `--screenshot=${png}`, `file://${html}`], { encoding: 'utf8', timeout: 60000 })
-        fs.rmSync(profile, { recursive: true, force: true })
-        if (r.status !== 0 || !fs.existsSync(png)) throw new vd.VdError(`Chrome failed on ${id}: ${(r.stderr || '').slice(-400)}`, 69)
+        renderHtml(chrome, html, png, { width, height, scale })
         out(`${id} → ${png}`)
       }
       return 0
@@ -312,10 +449,14 @@ function main(argv) {
     case 'preview': {
       const dir = resolveRun(args[0])
       const state = vd.readState(dir)
-      const width = Number(flag(args, '--width') || 440)
-      const height = Number(flag(args, '--height') || 956)
+      const w = flag(args, '--width')
+      const h = flag(args, '--height')
       const conceptState = flag(args, '--state') || null
-      fs.writeFileSync(path.join(dir, 'preview.html'), vd.buildPreview(dir, state, { device: { width, height }, conceptState }))
+      const tournament = state.mode === 'tournament' ? vt.tournamentView(dir) : null
+      // A tournament draws at the brief's first device unless the owner asks for another size.
+      const dev0 = tournament && tournament.devices && tournament.devices[0]
+      const device = { width: Number(w || (dev0 ? dev0.width : 440)), height: Number(h || (dev0 ? dev0.height : 956)) }
+      fs.writeFileSync(path.join(dir, 'preview.html'), vd.buildPreview(dir, state, { device, conceptState, schemaDir: here, tournament, adaptive: adaptiveView(dir, tournament) }))
       out(path.join(dir, 'preview.html'))
       return 0
     }
@@ -436,8 +577,361 @@ function main(argv) {
       out(m.id)
       return 0
     }
+    // ---------- tournament (vd-tournament.mjs) ----------
+    case 'brief': {
+      const designBrief = flag(args, '--design-brief')
+      const devices = parseDevices(flagAll(args, '--device'))
+      const competitors = (flag(args, '--competitors') || vt.COMPETITORS.join(',')).split(',').filter(Boolean)
+      // --domains auto (default: the screen's domains from the inventory) | a,b,c | none (no skill package)
+      const domainsArg = flag(args, '--domains') || 'auto'
+      const inventory = flag(args, '--inventory') || path.join(repoRoot(), '.ui-review', 'inventory.json')
+      const dir = resolveRun(args[0])
+      const state = vd.readState(dir)
+      let skills = null
+      if (domainsArg !== 'none') {
+        const reg = vs.loadRegistry()
+        let domains = []
+        if (domainsArg === 'auto') {
+          const scr = fs.existsSync(inventory) ? readJson(inventory).screens.find((s) => s.id === state.screen) : null
+          domains = scr ? vs.domainsForScreen(scr) : []
+        } else domains = domainsArg.split(',').filter(Boolean)
+        const sel = vs.select(reg, { domains, stage: 'tournament' })
+        skills = (dest) => vs.buildPackage(reg, sel, dest)
+      }
+      // Device matrix: the kit's default + the project's .ui-review/adaptive-matrix.json override; `--matrix none` = off.
+      const matrixArg = flag(args, '--matrix') || 'default'
+      const waiver = flag(args, '--adaptive-waiver') || null
+      const matrix = matrixArg === 'none' ? null : va.loadMatrix({ ...(matrixArg !== 'default' ? { file: matrixArg } : {}), override: path.join(repoRoot(), '.ui-review', 'adaptive-matrix.json') })
+      if (!matrix && !waiver) throw new vd.VdError('adaptive design is mandatory: --matrix none needs --adaptive-waiver "<the owner\'s words>"', 64)
+      if (matrix) {
+        const gaps = va.coverageProblems(matrix)
+        if (gaps.length && !waiver) throw new vd.VdError(`the device matrix checks too little: ${gaps.join('; ')} — fix the matrix or pass --adaptive-waiver "<the owner's words>"`, 65)
+      }
+      const brief = vt.buildBrief(dir, state, { devices: devices.length ? devices : [{ name: 'phone', width: 440, height: 956 }], designBrief, competitors, skills, matrix, adaptiveWaiver: waiver })
+      if (matrix) out(`matrix: ${matrix.map((c) => `${c.id}${c.capture !== 'auto' ? `(${c.capture})` : ''}`).join(', ')}`)
+      if (brief.skills) out(`skills (${brief.skills.domains.join(', ')}): ${brief.skills.skills.map((s) => s.id).join(', ')} · ${Math.round(brief.skills.bytes / 1024)} KB`)
+      const top = brief.files.filter((f) => !f.name.startsWith('skills/'))
+      out(`brief ${brief.sha256.slice(0, 16)}: ${top.map((f) => f.name).join(', ')}${brief.files.length > top.length ? ` + ${brief.files.length - top.length} skill file(s)` : ''}`)
+      out(`competitors: ${competitors.join(', ')} · devices: ${brief.devices.map((d) => `${d.name} ${d.width}x${d.height}`).join(', ')}`)
+      return 0
+    }
+    case 'stage-begin': {
+      const vendor = flag(args, '--vendor')
+      const model = flag(args, '--model') || ''
+      const ctxFile = flag(args, '--context')
+      const [run, phase, agent] = args
+      if (!phase || !agent) throw new vd.VdError('usage: vd.mjs stage-begin RUN PHASE AGENT --vendor V --model M [--context FILE]', 64)
+      const dir = resolveRun(run)
+      const r = vt.stageBegin(dir, vd.readState(dir), phase, agent, { schemaDir: here, projectContext: ctxFile && fs.existsSync(ctxFile) ? fs.readFileSync(ctxFile, 'utf8') : '', model, vendor: vendor || agent })
+      out(JSON.stringify(r))
+      return 0
+    }
+    case 'stage-finish': {
+      const rc = Number(flag(args, '--rc') || 0)
+      const reason = flag(args, '--reason') || null
+      const noRender = boolFlag(args, '--no-render')
+      const [run, phase, agent] = args
+      if (!phase || !agent) throw new vd.VdError('usage: vd.mjs stage-finish RUN PHASE AGENT [--rc N] [--reason TEXT]', 64)
+      const dir = resolveRun(run)
+      const t = vt.readT(dir)
+      let render = null
+      if (!noRender) {
+        const chrome = findChrome()
+        // Without a renderer the concept would be a description only — that is a failed concept, not a pass.
+        render = (html, outDir) => {
+          if (!chrome) throw new Error('no headless Chrome/Chromium (set VD_CHROME)')
+          t.devices.forEach((d, i) => {
+            const png = path.join(outDir, i === 0 ? 'concept.html.png' : `concept.${d.name.replace(/[^A-Za-z0-9-]/g, '-')}.png`)
+            renderHtml(chrome, html, png, { width: d.width, height: d.height })
+          })
+          // Every renderable configuration of the device matrix: screenshot + measured layout report.
+          if (t.matrix && t.matrix.length) {
+            va.renderMatrix(outDir, t.matrix, {
+              chrome: (file, { width, height, png }) => renderHtml(chrome, file, png, { width, height }),
+              dumpDom: (file, { width, height }) => dumpDom(chrome, file, { width, height })
+            })
+          }
+        }
+      }
+      const r = vt.stageFinish(dir, vd.readState(dir), phase, agent, { schemaDir: here, rc, reason, render })
+      out(r.ok ? `${agent} ${phase}: sealed${r.isolation && r.isolation.hits.length ? ` — ISOLATION: ${r.isolation.hits.join(', ')}` : ''}` : `${agent} ${phase}: failed — ${r.reason}`)
+      return r.ok ? 0 : 1
+    }
+    case 'stage-abort': {
+      const dir = resolveRun(args[0])
+      vt.stageAbort(dir, args[1], args[2], args.slice(3).join(' ') || 'aborted by the lead')
+      out(`${args[2]} ${args[1]}: failed (aborted)`)
+      return 0
+    }
+    case 'stage-retry': {
+      const dir = resolveRun(args[0])
+      if (!args[1] || !args[2]) throw new vd.VdError('usage: vd.mjs stage-retry RUN PHASE AGENT "<owner\'s words: what changed>"', 64)
+      vt.stageRetry(dir, args[1], args[2], args.slice(3).join(' '))
+      out(`${args[2]} ${args[1]}: one more attempt allowed`)
+      return 0
+    }
+    case 'mark-unavailable': {
+      const dir = resolveRun(args[0])
+      vt.markUnavailable(dir, args[1], args[2], args.slice(3).join(' '))
+      out(`${args[2]} ${args[1]}: unavailable`)
+      return 0
+    }
+    case 'collect': {
+      const dir = resolveRun(args[0])
+      if (!args[1]) throw new vd.VdError('usage: vd.mjs collect RUN PHASE', 64)
+      const r = vt.collect(dir, vd.readState(dir), args[1], { schemaDir: here })
+      for (const [a, s] of Object.entries(r.participants)) out(`${a}: ${s}`)
+      for (const c of r.concepts.concepts) out(`${c.id}@v${c.version} ${c.name} (${c.source.agent} ${c.source.round})`)
+      return 0
+    }
+    case 'matrix': {
+      const dir = resolveRun(args[0])
+      for (const m of vt.reviewMatrix(vt.readT(dir), args[1] || 'review-r0')) out(`${m.reviewer} → ${m.author} (${m.round})`)
+      return 0
+    }
+    case 'pick': {
+      const dir = resolveRun(args[0])
+      if (!args[1] || !args[2]) throw new vd.VdError('usage: vd.mjs pick RUN AGENT ROUND (e.g. codex r0)', 64)
+      const doc = vt.pickRound(dir, vd.readState(dir), args[1], args[2], { schemaDir: here })
+      for (const c of doc.concepts) out(`${c.id}@v${c.version} ${c.name} (${c.source.agent} ${c.source.round})`)
+      return 0
+    }
+    case 'request-round': {
+      const dir = resolveRun(args[0])
+      vt.requestRound(dir, Number(args[1]), args.slice(2).join(' '))
+      out(`round ${args[1]} requested: phases review-r${Number(args[1]) - 1} then refine-r${args[1]}`)
+      return 0
+    }
+    case 'hybrid-request': {
+      const dir = resolveRun(args[0])
+      if (!args[1]) throw new vd.VdError('usage: vd.mjs hybrid-request RUN AUTHOR [OWNER WORDS]', 64)
+      const r = vt.hybridRequest(dir, args[1], args.slice(2).join(' '))
+      out(`next: tournament.sh hybrid ${args[1]} RUN (${r.phase}), then tournament.sh review on ${r.review_phase} for every other competitor`)
+      return 0
+    }
+    case 'tview': {
+      out(JSON.stringify(vt.tournamentView(resolveRun(args[0])), null, 2))
+      return 0
+    }
+    case 'tournament-plan': {
+      const scope = flag(args, '--scope')
+      const inventory = flag(args, '--inventory') || path.join(repoRoot(), '.ui-review', 'inventory.json')
+      const batch = Number(flag(args, '--batch') || 3)
+      const competitors = (flag(args, '--competitors') || vt.COMPETITORS.join(',')).split(',').filter(Boolean)
+      if (!scope) throw new vd.VdError('usage: vd.mjs tournament-plan --scope entire-app|<screen>[,<screen>…] [--inventory FILE] [--batch N]', 64)
+      if (!fs.existsSync(inventory)) throw new vd.VdError(`${inventory} missing — build the inventory first (skill §0)`, 66)
+      const s = vt.planSeries(repoRoot(), { scope, inventory, batch, competitors })
+      out(`series ${s.id}: ${Object.keys(s.screens).length} screen(s) in ${s.batches.length} batch(es) of ${batch}`)
+      for (const [k, v] of Object.entries(s.estimate.agent_calls)) out(`  ${k}: ${v.calls} calls, ≈${Math.round(v.seconds / 60)} min agent time`)
+      out(`  wall ≈${Math.round(s.estimate.wall_seconds / 60)} min (competitors of one screen run in parallel)${s.estimate.assumed_timings.length ? `; guessed timings: ${s.estimate.assumed_timings.join(', ')}` : ''}`)
+      for (const sk of s.skipped) out(`  skipped ${sk.id}: ${sk.reason}`)
+      out('Nothing was launched. Name this cost to the owner; then vd.mjs tournament-next ' + s.id)
+      return 0
+    }
+    case 'tournament-next': {
+      const r = vt.seriesNext(repoRoot(), args[0])
+      if (!r.batch) out(`series ${args[0]}: every screen reached the owner's decision`)
+      else {
+        out(`series ${r.series} batch ${r.batch}/${r.of}:`)
+        for (const x of r.runs) out(`  ${x.screen}: ${x.run} → ${x.next}`)
+      }
+      return 0
+    }
+    case 'tournament-status': {
+      const s = vt.seriesStatus(repoRoot(), args[0])
+      out(`series ${s.id} (${s.scope})${s.cancelled ? ` CANCELLED: ${s.cancelled.reason}` : ''}`)
+      for (const [sid, p] of Object.entries(s.progress)) out(`  ${sid.padEnd(28)} ${(p.run || '—').padEnd(36)} ${p.next}`)
+      return 0
+    }
+    case 'tournament-cancel': {
+      const s = vt.seriesCancel(repoRoot(), args[0], args.slice(1).join(' ') || 'no reason given')
+      out(`series ${s.id} cancelled`)
+      return 0
+    }
+    case 'dashboard': {
+      const inventory = flag(args, '--inventory') || path.join(repoRoot(), '.ui-review', 'inventory.json')
+      const file = path.join(repoRoot(), '.ui-review', 'dashboard.html')
+      fs.mkdirSync(path.dirname(file), { recursive: true })
+      fs.writeFileSync(file, board.buildDashboard(repoRoot(), { inventory, approvalsDir: approvalsDir() }))
+      out(file)
+      return 0
+    }
+    case 'consistency': {
+      const c = board.consistency(repoRoot(), { approvalsDir: approvalsDir(), includePending: boolFlag(args, '--pending') })
+      const base = path.join(repoRoot(), '.ui-review')
+      fs.mkdirSync(base, { recursive: true })
+      fs.writeFileSync(path.join(base, 'consistency.json'), JSON.stringify(c, null, 2) + '\n')
+      fs.writeFileSync(path.join(base, 'consistency.md'), board.consistencyMarkdown(c))
+      out(`${c.screens.length} screen(s), ${c.conflicts.length} conflict(s), ${c.new_tokens.length} new token(s) → .ui-review/consistency.{json,md}`)
+      return 0
+    }
+    case 'policy': {
+      const cfg = uiReviewConfig()
+      const p = String(process.env.VD_ACTIVATION || (cfg.visual_design && cfg.visual_design.activation) || 'SUGGEST').toUpperCase()
+      if (!POLICIES[p]) throw new vd.VdError(`activation '${p}' must be MANUAL, SUGGEST or AUTO`, 65)
+      out(`${p}: ${POLICIES[p]}`)
+      return 0
+    }
+    case 'approval-revoke': {
+      const dir = resolveRun(args[0])
+      const reason = args.slice(1).join(' ')
+      if (!reason) throw new vd.VdError('usage: vd.mjs approval-revoke RUN REASON', 64)
+      const state = vd.readState(dir)
+      if (!state.approval) throw new vd.VdError('no approval recorded', 66)
+      if (['running', 'done'].includes(state.stages.implement.status)) throw new vd.VdError('implementation already started — revoking now would leave edits without a gate; stop the implementation with the owner instead', 1)
+      const at = new Date().toISOString()
+      state.history.push({ at, stage: 'approval', status: 'revoked', note: `${state.approval.concept}@v${state.approval.version} ${state.approval.approval_id || ''}: ${reason}` })
+      const was = state.approval
+      // Sticky: the same granted record can never be linked to this run again.
+      if (was.approval_id) state.revoked_approvals = [...new Set([...(state.revoked_approvals || []), was.approval_id])]
+      state.approval = null
+      for (const id of ['approval', 'spec']) if (state.stages[id].status !== 'pending') vd.applyTransition(state, id, 'pending', { note: `approval revoked: ${reason}` })
+      vd.writeState(dir, state)
+      out(`revoked ${was.concept}@v${was.version}${was.approval_id ? ` (${was.approval_id} stays granted in collab but no longer opens this run's gate)` : ''}`)
+      return 0
+    }
+    // ---------- adaptive UI (vd-adaptive.mjs) ----------
+    case 'device-matrix': {
+      const configs = va.loadMatrix({ override: path.join(repoRoot(), '.ui-review', 'adaptive-matrix.json') })
+      for (const c of configs) out(`${c.id.padEnd(15)} ${String(c.width + '×' + c.height).padEnd(9)} ${c.class.padEnd(8)} ${(c.simulator || '').padEnd(18)} ${c.capture.padEnd(10)} ${c.mandatory ? 'mandatory' : 'advisory '} ${c.capture_reason || ''}`)
+      return 0
+    }
+    case 'adaptive-accept': {
+      const dir = resolveRun(args[0])
+      const id = args[1]
+      const refs = (args[2] || '').split(',').filter(Boolean)
+      const words = args.slice(3).join(' ')
+      if (!id || !refs.length) throw new vd.VdError('usage: vd.mjs adaptive-accept RUN ID config/check[,config/check…] "<owner\'s words>"', 64)
+      const doc = vt.acceptAdaptive(dir, vd.readState(dir), id, refs, words, { schemaDir: here })
+      const c = doc.concepts.find((x) => x.id === id)
+      out(`${id}@v${c.version}: ${c.adaptive_note}`)
+      return 0
+    }
+    case 'adaptive-rerender': {
+      // Re-measure every collected concept with the current checker (after the checker improved); new
+      // layout reports → new adaptive verdicts → new concept versions. Never on an approved run.
+      const dir = resolveRun(args[0])
+      const state = vd.readState(dir)
+      if (state.approval && state.approval.approval_id) throw new vd.VdError('this run has an approval request linked — revoke it first; re-measuring changes the concepts', 1)
+      const t = vt.readT(dir)
+      const chrome = findChrome()
+      if (!chrome) throw new vd.VdError('no headless Chrome/Chromium (set VD_CHROME)', 69)
+      for (const [agent, round] of Object.entries(t.current)) {
+        const cd = vt.conceptDir(dir, agent, round)
+        va.renderMatrix(cd, t.matrix, { chrome: (file, { width, height, png }) => renderHtml(chrome, file, png, { width, height }), dumpDom: (file, { width, height }) => dumpDom(chrome, file, { width, height }) })
+      }
+      for (const c of vt.writeConcepts(dir, state, { schemaDir: here }).concepts) out(`${c.id}@v${c.version}: ${c.adaptive_note}`)
+      return 0
+    }
+    case 'adaptive-visual': {
+      // A finding read off a screenshot (what the accessibility tree cannot show: clipped text, overlap with
+      // the map, a control on the fold). It is kept apart from the measured issues and survives re-runs.
+      const stage = flag(args, '--stage') || 'baseline'
+      const [run, config, severity, ...words] = args
+      if (!config || !['blocker', 'major', 'minor', 'nit'].includes(severity) || !words.length) throw new vd.VdError('usage: vd.mjs adaptive-visual RUN --stage S CONFIG blocker|major|minor|nit "<what is seen, where>"', 64)
+      const dir = resolveRun(run)
+      const f = path.join(dir, `adaptive-${stage}.visual.json`)
+      const list = fs.existsSync(f) ? readJson(f) : []
+      list.splice(list.length, 0, { config, severity, finding: words.join(' '), png: `device-${stage}-${config}.png`, at: new Date().toISOString(), by: 'visual review (lead session)' })
+      fs.writeFileSync(f, JSON.stringify(list, null, 2) + '\n')
+      out(`${config} [${severity}] recorded → ${path.basename(f)}`)
+      return 0
+    }
+    case 'adaptive-app': {
+      const stage = flag(args, '--stage') || 'baseline'
+      const dir = resolveRun(args[0])
+      const configs = va.loadMatrix({ override: path.join(repoRoot(), '.ui-review', 'adaptive-matrix.json') })
+      const rows = configs.map((c) => {
+        const png = `device-${stage}-${c.id}.png`
+        const ax = path.join(dir, `device-${stage}-${c.id}.ax.json`)
+        if (c.capture === 'n/a') return { config: c.id, status: 'n/a', reason: c.capture_reason }
+        if (!fs.existsSync(path.join(dir, png))) return { config: c.id, status: c.capture === 'auto' ? 'missing' : c.capture, reason: c.capture === 'auto' ? 'not captured (see device-*.log)' : c.capture_reason }
+        let tree = null
+        try {
+          tree = readJson(ax)
+        } catch {}
+        if (!tree) return { config: c.id, status: 'captured', png, reason: 'no accessibility tree — screenshot only, visual review' }
+        // Sanity before judging: a one-colour screenshot is a display that is off (e.g. the Duo's outer display
+        // while it is unfolded); a window whose width is not the configuration's means the device is in another
+        // posture or display — the frames would be judged against the wrong space.
+        const blank = spawnSync('magick', [path.join(dir, png), '-format', '%[fx:standard_deviation]', 'info:'], { encoding: 'utf8' })
+        if (blank.status === 0 && Number(blank.stdout) === 0) return { config: c.id, status: 'blank', png, reason: 'the screenshot is one colour — that display is off (wrong posture?); not checked' }
+        const appEl = va.flattenAx(tree).find((e) => e.role === 'AXApplication')
+        if (appEl && appEl.frame && Math.abs(appEl.frame.width - (c.app_width || c.width)) > 2) {
+          return { config: c.id, status: 'mismatch', png, window: { width: appEl.frame.width, height: appEl.frame.height }, reason: `the app window is ${appEl.frame.width}×${appEl.frame.height} pt, the configuration is ${c.width}×${c.height} — the device is in another posture or display; not checked` }
+        }
+        const report = va.checkAppTree(tree, c)
+        // Frames in another coordinate space (seen on the Duo 27.1 runtime: rotated) put most controls outside
+        // the window; that is the tool, not the app.
+        const outside = report.issues.filter((i) => i.check === 'offscreen').length
+        if (report.controls >= 3 && outside / report.controls > 0.3) {
+          return { config: c.id, status: 'mismatch', png, reason: `${outside} of ${report.controls} controls lie outside the ${report.window.width}×${report.window.height} window — the accessibility frames are in another coordinate space; not checked, visual review only` }
+        }
+        const v = va.configVerdict(report)
+        return { config: c.id, status: v.status === 'pass' ? 'checked: pass' : 'checked: fail', png, report, evidence: 'simulator capture + axe accessibility tree (not a physical device)' }
+      })
+      const visualFile = path.join(dir, `adaptive-${stage}.visual.json`)
+      const visual = fs.existsSync(visualFile) ? readJson(visualFile) : []
+      for (const r of rows) r.visual = visual.filter((v) => v.config === r.config)
+      fs.writeFileSync(path.join(dir, `adaptive-${stage}.json`), JSON.stringify({ stage, at: new Date().toISOString(), rows }, null, 2) + '\n')
+      for (const r of rows) out(`${r.config.padEnd(15)} ${r.status.padEnd(15)} ${r.report ? `${r.report.issues.length} issue(s): ${[...new Set(r.report.issues.map((i) => i.check))].join(', ')}` : r.reason || ''}`)
+      return 0
+    }
+    // ---------- design skills (vd-skills.mjs) ----------
+    case 'skills': {
+      const sub = args.shift()
+      const reg = vs.loadRegistry()
+      if (sub === 'list' || sub === 'status') {
+        for (const s of reg.skills) {
+          const st = vs.cacheStatus(s)
+          out(`${s.id.padEnd(32)} ${s.license.spdx.padEnd(26)} ${(s.baseline ? 'baseline' : s.domains.join(',')).padEnd(28)} ${s.stages.join(',').padEnd(34)} cache:${st.status}`)
+        }
+        return 0
+      }
+      if (sub === 'sync') {
+        const record = boolFlag(args, '--record')
+        const ids = args.length ? args : null
+        let bad = 0
+        for (const s of reg.skills) {
+          if (ids && !ids.includes(s.id)) continue
+          try {
+            const r = vs.syncSkill(s, { record })
+            out(`${s.id}: ${r.files} file(s) → ${r.dir}${record ? `  digest ${r.digest}` : ''}`)
+          } catch (e) {
+            if (!(e instanceof vd.VdError)) throw e
+            bad++
+            out(`${s.id}: FAILED — ${e.message}`)
+          }
+        }
+        return bad ? 1 : 0
+      }
+      if (sub === 'select') {
+        const domains = (flag(args, '--domains') || '').split(',').filter(Boolean)
+        const stage = flag(args, '--stage') || 'tournament'
+        const sel = vs.select(reg, { domains, stage })
+        out(`domains: ${sel.domains.join(', ')} · stage ${stage} · ${Math.round(sel.bytes / 1024)} KB`)
+        for (const it of sel.items) out(`  ${it.id}: ${it.files.join(', ')}`)
+        for (const d of sel.dropped) out(`  left out ${d.skill}/${d.file} — covered by ${d.because}`)
+        return 0
+      }
+      if (sub === 'domains') {
+        const screen = args[0]
+        const inv = readJson(flag(args, '--inventory') || path.join(repoRoot(), '.ui-review', 'inventory.json'))
+        const s = inv.screens.find((x) => x.id === screen)
+        if (!s) throw new vd.VdError(`no screen ${screen} in the inventory`, 64)
+        out(vs.domainsForScreen(s).join(','))
+        return 0
+      }
+      if (sub === 'install') {
+        const providers = (flag(args, '--providers') || 'claude,codex,gemini').split(',').filter(Boolean)
+        const dryRun = boolFlag(args, '--dry-run')
+        for (const r of vs.installNative(reg, { providers, ids: args.length ? args : null, dryRun })) out(`${r.provider.padEnd(7)} ${r.id.padEnd(32)} ${r.result}  (${r.target})`)
+        return 0
+      }
+      throw new vd.VdError('usage: vd.mjs skills list|sync [--record] [ID…]|select --domains a,b [--stage S]|domains SCREEN|install [--providers …] [--dry-run] [ID…]', 64)
+    }
     default:
-      process.stderr.write(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 30).map((l) => l.replace(/^\/\/ ?/, '')).join('\n') + '\n')
+      process.stderr.write(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 58).map((l) => l.replace(/^\/\/ ?/, '')).join('\n') + '\n')
       return 64
   }
 }

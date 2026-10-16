@@ -1,0 +1,103 @@
+# Дизайн-скиллы (SwiftUI и дизайн Apple) для Visual Design Studio
+
+Сторонние скиллы, которые получают Claude, Codex и Gemini — в турнире через бриф, в обычной работе через
+родной загрузчик скиллов каждого вендора. Реестр — `design-skills/registry.json`, код — `ui-review/vd-skills.mjs`,
+команды — `vd.mjs skills …`. Подбор сделан 16.10.2026 по аудиту пяти репозиториев (ниже); решение владельца
+о наборе и лицензии — там же.
+
+## Что стоит
+
+| Скилл | Источник @ коммит | Лицензия | Домены | Стадии | Изменение при установке |
+|---|---|---|---|---|---|
+| swiftui-expert-skill | AvdLee/SwiftUI-Agent-Skill @ b24e68a (принят с 25.09) | MIT | база: swiftui, layout, sheets | все | — |
+| hig | Prisma-Labs-Dev/apple-skills @ ccc8976 (принят) | MIT | platform | implement, review, validate | — |
+| guide-swiftui-performance-audit | Prisma-Labs-Dev/apple-skills @ ccc8976 (принят) | MIT | performance | implement, validate | — |
+| ios-accessibility | dpearson2699/swift-ios-skills @ 8d90fd1 (принят) | PolyForm Perimeter 1.0.0 | база: accessibility | все | — |
+| swiftui-iphone-duo | FloWritesCode/fwc-swiftui-skills @ c2454e6 (принят) | MIT | foldables | все | — |
+| typography | rshankras/claude-code-apple-skills @ 9ffb831 | MIT | база: typography | все | убран `allowed-tools` (Write, Edit) |
+| animation-patterns | rshankras @ 9ffb831 | MIT | motion | все | убран `allowed-tools` |
+| ui-prototyping | rshankras @ 9ffb831 | MIT | prototyping | implement | убран `allowed-tools` (Bash, Write) |
+| swiftui-gestures | dpearson2699 @ 8d90fd1 | PolyForm Perimeter 1.0.0 | gestures | все | — |
+| photokit | dpearson2699 @ 8d90fd1 | PolyForm Perimeter 1.0.0 | photography | все | — |
+| mapkit | dpearson2699 @ 8d90fd1 | PolyForm Perimeter 1.0.0 | maps | tournament, implement, review | — |
+| liquid-glass | heyparsadev/liquid-glass-skill @ 443af09 | MIT | liquid-glass, sheets | все | скрипт-линтер не копируется |
+
+| adaptive-ui | agent-collab-kit (`skills/adaptive-ui`, вид источника `kit`) | кит | база: adaptive | все | — |
+| iphone-duo-adaptive-layout | mirzaaghazadeh/iphone-duo-skills @ 42c24f2 | MIT | база: foldables | все | — |
+| iphone-duo-dual-pane-patterns | mirzaaghazadeh @ 42c24f2 | MIT | база: foldables | все | — |
+| iphone-duo-vertical-bars | mirzaaghazadeh @ 42c24f2 | MIT | база: foldables | все | — |
+
+Добавлено 16.10.2026 по задаче Adaptive UI (`docs/adaptive-ui.md`): база теперь swiftui, typography, accessibility,
+**adaptive, foldables** — поддержка Duo обязательна. API Duo из чужих скиллов сверены с SDK 27.1; у них нет
+гейтинга под релизный 27.0 — его даёт `adaptive-ui`. Не взяты: ZHUOLIN0928/swiftui-interface-design-skill (процесс и
+вкус, ~10 строк про адаптив, путь к скрипту `~/.codex`), остальные 8 скиллов mirzaaghazadeh (камера, игры,
+кроссплатформенные; readiness, design-review, hinge-and-scenes перекрываются с swiftui-iphone-duo), dpearson
+swiftui-layout-components (уже у AvdLee).
+
+«Принят» — копия, поставленная вручную 25.09 в `~/.claude*/skills`, теперь с записанным digest; её файлы не
+меняются, установка лишь узнаёт их («present: identical copy installed earlier»).
+
+**Не взяты:** twostraws/swiftui-pro (узкий чеклист ревью; правила «view model по умолчанию», «один тип на файл»
+спорят с AvdLee и практикой проекта); heyimjames/ios-design-skills (вкусовые догмы с обязательным форматом и
+точными значениями — спорят с «Atlas Glass: не переделывать, расширять», до iOS 27); dpearson swiftui-animation
+(дубль animation-patterns), swiftui-navigation (нет `presentationDetents` — не ответ про шторки); rshankras
+liquid-glass (heyparsadev глубже и свежее); дубли производительности, data-flow, accessibility-audit, ui-review
+(последний ещё и совпадает по имени со скиллом кита). Шторок с детентами нет ни в одном репозитории — их
+закрывают `swiftui-expert-skill/references/sheet-navigation-patterns.md` и `liquid-glass/patterns/glass-modal-sheet.md`.
+
+## Безопасность
+
+Аудит 16.10.2026 — три разведчика, только чтение, ничего не запускалось. Вредоносного нет. Принятые меры:
+скрипты (`scripts/`, линтеры, сборщики, установщики `install.sh`, `npx skills add`), `evals/`, `AGENTS.md`,
+`.mcp.json` (бинарь `tessl`) не копируются; ключ фронтматтера `allowed-tools` (выдача инструментов без
+вопроса, у typography — Write/Edit, у ui-prototyping — Bash/Write) удаляется — единственная правка чужого текста;
+каждый скилл закреплён на коммите и на digest файлов, и `sync` отказывает, если файлы изменились («re-audit
+before updating the registry»). Конкуренты турнира читают пакет только для чтения, как и весь бриф.
+
+## Лицензия PolyForm Perimeter (dpearson2699)
+
+Владелец согласился 16.10.2026: использовать для своей работы, передавать фрагменты Codex и Gemini в брифе —
+с уведомлением. Рядом с каждой копией лежит `NOTICE.design-skills` (Required Notice + ссылка на лицензию), то же
+уведомление — в `brief/skills/INDEX.md`. Не публиковать кит как «набор скиллов» и не продавать скиллы — это
+запрещённая лицензией конкуренция.
+
+## Как подгружается — по задаче, а не всё сразу
+
+- **Домены** экрана: `vd.mjs skills domains <screen>` (слова инвентаря: карта, фото, шторка, плейбэк, жесты,
+  стекло, сетки; складной телефон в устройствах) или явно `--domains a,b`. База — swiftui, typography,
+  accessibility — всегда.
+- **Выбор:** `vd.mjs skills select --domains … [--stage tournament|implement|review|validate]` — один список
+  файлов без дублей. `supersedes` снимает перекрытия: справка AvdLee про стекло уступает liquid-glass,
+  про анимацию — animation-patterns, про картинки — photokit, про Duo — swiftui-iphone-duo; снятое видно в
+  выводе и в индексе. Бюджет 400 КБ — превышение отказывает, а не обрезает (иначе конкуренты прочли бы разное).
+- **Турнир:** `vd.mjs brief … [--domains auto|a,b|none]` кладёт выбранные файлы в `brief/skills/` с `INDEX.md`
+  (приоритет «проект > HIG > скилл», лицензии, что снято). Пакет внутри отпечатка брифа — одинаков у всех
+  трёх конкурентов, независимость и перекрёстное ревью не меняются. Каждый ответ называет опору в `skills_used`;
+  `tournament.json` хранит у участника `skills`: `declared`, `unknown` (названные файлы, которых нет в пакете),
+  `read_in_log` (файлы пакета, видимые в логе агента — у Claude это поток его Read, у Codex — команды).
+- **Обычная работа:** родная установка (`vd.mjs skills install`) — Claude Code `~/.claude/skills` и
+  `~/.claude-account-*/skills`, Codex `~/.agents/skills`, agy `~/.gemini/config/skills`. Каждый загрузчик
+  показывает модели только имена и описания, тело — по необходимости. Для реализации и проверки ведущая
+  сессия берёт `skills select --stage implement --domains …` и активирует названные скиллы.
+
+## Команды
+
+`vd.mjs skills list` · `skills sync [--record] [ID…]` (кэш `~/.agent-collab-kit/design-skills/<id>@<коммит>/`) ·
+`skills select --domains … [--stage …]` · `skills domains <screen>` · `skills install [--providers …] [--dry-run] [ID…]`.
+Env: `VD_SKILLS_REGISTRY`, `VD_SKILLS_CACHE`, `VD_SKILLS_TARGETS` (тесты).
+
+## Обновление и новый скилл
+
+Новый коммит или скилл: клон в пустой каталог → аудит (что даёт, перекрытие, лицензия, скрипты и инструкции на
+сеть/запись/выдачу инструментов) → запись в реестр (источник, `include`/`exclude`, домены, стадии, файлы брифа,
+`supersedes`) → `skills sync <id> --record` → digest в реестр → `skills sync` → `skills install`. Без аудита
+digest не обновляется.
+
+## Проверено 16.10.2026
+
+- Тесты: `node --test tests/test_design_skills.mjs` (реестр, закрепление, отказ при изменённом файле, коммит,
+  а не голова ветки, выбор и снятие дублей, бюджет, индекс и лицензии, установка не поверх чужого, пакет в
+  отпечатке брифа, улики использования); мутации «без снятия дублей» и «без сверки digest» пойманы.
+- Родной загрузчик: Claude (haiku, `--tools Skill`), Codex (luna) и agy (flash-low) перечислили все восемь
+  новых и базовых скиллов по имени.
+- Турнир: см. «Живая проверка» в плане `.claude/plans/2026-10-16-design-skills-integration.md` проекта.

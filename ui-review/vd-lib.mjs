@@ -35,6 +35,21 @@ export const STAGES = Object.freeze([
 ])
 
 export const STAGE_IDS = STAGES.map((s) => s.id)
+
+// A run's mode picks its stage graph. `studio` (the table above) is the default and every run made before
+// modes existed is one; other modes register themselves (vd-tournament.mjs: `tournament`). A stage may carry
+// `check(state, runDir, { schemaDir })` → reason string or null, run when it is marked done, and `noSkip`.
+const MODES = new Map([['studio', STAGES]])
+export function registerMode(name, stages) {
+  MODES.set(name, Object.freeze(stages))
+}
+export function stagesFor(state) {
+  const mode = state.mode || 'studio'
+  const stages = MODES.get(mode)
+  if (!stages) throw new VdError(`run mode '${mode}' is not loaded (import vd-tournament.mjs)`, 65)
+  return stages
+}
+export const stageIdsFor = (state) => stagesFor(state).map((s) => s.id)
 export const STATUSES = Object.freeze(['pending', 'running', 'done', 'failed', 'skipped'])
 export const MAX_VALIDATE_ATTEMPTS = 3
 
@@ -47,11 +62,13 @@ export class VdError extends Error {
 
 // ---------- state ----------
 
-export function newState({ runId, screen, now = new Date() }) {
+export function newState({ runId, screen, mode = 'studio', now = new Date() }) {
   const at = now.toISOString()
   const stages = {}
-  for (const s of STAGES) stages[s.id] = { status: 'pending', at: null, note: null, attempts: 0 }
-  return { schema_version: SCHEMA_VERSION, run_id: runId, screen, created_at: at, updated_at: at, cancelled: null, approval: null, stages, history: [] }
+  for (const s of stagesFor({ mode })) stages[s.id] = { status: 'pending', at: null, note: null, attempts: 0 }
+  const state = { schema_version: SCHEMA_VERSION, run_id: runId, screen, created_at: at, updated_at: at, cancelled: null, approval: null, stages, history: [] }
+  if (mode !== 'studio') state.mode = mode
+  return state
 }
 
 export function readState(runDir) {
@@ -158,8 +175,9 @@ export function loadSchema(schemaDir, name) {
 // Why `stage` cannot move to `status` now, or null if it can. `approvalCheck` is the result of
 // checkApproval() — passed in so this stays pure and the caller decides where approvals live.
 export function transitionBlocker(state, runDir, stageId, status, { schemaDir, approvalCheck } = {}) {
-  const stage = STAGES.find((s) => s.id === stageId)
-  if (!stage) return `unknown stage '${stageId}' (stages: ${STAGE_IDS.join(', ')})`
+  const stages = stagesFor(state)
+  const stage = stages.find((s) => s.id === stageId)
+  if (!stage) return `unknown stage '${stageId}' (stages: ${stages.map((s) => s.id).join(', ')})`
   if (!STATUSES.includes(status)) return `unknown status '${status}' (${STATUSES.join(', ')})`
   if (state.cancelled) return `run cancelled at ${state.cancelled.at}: ${state.cancelled.reason}`
   if (status === 'pending') return null
@@ -169,7 +187,7 @@ export function transitionBlocker(state, runDir, stageId, status, { schemaDir, a
   }
   // Validation is not optional once something was implemented: skipping it would make `report` reachable
   // without ever comparing the result with the approved concept.
-  if (status === 'skipped' && (stage.gate === 'approval' || stageId === 'capture' || stageId === 'validate')) return `stage '${stageId}' cannot be skipped`
+  if (status === 'skipped' && (stage.gate === 'approval' || stage.noSkip || stageId === 'capture' || stageId === 'validate')) return `stage '${stageId}' cannot be skipped`
   if (stage.gate === 'approval' && (status === 'running' || status === 'done')) {
     if (!approvalCheck) return `stage '${stageId}' needs an approval check`
     if (!approvalCheck.ok) return `approval gate closed: ${approvalCheck.reason}`
@@ -198,6 +216,10 @@ export function transitionBlocker(state, runDir, stageId, status, { schemaDir, a
         return `spec.json is for concept ${spec.concept_id}@v${spec.concept_version}, the approval is for ${a ? `${a.concept}@v${a.version}` : 'nothing'}`
       }
     }
+    if (stage.check) {
+      const why = stage.check(state, runDir, { schemaDir })
+      if (why) return why
+    }
     if (stageId === 'validate') {
       const verdict = validationVerdict(JSON.parse(fs.readFileSync(path.join(runDir, 'validate.json'), 'utf8')))
       if (!verdict.pass) return `validate.json has ${verdict.blocking.length} blocking mismatch(es) — fix and re-run, or escalate after ${MAX_VALIDATE_ATTEMPTS} attempts`
@@ -215,15 +237,16 @@ export function applyTransition(state, stageId, status, { note = null, now = new
   state.history.push({ at: s.at, stage: stageId, status, note })
   // A stage re-opened after later stages ran invalidates them: their inputs changed.
   if (status === 'running' || status === 'pending') {
-    const idx = STAGE_IDS.indexOf(stageId)
-    for (const later of STAGE_IDS.slice(idx + 1)) {
+    const ids = stageIdsFor(state)
+    const idx = ids.indexOf(stageId)
+    for (const later of ids.slice(idx + 1)) {
       if (state.stages[later].status === 'done' || state.stages[later].status === 'running') {
         state.stages[later].status = 'pending'
         state.stages[later].note = `re-opened because ${stageId} re-ran`
       }
     }
     // Re-running anything up to and including the concepts invalidates the approval: it was for other pixels.
-    if (idx <= STAGE_IDS.indexOf('review') && state.approval) {
+    if (idx <= ids.indexOf('review') && state.approval) {
       state.history.push({ at: s.at, stage: 'approval', status: 'pending', note: `approval of ${state.approval.concept}@v${state.approval.version} dropped: ${stageId} re-ran` })
       state.approval = null
     }
@@ -234,7 +257,7 @@ export function applyTransition(state, stageId, status, { note = null, now = new
 // The first stage that is not done or skipped — where `resume` continues.
 export function nextStage(state) {
   if (state.cancelled) return null
-  for (const id of STAGE_IDS) {
+  for (const id of stageIdsFor(state)) {
     const st = state.stages[id].status
     if (st !== 'done' && st !== 'skipped') return { id, status: st, attempts: state.stages[id].attempts }
   }
@@ -250,14 +273,14 @@ export function sha256File(file) {
 // The files a concept is made of, in a fixed order. The fingerprint covers all of them, so the owner
 // approves exactly what they saw.
 export function conceptFiles(runDir, concept) {
-  return [concept.codex_image, concept.html, concept.html_image, concept.merge_spec]
+  return [concept.codex_image, concept.html, concept.html_image, concept.merge_spec, concept.spec_file, concept.adaptive_file]
     .filter((f) => typeof f === 'string' && f.length)
     .map((f) => (path.isAbsolute(f) ? f : path.join(runDir, f)))
 }
 
 // The words the owner read next to the pixels. Dropping a behaviour change after the grant must close
 // the gate just like redrawing the image does.
-const conceptWords = (c) => JSON.stringify([c.id, c.name, c.direction, c.changes || [], c.preserved || [], c.behaviour_changes || []])
+const conceptWords = (c) => JSON.stringify([c.id, c.name, c.direction, c.changes || [], c.preserved || [], c.behaviour_changes || [], ...(c.adaptive_note ? [c.adaptive_note] : [])])
 
 export function conceptFingerprint(runDir, concept) {
   const files = conceptFiles(runDir, concept)
@@ -280,7 +303,7 @@ export function readConcepts(runDir) {
 // The approval request text. It is the collab approval's action summary verbatim — the journal
 // fingerprints the action, so the text recorded here and the text the owner approved must be equal.
 export function approvalSummary(state, concept, fingerprint) {
-  return `visual-design: implement concept ${concept.id}@v${concept.version} (${concept.name}) of run ${state.run_id} — artifacts sha256:${fingerprint.slice(0, 16)}`
+  return `visual-design: implement concept ${concept.id}@v${concept.version} (${concept.name}) of run ${state.run_id} — artifacts sha256:${fingerprint.slice(0, 16)}${concept.adaptive_note ? ` — ${concept.adaptive_note}` : ''}`
 }
 
 export function recordApprovalRequest(state, runDir, conceptId, { now = new Date() } = {}) {
@@ -288,6 +311,19 @@ export function recordApprovalRequest(state, runDir, conceptId, { now = new Date
   const concept = concepts.concepts.find((c) => c.id === conceptId)
   if (!concept) throw new VdError(`no concept '${conceptId}' in concepts.json (have: ${concepts.concepts.map((c) => c.id).join(', ')})`, 64)
   if (state.stages.review.status !== 'done') throw new VdError('the review stage (preview.html shown to the owner) is not done yet')
+  // Adaptive checks are mandatory: a concept whose mandatory configurations fail is not offered for approval
+  // unless the owner accepted the failures as documented exceptions (vd.mjs adaptive-accept).
+  if (concept.source && !concept.adaptive_file && !/^adaptive: waived by the owner/.test(concept.adaptive_note || '')) {
+    throw new VdError(`concept ${concept.id} has no adaptive verdict and no owner waiver — a tournament brief needs a device matrix (or --adaptive-waiver)`, 1)
+  }
+  if (concept.adaptive_file) {
+    const f = path.join(runDir, concept.adaptive_file)
+    const a = fs.existsSync(f) ? JSON.parse(fs.readFileSync(f, 'utf8')) : null
+    if (!a || !a.verdict || !a.verdict.pass) {
+      const why = !a ? 'no adaptive verdict' : a.verdict.spec_missing ? 'no adaptive specification' : `fails in ${a.verdict.failing.join(', ')}`
+      throw new VdError(`concept ${concept.id}@v${concept.version} ${why} — fix it in a refinement round, or the owner accepts the exceptions (vd.mjs adaptive-accept RUN ${concept.id} <config>/<check>… "<owner's words>")`, 1)
+    }
+  }
   const fingerprint = conceptFingerprint(runDir, concept)
   state.approval = {
     concept: concept.id,
@@ -314,6 +350,7 @@ export function checkApproval(state, runDir, approvalsDir) {
   const a = state.approval
   if (!a) return { ok: false, reason: 'no approval requested for this run (vd.mjs approval-request <run> <concept>)' }
   if (!a.approval_id) return { ok: false, reason: 'the approval request is not linked to a collab approval yet (vd.mjs approval-link <run> <apr_id>)' }
+  if ((state.revoked_approvals || []).includes(a.approval_id)) return { ok: false, reason: `collab approval ${a.approval_id} was revoked for this run — ask for a new one` }
   const file = path.join(approvalsDir, `${a.approval_id}.json`)
   if (!fs.existsSync(file)) return { ok: false, reason: `collab approval ${a.approval_id} not found in ${approvalsDir}` }
   const rec = JSON.parse(fs.readFileSync(file, 'utf8'))
@@ -379,6 +416,93 @@ export function mergeAudits(runDir, { runId, sources }) {
   return merged
 }
 
+// ---------- refinements ----------
+
+// The critics that judge concepts with refinements (gemini.sh refine, codex.sh refine), in display order.
+export const REFINE_SOURCES = Object.freeze(['gemini', 'codex'])
+export const ACCEPTED_FILE = 'refinements-accepted.json'
+
+// Every critic's refine-<src>.json, validated; a failed or invalid one is reported, not dropped.
+export function readRefines(runDir, schemaDir) {
+  const schema = loadSchema(schemaDir, 'refine.schema.json')
+  const out = {}
+  for (const src of REFINE_SOURCES) {
+    const file = path.join(runDir, `refine-${src}.json`)
+    const failFile = path.join(runDir, `refine-${src}.failed`)
+    if (fs.existsSync(file)) {
+      let data
+      try {
+        data = JSON.parse(fs.readFileSync(file, 'utf8'))
+      } catch (e) {
+        out[src] = { status: 'failed', reason: `refine-${src}.json is not JSON: ${e.message}` }
+        continue
+      }
+      const errors = validateSchema(data, schema)
+      out[src] = errors.length ? { status: 'failed', reason: `refine-${src}.json: ${errors.slice(0, 3).join('; ')}` } : { status: 'ok', ...normalizeRefineIds(data) }
+    } else if (fs.existsSync(failFile)) {
+      out[src] = { status: 'failed', reason: fs.readFileSync(failFile, 'utf8').trim().slice(0, 500) }
+    }
+  }
+  return out
+}
+
+// The prompt lists concepts as `B@v1 (Premium)`; a critic may echo `B@v1` as the id (Codex did on the
+// first pilot). The id is the letter — the version is the concept's, not the critic's.
+const bareId = (id) => String(id).replace(/@v\d+$/, '').trim()
+function normalizeRefineIds(data) {
+  return {
+    ...data,
+    concepts: data.concepts.map((c) => ({ ...c, concept_id: bareId(c.concept_id) })),
+    pick: { ...data.pick, base_concept_id: bareId(data.pick.base_concept_id), borrow: data.pick.borrow.map((b) => ({ ...b, from_concept_id: bareId(b.from_concept_id) })) }
+  }
+}
+
+export function readAccepted(runDir) {
+  const file = path.join(runDir, ACCEPTED_FILE)
+  return fs.existsSync(file) ? JSON.parse(fs.readFileSync(file, 'utf8')) : {}
+}
+
+// Refs are `<source>:<n>` (n-th refinement the source proposed for this concept, 1-based) or `<source>:p<n>`
+// (n-th refinement of the source's pick — only when the pick's base is this concept). `-` clears the list.
+// The accepted list replaces the previous one for the concept, and the refinement's words are copied in:
+// what the owner accepted stays as they read it even if the critic is re-run.
+export function acceptRefinements(runDir, schemaDir, conceptId, refs) {
+  const concepts = readConcepts(runDir)
+  if (!concepts.concepts.some((c) => c.id === conceptId)) throw new VdError(`no concept '${conceptId}' in concepts.json`, 64)
+  const refines = readRefines(runDir, schemaDir)
+  const list = []
+  for (const ref of refs) {
+    const m = /^([a-z]+):(p?)([1-9][0-9]*)$/.exec(ref)
+    if (!m) throw new VdError(`refinement ref '${ref}' must be <source>:<n> or <source>:p<n>`, 64)
+    const [, src, inPick, nStr] = m
+    const data = refines[src]
+    if (!data) throw new VdError(`no refine-${src}.json in the run (sources: ${REFINE_SOURCES.join(', ')})`, 64)
+    if (data.status !== 'ok') throw new VdError(`refine-${src} failed: ${data.reason}`, 65)
+    let pool
+    if (inPick) {
+      if (data.pick.base_concept_id !== conceptId) throw new VdError(`${src}'s pick is ${data.pick.base_concept_id}, not ${conceptId}: ${ref} does not refine ${conceptId}`, 64)
+      pool = data.pick.refinements
+    } else {
+      const entry = data.concepts.find((c) => c.concept_id === conceptId)
+      if (!entry) throw new VdError(`${src} did not judge concept ${conceptId}`, 64)
+      pool = entry.refinements
+    }
+    const r = pool[Number(nStr) - 1]
+    if (!r) throw new VdError(`${ref}: ${src} has ${pool.length} refinement(s) there`, 64)
+    if (!list.some((x) => x.ref === ref)) list.push({ ref, source: src, element: r.element, change: r.change, why: r.why, finding_ids: r.finding_ids, behaviour_change: r.behaviour_change })
+  }
+  const accepted = readAccepted(runDir)
+  if (list.length) accepted[conceptId] = list
+  else delete accepted[conceptId]
+  fs.writeFileSync(path.join(runDir, ACCEPTED_FILE), JSON.stringify(accepted, null, 2) + '\n')
+  return list
+}
+
+// How an accepted refinement reads inside the concept. It joins `changes` (and `behaviour_changes` when it
+// changes behaviour), which the fingerprint covers: accepting one makes a new version, and an approval of
+// the concept without it no longer opens the gate.
+export const refinementLine = (r) => `REFINE (${r.source}): ${r.element} — ${r.change}`
+
 // ---------- validation verdict ----------
 
 // Blocking: blocker/major findings whose class is not an expected dynamic difference.
@@ -399,13 +523,16 @@ const rel = (runDir, f) => (f ? (path.isAbsolute(f) ? path.relative(runDir, f) :
 
 // `conceptState` — the captured state the concepts depict; the page opens on it so "now" and the concepts
 // compare like with like.
-export function buildPreview(runDir, state, { device = { width: 440, height: 956 }, conceptState = null } = {}) {
+export function buildPreview(runDir, state, { device = { width: 440, height: 956 }, conceptState = null, schemaDir = null, tournament = null, adaptive = null } = {}) {
   const baselines = matchOutputs(runDir, 'baseline-*.png')
   const afters = matchOutputs(runDir, 'after-*.png')
   const audit = fs.existsSync(path.join(runDir, 'audit.json')) ? JSON.parse(fs.readFileSync(path.join(runDir, 'audit.json'), 'utf8')) : { sources: [], findings: [] }
   const concepts = fs.existsSync(path.join(runDir, 'concepts.json')) ? JSON.parse(fs.readFileSync(path.join(runDir, 'concepts.json'), 'utf8')) : { concepts: [] }
   const evaluate = fs.existsSync(path.join(runDir, 'evaluate.json')) ? JSON.parse(fs.readFileSync(path.join(runDir, 'evaluate.json'), 'utf8')) : null
   const parts = concepts.parts || ['typography', 'color', 'cards', 'sheet', 'overlays', 'motion']
+  // Critics' refinements (refine-<src>.json) and the ones the owner accepted; shown under each concept.
+  const refines = schemaDir ? readRefines(runDir, schemaDir) : {}
+  const accepted = readAccepted(runDir)
   const stateName = (f) => f.replace(/^(baseline|after)-/, '').replace(/\.png$/, '')
   const data = {
     run_id: state.run_id,
@@ -432,7 +559,11 @@ export function buildPreview(runDir, state, { device = { width: 440, height: 956
     recommendation: evaluate ? evaluate.recommendation || null : null,
     parts,
     approval: state.approval,
-    concept_state: conceptState
+    concept_state: conceptState,
+    refines,
+    accepted,
+    tournament,
+    adaptive
   }
   // The data is embedded as JSON in a <script type="application/json"> block: `<` is escaped so no string
   // in it can close the tag. The page is static — it writes nothing; decisions leave it as a command the
@@ -477,7 +608,19 @@ section{margin:18px 0}
 </header>
 <main>
   <section><div class="row" id="compare"></div></section>
+  <section id="asec" hidden><h2>Device Matrix — адаптивность по конфигурациям</h2>
+    <p class="meta">Концепции — HTML-рендер общим браузером в каждой конфигурации и измерение раскладки (не устройство). «Приложение» — снимок и дерево доступности с симулятора (не телефон). Статусы: pass · fail · accepted (исключение владельца) · missing · manual (нужен владелец) · unverified (нет инструмента) · n/a (продукт не поддерживает).</p>
+    <div style="overflow-x:auto"><table id="amatrix"></table></div><div id="adetail"></div><pre id="acmd"></pre></section>
+  <section id="tsec" hidden><h2>Турнир</h2>
+    <div id="tcomp"></div>
+    <h3>Раунды конкурентов</h3><label>Устройство <select id="tdev"></select></label><div id="trounds"></div>
+    <h3>Перекрёстные ревью — кто кого (средний балл 1–10)</h3><div id="tmatrix"></div><div id="treview"></div>
+    <h3>Действия турнира</h3><div id="tact"></div><pre id="tcmd"></pre>
+  </section>
   <section><h2>Оценки Codex</h2><div id="scores"></div></section>
+  <section><h2>Доработки оценщиков</h2>
+    <p>Под каждой концепцией — что предлагают оценщики: оставить, доработать или отбросить, и как именно. Отметьте доработки, которые принимаете: ниже появится команда. Принятые доработки входят в концепцию — у неё растёт версия, одобряется уже она.</p>
+    <div id="refines"></div><pre id="refcmd"></pre></section>
   <section><h2>Находки аудита</h2><div id="sources"></div>
     <label>Тяжесть <select id="sev"><option value="">все</option><option>blocker</option><option>major</option><option>minor</option><option>nit</option></select></label>
     <table id="findings"></table></section>
@@ -524,12 +667,62 @@ function render() {
     const ul = el('ul'); for (const ch of c.changes) ul.append(el('li', { text: ch })); meta.append(ul)
     const auth = Object.entries(c.authors).map(([k, v]) => k + ': ' + v).join(' · ')
     if (auth) meta.append(el('p', { text: 'Авторы: ' + auth }))
+    meta.append(refineBlock(c.id))
     const h = el('h3', { text: c.id + ' — ' + c.name }); h.append(el('span', { class: 'badge', text: 'v' + c.version }))
     if (shown !== kind) h.append(el('span', { class: 'badge', text: shown === 'codex' ? 'картинка Codex' : 'PNG прототипа' }))
     row.append(el('div', { class: 'col' }, h, frame(src, shown === 'html' ? 'html' : 'img'), meta))
   }
   const after = D.afters.find((a) => a.state === st)
   if (after) row.append(el('div', { class: 'col' }, el('h3', { text: 'Реализовано' }), frame(after.file, 'img')))
+}
+const VERDICT = { keep: 'оставить как есть', refine: 'доработать', drop: 'отбросить' }
+const chosen = {}
+for (const [id, list] of Object.entries(D.accepted || {})) chosen[id] = new Set(list.map((r) => r.ref))
+function refLine(r) { return r.element + ' — ' + r.change + (r.why ? ' (' + r.why + ')' : '') + (r.finding_ids && r.finding_ids.length ? ' [' + r.finding_ids.join(', ') + ']' : '') }
+function refItem(id, ref, r) {
+  const li = el('li', r.behaviour_change ? { class: 'warn' } : {})
+  const cb = el('input', { type: 'checkbox' })
+  cb.checked = !!(chosen[id] && chosen[id].has(ref))
+  cb.addEventListener('change', () => { chosen[id] = chosen[id] || new Set(); cb.checked ? chosen[id].add(ref) : chosen[id].delete(ref); refCmd() })
+  li.append(cb, ' ' + ref + ' ' + (r.behaviour_change ? 'МЕНЯЕТ ПОВЕДЕНИЕ: ' : ''), refLine(r))
+  return li
+}
+function refineBlock(id) {
+  const box = el('div')
+  for (const [src, data] of Object.entries(D.refines || {})) {
+    if (data.status !== 'ok') { box.append(el('p', { class: 'warn', text: src + ': оценка не получена — ' + data.reason })); continue }
+    const e = data.concepts.find((x) => x.concept_id === id)
+    if (!e) continue
+    const h = el('p'); h.append(el('b', { text: src + ': ' + (VERDICT[e.verdict] || e.verdict) }))
+    box.append(h)
+    if (e.keep.length) box.append(el('p', { text: 'Оставить: ' + e.keep.join('; ') }))
+    const ul = el('ul')
+    e.refinements.forEach((r, i) => ul.append(refItem(id, src + ':' + (i + 1), r)))
+    if (data.pick.base_concept_id === id) data.pick.refinements.forEach((r, i) => ul.append(refItem(id, src + ':p' + (i + 1), r)))
+    if (ul.childNodes.length) box.append(ul)
+    if (e.notes) box.append(el('p', { text: e.notes }))
+  }
+  const acc = (D.accepted || {})[id]
+  if (acc && acc.length) box.append(el('p', { text: 'Уже принято (входит в v' + (D.concepts.find((c) => c.id === id) || {}).version + '): ' + acc.map((r) => r.ref).join(', ') }))
+  return box
+}
+function refines() {
+  const box = $('#refines'); box.replaceChildren()
+  const entries = Object.entries(D.refines || {})
+  if (!entries.length) { box.textContent = 'нет refine-*.json (gemini.sh refine / codex.sh refine)'; return }
+  for (const [src, data] of entries) {
+    if (data.status !== 'ok') { box.append(el('p', { class: 'warn', text: src + ': ' + data.reason })); continue }
+    const p = data.pick
+    const t = src + ' (' + data.model + ') выбирает ' + p.base_concept_id + (p.refinements.length ? ' + ' + p.refinements.length + ' доработк(и): ' + p.refinements.map((r, i) => 'p' + (i + 1) + ' ' + r.element + ' — ' + r.change).join('; ') : '') +
+      (p.borrow.length ? '. Взять у других: ' + p.borrow.map((b) => b.from_concept_id + ' — ' + b.element).join('; ') : '') + '. ' + p.why
+    box.append(el('p', { text: t }))
+    if (data.risks.length) box.append(el('p', { class: 'warn', text: 'Риски: ' + data.risks.join('; ') }))
+  }
+  refCmd()
+}
+function refCmd() {
+  const lines = Object.entries(chosen).map(([id, set]) => '/visual-design refine-accept ' + D.run_id + ' ' + id + ' ' + (set.size ? [...set].join(',') : '-'))
+  $('#refcmd').textContent = lines.length ? lines.join('\\n') + '\\n\\nСкопируйте это в чат ведущей сессии.' : ''
 }
 function findings() {
   const sev = $('#sev').value, st = $('#state').value, t = $('#findings')
@@ -565,10 +758,129 @@ function cmd(what) {
   const fb = $('#fb').value.trim()
   $('#cmd').textContent = '/visual-design ' + what + ' ' + D.run_id + (fb ? '\\nОтзыв: ' + fb : '') + '\\n\\nСкопируйте это в чат ведущей сессии.'
 }
+const T = D.tournament
+const ST_RU = { ok: 'готово', sealed: 'запечатано', running: 'идёт', failed: 'ошибка', unavailable: 'недоступен', pending: 'ждёт' }
+function tcmd(c) { $('#tcmd').textContent = '/visual-design ' + c + '\\n\\nСкопируйте это в чат ведущей сессии.' }
+function tournament() {
+  if (!T) return
+  $('#tsec').hidden = false
+  const comp = $('#tcomp'); comp.replaceChildren()
+  const phases = Object.keys(T.phases)
+  const tbl = el('table'); tbl.append(el('tr', {}, el('th', { text: 'Конкурент' }), el('th', { text: 'Буква' }), el('th', { text: 'Показан раунд' }), ...phases.map((p) => el('th', { text: p }))))
+  for (const c of T.competitors) {
+    tbl.append(el('tr', {}, el('td', { text: c.agent }), el('td', { text: c.letter }), el('td', { text: c.current || '—' }), ...phases.map((p) => {
+      const s = c.statuses[p]; if (!s) return el('td', { text: '' })
+      const td = el('td', { class: s.status === 'ok' ? '' : 'warn', text: (ST_RU[s.status] || s.status) + (s.model ? ' · ' + s.model : '') + (s.reason ? ' — ' + s.reason : '') })
+      if (s.isolation && s.isolation.hits.length) td.append(el('div', { class: 'warn', text: '⚠ изоляция: ' + s.isolation.hits.join(', ') }))
+      return td
+    })))
+  }
+  comp.append(tbl, el('p', { class: 'meta', text: 'Бриф sha256:' + String(T.brief_sha256).slice(0, 16) + ' — одинаковый для всех конкурентов.' + (T.extra_rounds.length ? ' Доп. раунды: ' + T.extra_rounds.map((r) => r.round + ' («' + r.words + '»)').join(', ') : '') }))
+  const dev = $('#tdev'); if (!dev.options.length) T.devices.forEach((d, i) => dev.append(el('option', { value: String(i), text: d.name + ' ' + d.width + '×' + d.height })))
+  const di = Number(dev.value || 0), dv = T.devices[di] || T.devices[0], sc = Number($('#scale').value)
+  const box = $('#trounds'); box.replaceChildren()
+  for (const c of T.competitors) {
+    const row = el('div', { class: 'row' })
+    for (const r of c.rounds) {
+      const col = el('div', { class: 'col' })
+      const h = el('h3', { text: c.agent + ' · ' + r.round + (r.round === c.current ? ' (показан)' : '') }); col.append(h)
+      const png = di === 0 ? r.png : (r.pngs.find((p) => p.includes('concept.' + dv.name.replace(/[^A-Za-z0-9-]/g, '-') + '.png')) || r.png)
+      const img = el('img', { src: png, alt: '', style: 'width:' + dv.width * sc + 'px;height:' + dv.height * sc + 'px;object-fit:contain;display:block;border-radius:10px;background:#000;cursor:zoom-in' })
+      img.addEventListener('click', () => { $('#zoom img').src = png; $('#zoom').style.display = 'block' })
+      col.append(img)
+      const meta = el('div', { class: 'meta', style: '--w:' + dv.width * sc + 'px' })
+      if (r.concept) {
+        meta.append(el('p', {}, el('b', { text: r.concept.name + ': ' }), r.concept.direction))
+        if (r.concept.behaviour_changes.length) meta.append(el('p', { class: 'warn', text: 'Меняет поведение: ' + r.concept.behaviour_changes.join('; ') }))
+        const ul = el('ul'); for (const x of r.concept.rationale) ul.append(el('li', { text: x })); meta.append(ul)
+        if (r.concept.risks.length) meta.append(el('p', { text: 'Риски реализации: ' + r.concept.risks.join('; ') }))
+      }
+      if (r.response && (r.response.change_summary.length || r.response.adopted.length || r.response.rejected.length)) {
+        if (r.response.change_summary.length) { meta.append(el('p', { text: 'Что изменилось:' })); const u = el('ul'); for (const x of r.response.change_summary) u.append(el('li', { text: x })); meta.append(u) }
+        if (r.response.adopted.length) { meta.append(el('p', { text: 'Принято из ревью:' })); const u = el('ul'); for (const x of r.response.adopted) u.append(el('li', { text: x.from + ': ' + x.point + ' → ' + x.detail })); meta.append(u) }
+        if (r.response.rejected.length) { meta.append(el('p', { text: 'Отклонено:' })); const u = el('ul'); for (const x of r.response.rejected) u.append(el('li', { text: x.from + ': ' + x.point + ' — ' + x.detail })); meta.append(u) }
+      }
+      if (r.round !== c.current) { const b = el('button', { text: 'показать этот раунд' }); b.addEventListener('click', () => tcmd('pick ' + D.run_id + ' ' + c.agent + ' ' + r.round)); meta.append(b) }
+      col.append(meta); row.append(col)
+    }
+    if (c.rounds.length) box.append(row)
+  }
+  const authors = [...new Set(T.reviews.map((r) => r.author + ' ' + r.round))]
+  const reviewers = [...new Set(T.reviews.map((r) => r.reviewer))]
+  const mx = el('table'); mx.append(el('tr', {}, el('th', { text: 'ревьюер \\\\ концепция' }), ...authors.map((a) => el('th', { text: a }))))
+  for (const rv of reviewers) mx.append(el('tr', {}, el('td', { text: rv }), ...authors.map((a) => {
+    const r = T.reviews.find((x) => x.reviewer === rv && x.author + ' ' + x.round === a)
+    if (!r) return el('td', { text: rv === a.split(' ')[0] ? '— (своё не ревьюит)' : '' })
+    const b = el('button', { text: String(r.average) + ' · ' + r.confidence }); b.addEventListener('click', () => showReview(r)); return el('td', {}, b)
+  })))
+  $('#tmatrix').replaceChildren(T.reviews.length ? mx : el('p', { text: 'ревью ещё не собраны' }))
+  const act = $('#tact'); act.replaceChildren()
+  const rb = el('button', { text: 'ещё один раунд доработки' }); rb.addEventListener('click', () => { const fb = $('#fb').value.trim(); tcmd('request-round ' + D.run_id + ' ' + (T.extra_rounds.length + 2) + ' ' + (fb || '<почему этот раунд стоит своих вызовов>')) })
+  const hb = el('select'); for (const c of T.competitors.filter((x) => x.agent !== 'hybrid' && x.current)) hb.append(el('option', { value: c.agent, text: 'гибрид строит ' + c.agent }))
+  const hbtn = el('button', { text: 'гибрид из выбранных частей (раздел «Решение»)' }); hbtn.addEventListener('click', () => tcmd('hybrid ' + D.run_id + ' --author ' + hb.value + ' (сначала combine из раздела «Решение»)'))
+  const rv = el('button', { text: 'отозвать одобрение' }); rv.addEventListener('click', () => tcmd('approval-revoke ' + D.run_id + ' <причина>'))
+  act.append(rb, ' ', hb, ' ', hbtn, ' ', rv)
+}
+function showReview(r) {
+  const box = $('#treview'); box.replaceChildren(el('h4', { text: r.reviewer + ' о ' + r.author + ' (' + r.round + ', ' + r.model + ')' }), el('p', { text: r.summary }))
+  const list = (title, xs, f) => { if (!xs.length) return; box.append(el('p', {}, el('b', { text: title }))); const u = el('ul'); for (const x of xs) u.append(el('li', { text: f(x) })); box.append(u) }
+  list('Сильные стороны', r.strengths, (x) => x)
+  list('Слабые стороны', r.weaknesses, (x) => '[' + x.severity + '] ' + x.issue + ' — ' + x.evidence)
+  list('Предложения', r.improvements, (x) => '[' + x.priority + '] ' + x.element + ': ' + x.change + ' (' + x.why + ')')
+  list('Регрессии UX', r.ux_regressions, (x) => '[' + x.severity + '] ' + x.issue + ' — ' + x.evidence)
+  list('Доступность', r.accessibility, (x) => '[' + x.severity + '] ' + x.issue + ' — ' + x.evidence)
+  list('Риски реализации', r.implementation_risks, (x) => x)
+  box.append(el('p', { class: 'meta', text: Object.entries(r.scores).map(([k, v]) => k + ' ' + v).join(' · ') + ' — файл ' + r.file }))
+}
+$('#tdev').addEventListener('change', tournament)
+const A = D.adaptive
+const ACOL = { pass: '#30d158', accepted: '#64d2ff', fail: '#ff453a', missing: '#ff9f0a', manual: '#ff9f0a', unverified: '#999', 'n/a': '#666' }
+function adaptiveMatrix() {
+  if (!A) return
+  $('#asec').hidden = false
+  const t = $('#amatrix'); t.replaceChildren()
+  const sc = Number($('#scale').value) * 0.5
+  t.append(el('tr', {}, el('th', { text: '' }), ...A.configs.map((c) => { const th = el('th', { text: c.label + ' · ' + c.width + '×' + c.height + (c.mandatory ? '' : ' (рекоменд.)') }); if (c.capture !== 'auto') th.append(el('div', { class: 'meta', text: c.capture + ': ' + (c.capture_reason || '') })); return th })))
+  const cell = (png, status, issues, title) => {
+    const td = el('td', { style: 'vertical-align:top' })
+    td.append(el('div', { text: status || '—', style: 'font-weight:600;color:' + (ACOL[String(status).replace('checked: ', '')] || '#999') }))
+    if (png) { const img = el('img', { src: png, alt: '', style: 'height:' + Math.round(260 * sc / 0.375) + 'px;display:block;border-radius:6px;background:#000;cursor:zoom-in' }); img.addEventListener('click', () => { $('#zoom img').src = png; $('#zoom').style.display = 'block' }); td.append(img) }
+    if (issues && issues.length) td.append(el('div', { class: 'meta', text: issues.map((i) => i.check + (i.element ? ' — ' + i.element : '')).slice(0, 6).join('; ') + (issues.length > 6 ? ' …' : '') }))
+    if (title) td.title = title
+    return td
+  }
+  for (const [id, a] of Object.entries(A.concepts)) {
+    const row = el('tr', {}, el('th', { text: id + (a.note ? ' — ' + a.note : '') }))
+    for (const c of A.configs) {
+      const r = a.verdict ? a.verdict.rows.find((x) => x.config === c.id) : null
+      row.append(r ? cell(a.renders[c.id], r.status, [...r.open, ...r.accepted, ...r.minor]) : cell('', c.capture === 'n/a' ? 'n/a' : 'missing', []))
+    }
+    t.append(row)
+  }
+  for (const app of A.app || []) {
+    const row = el('tr', {}, el('th', { text: 'Приложение сейчас (' + app.stage + ', симулятор)' }))
+    for (const c of A.configs) { const r = app.rows.find((x) => x.config === c.id); row.append(r ? cell(r.png || '', r.status, [...(r.report ? r.report.issues : []), ...(r.visual || []).map((v) => ({ check: 'визуально ' + v.severity, element: v.finding }))], r.reason || r.evidence || '') : cell('', '—', [])) }
+    t.append(row)
+  }
+  const det = $('#adetail'); det.replaceChildren()
+  for (const [id, a] of Object.entries(A.concepts)) {
+    if (!a.spec) continue
+    const s = a.spec
+    det.append(el('h4', { text: id + ' — адаптивные правила' }))
+    const ul = el('ul')
+    for (const [k, v] of [['Основная', s.main_layout], ['Компактная', s.compact_layout], ['Расширенная', s.expanded_layout], ['Шрифт', s.typography_scaling], ['Шторка', s.sheet_adaptation], ['Навигация', s.navigation_adaptation], ['Safe area', s.safe_area], ['Состояние', s.state_preservation], ['Duo сложен', s.foldable && s.foldable.folded], ['Duo раскрыт', s.foldable && s.foldable.unfolded], ['Полураскрыт', s.foldable && s.foldable.half_open], ['Сгиб', s.foldable && s.foldable.hinge_rule]]) if (v) ul.append(el('li', { text: k + ': ' + v }))
+    for (const r of s.rearrangement || []) ul.append(el('li', { text: 'Перестановка: ' + r }))
+    det.append(ul)
+    const rv = (a.reviews || []).filter((x) => x.adaptive_issues && x.adaptive_issues.length)
+    if (rv.length) { const u2 = el('ul'); for (const x of rv) for (const i of x.adaptive_issues) u2.append(el('li', { text: x.reviewer + ' · ' + i.config + ' [' + i.severity + ']: ' + i.issue + ' — ' + i.evidence })); det.append(el('p', { text: 'Замечания ревьюеров по адаптиву:' }), u2) }
+    if (a.verdict && !a.verdict.pass) { const b = el('button', { text: 'принять исключения для ' + id }); b.addEventListener('click', () => { $('#acmd').textContent = '/visual-design adaptive-accept ' + D.run_id + ' ' + id + ' ' + a.verdict.failing.map((f) => f + '/*').join(',') + ' "<ваши слова: почему это допустимо>"\\n\\nСкопируйте это в чат ведущей сессии.' }); det.append(b) }
+  }
+}
+for (const id2 of ['#scale']) $(id2).addEventListener('change', adaptiveMatrix)
 $('#appr').textContent = D.approval ? 'Запрошено одобрение: ' + D.approval.concept + '@v' + D.approval.version + (D.approval.approval_id ? ' (' + D.approval.approval_id + ')' : '') : 'Одобрения нет'
-for (const id of ['#state', '#render', '#scale']) $(id).addEventListener('change', () => { render(); findings() })
+for (const id of ['#state', '#render', '#scale']) $(id).addEventListener('change', () => { render(); findings(); tournament() })
 $('#sev').addEventListener('change', findings)
-render(); findings(); scores(); pick()
+render(); findings(); scores(); refines(); pick(); tournament(); adaptiveMatrix()
 </script></body></html>
 `
 }

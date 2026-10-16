@@ -21,6 +21,16 @@
           "html": { "type": "string", "description": "Run-relative path of the HTML prototype, or empty." },
           "html_image": { "type": "string", "description": "Run-relative path of the PNG rendered from the HTML prototype, or empty." },
           "merge_spec": { "type": "string", "description": "Hybrid only: run-relative path of the merge description (which part from which concept)." },
+          "adaptive_file": { "type": "string", "description": "Tournament with a device matrix: adaptive/<ID>.json (per-configuration checks + owner exceptions); covered by the fingerprint." },
+          "adaptive_note": { "type": "string", "description": "One line of the adaptive verdict; part of the approval text." },
+          "spec_file": { "type": "string", "description": "Tournament only: run-relative path of the competitor's machine-readable concept (tournament-concept.schema.json); covered by the fingerprint." },
+          "source": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": ["agent", "round"],
+            "description": "Tournament only: which competitor and which round this concept is.",
+            "properties": { "agent": { "type": "string" }, "round": { "type": "string", "pattern": "^(r[0-9]+|h[0-9]+)$" }, "rounds": { "type": "array", "items": { "type": "string" } } }
+          },
           "changes": { "type": "array", "items": { "type": "string" } },
           "preserved": { "type": "array", "items": { "type": "string" } },
           "behaviour_changes": { "type": "array", "items": { "type": "string" }, "description": "Anything that changes behaviour or navigation — approved separately, never implied by approving the look." },

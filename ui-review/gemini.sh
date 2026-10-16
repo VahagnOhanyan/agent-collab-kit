@@ -1,14 +1,16 @@
 #!/usr/bin/env bash
 # Gemini stage of the Visual Design Studio workflow (skills/visual-design/SKILL.md).
 #
-#   ui-review/gemini.sh audit RUN_DIR      # visual critique of baseline-*.png → RUN_DIR/audit-gemini.json
+#   ui-review/gemini.sh audit  RUN_DIR     # visual critique of baseline-*.png → RUN_DIR/audit-gemini.json
+#   ui-review/gemini.sh refine RUN_DIR     # judge every concept with refinements ("X, but change it like this")
+#                                          #   → RUN_DIR/refine-gemini.json (refine.schema.json, refine.prompt.md)
 #
 # Gemini runs as the agy custom agent `visual-critic` (gemini/agents/visual-critic.md): view_file,
 # grep_search, find_by_name, list_dir — no shell, no write, no MCP. It sees images through view_file
 # (probed 15.10.2026 on agy with gemini-3.8-flash-low: it read the text and colour of a PNG).
 #
 # The reply is parsed and validated by gemini-parse.mjs. A run that produces no valid JSON writes
-# RUN_DIR/audit-gemini.failed with the reason, which `vd.mjs merge-audit` reports as a failed source.
+# RUN_DIR/<stage>-gemini.failed with the reason; `vd.mjs merge-audit` and the preview report it as a failed source.
 #
 # Only run it when Gemini is in the composition (collab find_agents) — the skill checks that.
 #
@@ -28,12 +30,13 @@ shopt -s nullglob
 
 here="$(cd "$(dirname "$0")" && pwd)"
 stage="${1:-}"; run="${2:-}"
-[ "$stage" = audit ] && [ -n "$run" ] || { echo "usage: $0 audit RUN_DIR" >&2; exit 64; }
+case "$stage" in audit|refine) ;; *) echo "usage: $0 audit|refine RUN_DIR" >&2; exit 64 ;; esac
+[ -n "$run" ] || { echo "usage: $0 audit|refine RUN_DIR" >&2; exit 64; }
 run="$(cd "$run" && pwd)"
 repo="$(git -C "$PWD" rev-parse --show-toplevel 2>/dev/null || pwd)"
 agy="${VD_AGY:-agy}"
-failed="$run/audit-gemini.failed"
-rm -f "$failed" "$run/audit-gemini.json"
+failed="$run/$stage-gemini.failed"
+rm -f "$failed" "$run/$stage-gemini.json"
 die() { echo "gemini.sh: $2" | tee "$failed" >&2; exit "$1"; }
 
 command -v "$agy" >/dev/null || die 69 "agy not found"
@@ -54,10 +57,34 @@ agent="${VD_GEMINI_AGENT:-visual-critic}"
 case "$agent" in visual-critic|readonly-reviewer) ;; *) die 64 "VD_GEMINI_AGENT must be visual-critic or readonly-reviewer (both read-only), got '$agent'" ;; esac
 echo "gemini.sh: model=$model agent=$agent" >&2
 
+images=("${baselines[@]}")
+if [ "$stage" = refine ]; then
+  [ -f "$run/concepts.json" ] || { echo "gemini.sh: $run/concepts.json missing — run vd.mjs concepts-collect first" >&2; exit 66; }
+  concept_images=("$run"/variant-*.png "$run"/concept-*.html.png "$run"/hybrid.png)
+  [ "${#concept_images[@]}" -gt 0 ] || { echo "gemini.sh: no concept images in $run" >&2; exit 66; }
+  images+=("${concept_images[@]}")
+fi
 image_list=""
-for img in "${baselines[@]}"; do image_list+="- $img"$'\n'; done
-schema_text="$(cat "$here/audit.schema.json")"
+for img in "${images[@]}"; do image_list+="- $img"$'\n'; done
+schema_text="$(cat "$here/$stage.schema.json")"
 
+if [ "$stage" = refine ]; then
+  ids="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).concepts.map((c)=>c.id+"@v"+c.version+" ("+c.name+")").join(", "))' "$run/concepts.json")"
+  context="(no project context file — rely on context.md)"
+  [ -f "$run/.project-context.md" ] && context="$(cat "$run/.project-context.md")"
+  prompt="$(python3 - "$here/refine.prompt.md" "$run" "$ids" "$image_list" "$model" "$context" <<'PY'
+import sys
+template, run, ids, images, model, context = sys.argv[1:7]
+text = open(template, encoding='utf-8').read()
+print(text.replace('{{RUN_DIR}}', run).replace('{{VARIANTS}}', ids).replace('{{IMAGES}}', images.rstrip())
+          .replace('{{MODEL}}', model).replace('{{PROJECT_CONTEXT}}', context.rstrip()))
+PY
+)"
+  prompt+="
+Use only view_file, grep_search, find_by_name, list_dir.
+Reply with ONLY one JSON object matching this JSON Schema, nothing else:
+${schema_text}"
+else
 prompt="You are the visual design critic (Gemini) in a read-only audit of ONE app screen.
 Open every screenshot below with view_file, then read $run/context.md (screen purpose, states, source files, MUST PRESERVE).
 Screenshots (the state is the <state> part of baseline-<state>.png):
@@ -67,13 +94,14 @@ Field model: ${model}. Finding ids G1, G2, …; axis is one of the schema's enum
 Do not call any MCP tool (collab or other): this audit uses only view_file, grep_search, find_by_name, list_dir.
 Reply with ONLY one JSON object matching this JSON Schema, nothing else:
 ${schema_text}"
+fi
 
-raw="$run/audit-gemini.raw.json"
+raw="$run/$stage-gemini.raw.json"
 set +e
 ( cd "$repo" && "$agy" --sandbox --agent "$agent" --add-dir "$run" --model "$model" \
-    --output-format json --print-timeout "${VD_GEMINI_TIMEOUT:-600s}" -p "$prompt" </dev/null >"$raw" 2>"$run/audit-gemini.log" )
+    --output-format json --print-timeout "${VD_GEMINI_TIMEOUT:-600s}" -p "$prompt" </dev/null >"$raw" 2>"$run/$stage-gemini.log" )
 rc=$?
 set -e
-[ "$rc" -eq 0 ] || die 75 "agy exited $rc: $(tail -3 "$run/audit-gemini.log" | tr '\n' ' ')"
+[ "$rc" -eq 0 ] || die 75 "agy exited $rc: $(tail -3 "$run/$stage-gemini.log" | tr '\n' ' ')"
 
-node "$here/gemini-parse.mjs" "$raw" "$run/audit-gemini.json" "$failed"
+node "$here/gemini-parse.mjs" "$raw" "$run/$stage-gemini.json" "$failed" "$stage.schema.json"

@@ -1,0 +1,305 @@
+{
+  "type": "object",
+  "additionalProperties": false,
+  "required": [
+    "model",
+    "reviews",
+    "skills_used"
+  ],
+  "$defs": {
+    "skill_use": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "skill",
+        "file",
+        "applied"
+      ],
+      "properties": {
+        "skill": {
+          "type": "string"
+        },
+        "file": {
+          "type": "string",
+          "description": "Path as listed in the brief's skills/INDEX.md."
+        },
+        "applied": {
+          "type": "string",
+          "description": "Which judgement in the reviews it supports."
+        }
+      }
+    },
+    "score": {
+      "type": "integer",
+      "description": "1 (poor) to 10 (excellent); a reply outside 1..10 is refused."
+    },
+    "issue": {
+      "type": "object",
+      "additionalProperties": false,
+      "required": [
+        "issue",
+        "evidence",
+        "severity"
+      ],
+      "properties": {
+        "issue": {
+          "type": "string"
+        },
+        "evidence": {
+          "type": "string",
+          "description": "Where it is seen: region of the render, or the spec field."
+        },
+        "severity": {
+          "type": "string",
+          "enum": [
+            "blocker",
+            "major",
+            "minor",
+            "nit"
+          ]
+        }
+      }
+    }
+  },
+  "properties": {
+    "model": {
+      "type": "string"
+    },
+    "skills_used": {
+      "type": "array",
+      "items": {
+        "$ref": "#/$defs/skill_use"
+      }
+    },
+    "reviews": {
+      "type": "array",
+      "description": "Exactly one entry per concept shown, in the order given.",
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": [
+          "author",
+          "strengths",
+          "weaknesses",
+          "improvements",
+          "ux_regressions",
+          "accessibility",
+          "implementation_risks",
+          "scores",
+          "confidence",
+          "summary",
+          "adaptive_issues"
+        ],
+        "properties": {
+          "author": {
+            "type": "string",
+            "description": "The competitor id the prompt gave for this concept (claude, codex, gemini, or hybrid)."
+          },
+          "strengths": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            },
+            "description": "Each says WHY it works, pointing at the render — never just 'looks premium'."
+          },
+          "weaknesses": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/issue"
+            }
+          },
+          "improvements": {
+            "type": "array",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "element",
+                "change",
+                "why",
+                "priority"
+              ],
+              "properties": {
+                "element": {
+                  "type": "string"
+                },
+                "change": {
+                  "type": "string",
+                  "description": "Concrete enough to draw: token, size, position, copy."
+                },
+                "why": {
+                  "type": "string"
+                },
+                "priority": {
+                  "type": "string",
+                  "enum": [
+                    "must",
+                    "should",
+                    "could"
+                  ]
+                }
+              }
+            }
+          },
+          "ux_regressions": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/issue"
+            },
+            "description": "What the user loses compared with the current screen."
+          },
+          "accessibility": {
+            "type": "array",
+            "items": {
+              "$ref": "#/$defs/issue"
+            }
+          },
+          "implementation_risks": {
+            "type": "array",
+            "items": {
+              "type": "string"
+            }
+          },
+          "scores": {
+            "type": "object",
+            "description": "1–10 per axis; motion is judged from the motion spec only — a still shows no motion.",
+            "additionalProperties": false,
+            "required": [
+              "hierarchy",
+              "typography",
+              "spacing",
+              "premium",
+              "photography",
+              "map_overlays",
+              "ux_consistency",
+              "accessibility",
+              "platform",
+              "motion",
+              "feasibility",
+              "design_system",
+              "compact_usability",
+              "expanded_composition",
+              "dynamic_type",
+              "safe_areas",
+              "fold_awareness",
+              "navigation_consistency",
+              "gesture_conflicts",
+              "layout_stability",
+              "adaptation_quality"
+            ],
+            "properties": {
+              "hierarchy": {
+                "$ref": "#/$defs/score"
+              },
+              "typography": {
+                "$ref": "#/$defs/score"
+              },
+              "spacing": {
+                "$ref": "#/$defs/score"
+              },
+              "premium": {
+                "$ref": "#/$defs/score"
+              },
+              "photography": {
+                "$ref": "#/$defs/score"
+              },
+              "map_overlays": {
+                "$ref": "#/$defs/score"
+              },
+              "ux_consistency": {
+                "$ref": "#/$defs/score"
+              },
+              "accessibility": {
+                "$ref": "#/$defs/score"
+              },
+              "platform": {
+                "$ref": "#/$defs/score"
+              },
+              "motion": {
+                "$ref": "#/$defs/score"
+              },
+              "feasibility": {
+                "$ref": "#/$defs/score"
+              },
+              "design_system": {
+                "$ref": "#/$defs/score"
+              },
+              "compact_usability": {
+                "$ref": "#/$defs/score"
+              },
+              "expanded_composition": {
+                "$ref": "#/$defs/score"
+              },
+              "dynamic_type": {
+                "$ref": "#/$defs/score"
+              },
+              "safe_areas": {
+                "$ref": "#/$defs/score"
+              },
+              "fold_awareness": {
+                "$ref": "#/$defs/score"
+              },
+              "navigation_consistency": {
+                "$ref": "#/$defs/score"
+              },
+              "gesture_conflicts": {
+                "$ref": "#/$defs/score"
+              },
+              "layout_stability": {
+                "$ref": "#/$defs/score"
+              },
+              "adaptation_quality": {
+                "$ref": "#/$defs/score"
+              }
+            }
+          },
+          "confidence": {
+            "type": "string",
+            "enum": [
+              "low",
+              "medium",
+              "high"
+            ]
+          },
+          "summary": {
+            "type": "string"
+          },
+          "adaptive_issues": {
+            "type": "array",
+            "description": "Adaptive problems seen in the per-configuration renders or the adaptive spec, each naming the configuration id.",
+            "items": {
+              "type": "object",
+              "additionalProperties": false,
+              "required": [
+                "config",
+                "issue",
+                "evidence",
+                "severity"
+              ],
+              "properties": {
+                "config": {
+                  "type": "string"
+                },
+                "issue": {
+                  "type": "string"
+                },
+                "evidence": {
+                  "type": "string"
+                },
+                "severity": {
+                  "type": "string",
+                  "enum": [
+                    "blocker",
+                    "major",
+                    "minor",
+                    "nit"
+                  ]
+                }
+              }
+            }
+          }
+        }
+      }
+    }
+  }
+}

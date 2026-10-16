@@ -1,7 +1,8 @@
-// gemini-parse.mjs RAW OUT FAIL — turn agy's `--output-format json` envelope into audit-gemini.json.
+// gemini-parse.mjs RAW OUT FAIL [SCHEMA] — turn agy's `--output-format json` envelope into <stage>-gemini.json.
+// SCHEMA is the file name in ui-review/ (default audit.schema.json; refine.schema.json for the refine stage).
 //
 // agy's --json-schema does not force the reply into JSON (probe 15.10.2026: the response was prose), so
-// the first balanced {...} in the reply is taken and validated against audit.schema.json. Anything else
+// the first balanced {...} in the reply is taken and validated against SCHEMA. Anything else
 // writes FAIL with the reason and exits 65: a failed source must be visible as failed, not as "no findings".
 
 import fs from 'node:fs'
@@ -10,7 +11,7 @@ import { fileURLToPath } from 'node:url'
 import { loadSchema, validateSchema } from './vd-lib.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
-const [raw, outFile, failFile] = process.argv.slice(2)
+const [raw, outFile, failFile, schemaName = 'audit.schema.json'] = process.argv.slice(2)
 
 function fail(why) {
   fs.writeFileSync(failFile, why + '\n')
@@ -55,8 +56,9 @@ if (process.argv[1] && path.resolve(process.argv[1]) === fileURLToPath(import.me
   if (envelope.status && envelope.status !== 'SUCCESS') fail(`agy status ${envelope.status}`)
   const data = firstJsonObject(typeof envelope.response === 'string' ? envelope.response : '')
   if (!data) fail('no JSON object in the Gemini reply')
-  const errors = validateSchema(data, loadSchema(here, 'audit.schema.json'))
-  if (errors.length) fail(`Gemini reply does not match audit.schema.json: ${errors.slice(0, 5).join('; ')}`)
+  const errors = validateSchema(data, loadSchema(here, schemaName))
+  if (errors.length) fail(`Gemini reply does not match ${schemaName}: ${errors.slice(0, 5).join('; ')}`)
   fs.writeFileSync(outFile, JSON.stringify(data, null, 2) + '\n')
-  process.stdout.write(`gemini audit: ${data.findings.length} finding(s) → ${outFile}\n`)
+  if (Array.isArray(data.findings)) process.stdout.write(`gemini audit: ${data.findings.length} finding(s) → ${outFile}\n`)
+  else process.stdout.write(`gemini refine: ${data.concepts.length} concept(s), pick ${data.pick.base_concept_id} + ${data.pick.refinements.length} refinement(s) → ${outFile}\n`)
 }
