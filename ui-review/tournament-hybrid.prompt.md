@@ -3,6 +3,10 @@ You are **{{AGENT}}**, asked by the owner to build a HYBRID concept for one scre
 ## Project context
 {{PROJECT_CONTEXT}}
 
+## Product design profile (the same for every competitor)
+{{DNA}}
+{{TRAVEL}}
+
 ## Design knowledge (same package for every competitor)
 {{SKILLS}}
 

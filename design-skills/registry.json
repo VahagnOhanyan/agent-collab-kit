@@ -17,7 +17,8 @@
     "performance": "SwiftUI performance audit",
     "prototyping": "SwiftUI Preview prototyping during implementation",
     "platform": "Apple HIG fact lookup",
-    "adaptive": "adaptive layout by available space, Dynamic Type, safe areas, keyboard, state across size changes — baseline"
+    "adaptive": "adaptive layout by available space, Dynamic Type, safe areas, keyboard, state across size changes — baseline",
+    "travel": "Travel storytelling apps: trips, routes, maps, photographs, shared memories, playback and stories — the domain the screen belongs to, not a UI element. Added by the project profile (.ui-review/profile.json) for travel products."
   },
   "skills": [
     {
@@ -677,6 +678,48 @@
         "gemini": "native"
       },
       "notes": "Kit-written baseline: SDK-verified Duo facts and gating, space-not-device rules, keyboard, state preservation, the device-matrix contract.",
+      "digest": "kit"
+    },
+    {
+      "id": "travel-design-intelligence",
+      "title": "Travel Design Intelligence (agent-collab-kit)",
+      "source": {
+        "kind": "kit",
+        "repo": "agent-collab-kit",
+        "commit": "kit",
+        "path": "skills/travel-design-intelligence"
+      },
+      "license": {
+        "spdx": "kit",
+        "file": null,
+        "notice": "Part of agent-collab-kit"
+      },
+      "include": [
+        "SKILL.md"
+      ],
+      "exclude": [],
+      "baseline": false,
+      "domains": [
+        "travel"
+      ],
+      "stages": [
+        "tournament",
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [
+          "SKILL.md"
+        ],
+        "by_domain": {}
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "notes": "Kit-written domain knowledge for travel storytelling apps: three pillars (Travel Editorial, Cinematic Journey, Modern Explorer) applied by screen function, photography-first layout, cartographic UI and routes, journeys, cinematic transitions, memory preservation, social travel, a travel review rubric. The project design profile wins.",
       "digest": "kit"
     },
     {

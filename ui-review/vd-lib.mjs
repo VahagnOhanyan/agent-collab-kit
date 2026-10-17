@@ -907,6 +907,7 @@ function showReview(r) {
   list('Доступность', r.accessibility, (x) => '[' + x.severity + '] ' + x.issue + ' — ' + x.evidence)
   list('Риски реализации', r.implementation_risks, (x) => x)
   if (r.adaptive_risk_check) box.append(el('p', {}, el('b', { text: 'Риск адаптивности по мнению ревьюера: ' }), r.adaptive_risk_check))
+  if (r.travel_evidence && r.travel_evidence.length) { box.append(el('p', {}, el('b', { text: 'Как дизайн путешествий' + (r.travel_average != null ? ' (средняя ' + r.travel_average + ')' : '') + ':' }))); const tu = el('ul'); for (const e of r.travel_evidence) tu.append(el('li', { class: e.verdict === 'no' ? 'warn' : '', text: '[' + e.verdict + '] ' + e.question + ' — ' + e.evidence + ' → ' + e.recommendation })); box.append(tu) }
   box.append(el('p', { class: 'meta', text: Object.entries(r.scores).map(([k, v]) => k + ' ' + v).join(' · ') + ' — файл ' + r.file }))
 }
 $('#tdev').addEventListener('change', tournament)

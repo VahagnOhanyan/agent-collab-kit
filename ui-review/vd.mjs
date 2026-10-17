@@ -34,7 +34,8 @@
 //   vd.mjs policy                              activation policy MANUAL|SUGGEST|AUTO (VD_ACTIVATION, ui-review.json visual_design.activation)
 //
 // Tournament (vd-tournament.mjs; init with --mode tournament; vendors are launched by tournament.sh):
-//   vd.mjs brief RUN --design-brief FILE --device name:WxH [--competitors a,b,c] [--chrome FILE] [--assets DIR]   fingerprinted inputs
+//   vd.mjs brief RUN --design-brief FILE --device name:WxH [--competitors a,b,c] [--dna FILE] [--chrome FILE] [--assets DIR]   fingerprinted inputs
+//                                              (.ui-review/profile.json: {"dna": "<path>", "domains": ["travel"]} adds both to every brief)
 //   vd.mjs stage-begin RUN PHASE AGENT --vendor V --model M [--context FILE]   staging dir + prompt (JSON)
 //   vd.mjs stage-finish RUN PHASE AGENT [--rc N] [--reason T]   parse, validate, render, seal
 //   vd.mjs stage-abort RUN PHASE AGENT REASON · vd.mjs mark-unavailable RUN PHASE AGENT REASON
@@ -356,8 +357,19 @@ function main(argv) {
     }
     case 'combine': {
       const dir = resolveRun(args[0])
-      const recipe = (args[1] || '').split(',').filter(Boolean).map((kv) => kv.split('='))
-      if (!recipe.length || recipe.some((p) => p.length !== 2)) throw new vd.VdError('usage: vd.mjs combine RUN part=ID[,part=ID…]', 64)
+      // part=ID or part=ID@pillar — the travel design pillar the part is taken for (editorial, cinematic, explorer).
+      const PILLARS = ['editorial', 'cinematic', 'explorer']
+      const pillars = {}
+      const recipe = (args[1] || '').split(',').filter(Boolean).map((kv) => {
+        const [part, rhs = ''] = kv.split('=')
+        const [id, pillar] = rhs.split('@')
+        if (pillar !== undefined) {
+          if (!PILLARS.includes(pillar)) throw new vd.VdError(`part ${part}: pillar '${pillar}' must be one of ${PILLARS.join(', ')}`, 64)
+          pillars[part] = pillar
+        }
+        return rhs ? [part, id] : [part]
+      })
+      if (!recipe.length || recipe.some((p) => p.length !== 2)) throw new vd.VdError('usage: vd.mjs combine RUN part=ID[@editorial|cinematic|explorer][,part=ID…]', 64)
       const concepts = vd.readConcepts(dir)
       const ids = new Set(concepts.concepts.map((c) => c.id))
       const warnings = []
@@ -369,7 +381,9 @@ function main(argv) {
       const behaviour = from.flatMap((id) => concepts.concepts.find((c) => c.id === id).behaviour_changes.map((b) => `${id}: ${b}`))
       if (behaviour.length) warnings.push(`behaviour changes come along and need separate approval: ${behaviour.join('; ')}`)
       if (from.length > 1) warnings.push(`mixes ${from.join(' + ')}: check that typography scale, radii and surface treatment agree — write concept-H.html as one coherent design, not a collage`)
-      const merge = { recipe: Object.fromEntries(recipe), from, warnings, at: new Date().toISOString() }
+      const used = [...new Set(Object.values(pillars))]
+      if (used.length > 1) warnings.push(`takes several pillars (${used.join(', ')}): each leads its own part, and the result is still ONE product — one type family and scale, one colour system, one radius family, one motion vocabulary, one map language`)
+      const merge = { recipe: Object.fromEntries(recipe), pillars, from, warnings, at: new Date().toISOString() }
       fs.writeFileSync(path.join(dir, 'merge-H.json'), JSON.stringify(merge, null, 2) + '\n')
       out('merge-H.json written')
       for (const w of warnings) out(`warning: ${w}`)
@@ -639,6 +653,11 @@ function main(argv) {
       const inventory = flag(args, '--inventory') || path.join(repoRoot(), '.ui-review', 'inventory.json')
       const dir = resolveRun(args[0])
       const state = vd.readState(dir)
+      // The project's design profile (.ui-review/profile.json): its design DNA file and the domains the product
+      // belongs to (e.g. travel) — added to every brief of this project, so every competitor gets them.
+      const profileFile = path.join(repoRoot(), '.ui-review', 'profile.json')
+      const profile = fs.existsSync(profileFile) ? readJson(profileFile) : {}
+      const dnaArg = flag(args, '--dna') || (profile.dna ? path.resolve(repoRoot(), profile.dna) : null)
       let skills = null
       if (domainsArg !== 'none') {
         const reg = vs.loadRegistry()
@@ -647,13 +666,14 @@ function main(argv) {
           const scr = fs.existsSync(inventory) ? readJson(inventory).screens.find((s) => s.id === state.screen) : null
           domains = scr ? vs.domainsForScreen(scr) : []
         } else domains = domainsArg.split(',').filter(Boolean)
+        domains = [...new Set([...domains, ...(Array.isArray(profile.domains) ? profile.domains : [])])]
         const sel = vs.select(reg, { domains, stage: 'tournament' })
         skills = (dest) => vs.buildPackage(reg, sel, dest)
       }
       // Style first, adaptation after (owner, 16.10.2026): a tournament brief has no device matrix. The chosen
       // concept is adapted in a later stage; competitors only note the risk (concept.adaptive_risk).
       if (flag(args, '--matrix') || flag(args, '--adaptive-waiver')) throw new vd.VdError('a tournament chooses the style only — adaptation to other sizes comes after the owner approves one; --matrix/--adaptive-waiver are gone', 64)
-      const brief = vt.buildBrief(dir, state, { devices: devices.length ? devices : [{ name: 'phone', width: 440, height: 956 }], designBrief, competitors, skills, chrome: flag(args, '--chrome') || null, assets: flag(args, '--assets') || null })
+      const brief = vt.buildBrief(dir, state, { devices: devices.length ? devices : [{ name: 'phone', width: 440, height: 956 }], designBrief, competitors, skills, dna: dnaArg, chrome: flag(args, '--chrome') || null, assets: flag(args, '--assets') || null })
       if (brief.skills) out(`skills (${brief.skills.domains.join(', ')}): ${brief.skills.skills.map((s) => s.id).join(', ')} · ${Math.round(brief.skills.bytes / 1024)} KB`)
       const top = brief.files.filter((f) => !f.name.startsWith('skills/'))
       out(`brief ${brief.sha256.slice(0, 16)}: ${top.map((f) => f.name).join(', ')}${brief.files.length > top.length ? ` + ${brief.files.length - top.length} skill file(s)` : ''}`)

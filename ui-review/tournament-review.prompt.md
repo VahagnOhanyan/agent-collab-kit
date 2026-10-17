@@ -3,6 +3,10 @@ You are **{{AGENT}}**, a competitor in a Visual Design Tournament, now reviewing
 ## Project context
 {{PROJECT_CONTEXT}}
 
+## Product design profile (the same for every competitor)
+{{DNA}}
+{{TRAVEL}}
+
 ## Design knowledge (same package for every competitor)
 {{SKILLS}}
 

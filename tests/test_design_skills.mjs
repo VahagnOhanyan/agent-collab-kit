@@ -427,3 +427,48 @@ test('asterisks and ampersands in prose are not YAML aliases; aliases where a va
     assert.throws(() => vs.stripFrontmatter(bad, ['allowed-tools']), /alias/, bad)
   }
 })
+
+test('travel design intelligence is in the kit registry for every vendor and is chosen only for travel', async () => {
+  const vs = await lib(tmp())
+  const reg = vs.loadRegistry(path.join(here, '..', 'design-skills', 'registry.json'))
+  const s = reg.skills.find((x) => x.id === 'travel-design-intelligence')
+  assert.deepEqual([s.source.kind, s.domains, s.providers], ['kit', ['travel'], { claude: 'native', codex: 'native', gemini: 'native' }])
+  assert.ok(vs.select(reg, { domains: ['travel', 'maps'], stage: 'tournament' }).items.some((i) => i.id === 'travel-design-intelligence'))
+  assert.ok(!vs.select(reg, { domains: ['maps'], stage: 'tournament' }).items.some((i) => i.id === 'travel-design-intelligence'))
+  assert.match(fs.readFileSync(path.join(here, '..', 'skills', 'travel-design-intelligence', 'SKILL.md'), 'utf8'), /Travel Editorial[\s\S]*Cinematic Journey[\s\S]*Modern Explorer/)
+})
+
+test('a project profile (.ui-review/profile.json) adds its design DNA and its domains to every brief of the project', async () => {
+  const { root, regFile, reg } = await world()
+  // A travel skill in this small world, so the profile's domain has something to select.
+  const src = source(path.join(root, 'src'), 'trav')
+  const t = skill('trav', { domains: ['travel'], source: { kind: 'adopted', repo: 'r', commit: 'c9', path: 'p', adopted_from: src }, brief: { always: ['SKILL.md'], by_domain: {} } })
+  const vs = await lib(path.join(root, 'cache'))
+  t.digest = vs.digestOf(src, vs.selectFiles(src, t.include, t.exclude))
+  vs.syncSkill(t)
+  reg.domains.travel = 'travel'
+  reg.skills.push(t)
+  fs.writeFileSync(regFile, JSON.stringify(reg))
+  write(path.join(root, 'docs', 'dna.md'), '# DNA\n## Confirmed\n')
+  write(path.join(root, '.ui-review', 'profile.json'), JSON.stringify({ dna: 'docs/dna.md', domains: ['travel'] }))
+  const env = { ...process.env, VD_ROOT: root, VD_SKILLS_REGISTRY: regFile, VD_SKILLS_CACHE: path.join(root, 'cache'), KIT_COLLAB_BIN: '/nonexistent' }
+  const vd = (...a) => spawnSync(process.execPath, [cli, ...a], { cwd: root, encoding: 'utf8', env })
+  const dir = vd('init', 'trip-detail', '--mode', 'tournament').stdout.trim()
+  write(path.join(dir, 'baseline-default.png'), 'png')
+  write(path.join(dir, 'context.md'), 'ctx')
+  write(path.join(root, 'db.md'), 'brief')
+  vd('mark', dir, 'capture', 'done')
+  const b = vd('brief', dir, '--design-brief', path.join(root, 'db.md'), '--device', 'p:402x874', '--domains', 'maps')
+  assert.equal(b.status, 0, b.stderr)
+  assert.match(b.stdout, /skills \([^)]*travel[^)]*\): [^\n]*trav/)
+  const brief = JSON.parse(fs.readFileSync(path.join(dir, 'brief', 'brief.json'), 'utf8'))
+  assert.equal(brief.travel, true)
+  assert.ok(brief.files.some((f) => f.name === 'design-dna.md'))
+  // --domains none switches the package off — and with it the travel rubric.
+  const dir2 = vd('init', 'feed', '--mode', 'tournament').stdout.trim()
+  write(path.join(dir2, 'baseline-default.png'), 'png')
+  write(path.join(dir2, 'context.md'), 'ctx')
+  vd('mark', dir2, 'capture', 'done')
+  assert.equal(vd('brief', dir2, '--design-brief', path.join(root, 'db.md'), '--device', 'p:402x874', '--domains', 'none').status, 0)
+  assert.equal(JSON.parse(fs.readFileSync(path.join(dir2, 'brief', 'brief.json'), 'utf8')).travel, false)
+})

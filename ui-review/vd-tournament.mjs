@@ -225,7 +225,7 @@ function assertTournament(state) {
 
 // The brief is what makes "equivalent source materials" checkable: every file a competitor is given, with
 // its hash, and one fingerprint over them that each participant records when it begins.
-function buildBriefUnlocked(runDir, state, { devices, designBrief, competitors = COMPETITORS, skills = null, matrix = null, adaptiveWaiver = null, chrome = null, assets = null }) {
+function buildBriefUnlocked(runDir, state, { devices, designBrief, competitors = COMPETITORS, skills = null, matrix = null, adaptiveWaiver = null, chrome = null, assets = null, dna = null }) {
   assertTournament(state)
   const t = fs.existsSync(path.join(runDir, T_FILE)) ? readT(runDir) : null
   if (t && Object.keys(t.phases).length) throw new vd.VdError('the brief is locked: a phase already began on it — start a new run to change the inputs', 1)
@@ -252,6 +252,11 @@ function buildBriefUnlocked(runDir, state, { devices, designBrief, competitors =
   // The app's chrome as one shared HTML skeleton (status bar, top chrome, tab bar) and ready-cut assets (the
   // photo, avatars): every competitor starts from the same frame and draws only the screen, instead of
   // redrawing the app's chrome or cropping a screenshot with its interface in it (Feed pilot, 16.10.2026).
+  // The product's design profile ("design DNA"): confirmed facts and proposed directions, the same for everyone.
+  if (dna) {
+    if (!fs.existsSync(dna) || !fs.statSync(dna).isFile()) throw new vd.VdError(`--dna ${dna}: not a file`, 66)
+    copy(dna, 'design-dna.md')
+  }
   if (chrome) {
     if (!fs.existsSync(chrome) || !fs.statSync(chrome).isFile()) throw new vd.VdError(`--chrome ${chrome}: not a file`, 66)
     copy(chrome, 'chrome.html')
@@ -267,7 +272,8 @@ function buildBriefUnlocked(runDir, state, { devices, designBrief, competitors =
   // `skills` — a function (destDir) → package manifest (vd-skills.mjs buildPackage), or null for no package.
   // The package is inside brief/, so it is in the fingerprint: every competitor reads the same guidance.
   const skillsManifest = skills ? skills(path.join(bdir, 'skills')) : null
-  const brief = { files: briefFiles(bdir), devices, competitors, skills: skillsManifest, matrix, adaptive_waiver: adaptiveWaiver, design_brief_source: path.resolve(designBrief), built_at: new Date().toISOString() }
+  const travel = !!(skillsManifest && skillsManifest.domains.includes('travel'))
+  const brief = { files: briefFiles(bdir), devices, competitors, skills: skillsManifest, travel, matrix, adaptive_waiver: adaptiveWaiver, design_brief_source: path.resolve(designBrief), built_at: new Date().toISOString() }
   brief.sha256 = briefSha(brief.files)
   writeJsonAtomic(path.join(bdir, 'brief.json'), brief)
   writeT(runDir, { run_id: state.run_id, competitors, brief_sha256: brief.sha256, devices, matrix, adaptive_waiver: adaptiveWaiver, phases: {}, current: {}, extra_rounds: [], hybrids: {} })
@@ -378,6 +384,67 @@ export function adaptiveText(task) {
   return `${why}\nFill \`adaptive_risk\`: \`level\` low | medium | high and a one- or two-sentence \`note\` naming which part of THIS style is at risk and at which size — e.g. a dense horizontal strip that cannot hold accessibility text sizes. The owner reads it when choosing; it is not a score and not a gate.`
 }
 
+// The product's design profile, when the brief has one: the same file for every competitor. Confirmed facts
+// bind; proposed directions are each competitor's to interpret — the profile shares context, not a layout.
+export function dnaText(bdir) {
+  if (!fs.existsSync(path.join(bdir, 'design-dna.md'))) return '(no product design profile in this brief — rely on the design brief)'
+  return `Read ${bdir}/design-dna.md fully — the product's design profile. Its CONFIRMED part is what the product is and already does (with sources): do not contradict it and do not invent features beyond it. Its PROPOSED directions and pillars are guidance you interpret in your own way — the other competitors read the same file, so your concept is worth something only if it is YOUR reading of it, not the most literal one.`
+}
+
+// Travel-specific review: the questions every reviewer answers with evidence when the product is a travel app.
+export const TRAVEL_QUESTIONS = Object.freeze([
+  ['evokes_travel', 'Does the interface evoke exploration and travel (not a generic app with travel photos)?'],
+  ['memories_first', "Does it prioritise the traveller's memories and experiences?"],
+  ['photography', 'Are photographs presented effectively (hero, aspect respected, nothing on the subject)?'],
+  ['map_understanding', 'Does the map support geographic understanding (route, places, orientation)? Answer "no map on this screen" when there is none.'],
+  ['routes_locations', 'Are routes and locations visually understandable at a glance?'],
+  ['storytelling', 'Does the interface support storytelling (sequence, moments, people)?'],
+  ['emotional_balance', 'Is it emotionally engaging without being visually overwhelming?'],
+  ['premium_distinctive', 'Does it feel premium and distinctive — recognisable without its logo?'],
+  ['real_world_use', 'Is it practical for real-world travel use (one hand, outdoors, poor network)?'],
+  ['identity_fit', "Is it consistent with the product's identity (its design profile and existing system)?"]
+])
+export const TRAVEL_SCORES = Object.freeze(['travel_evocation', 'memory_focus', 'map_understanding', 'route_legibility', 'storytelling', 'emotional_balance', 'real_world_use', 'identity_fit'])
+export const isTravelBrief = (brief) => !!(brief && brief.travel)
+export function travelText(brief, task) {
+  if (!isTravelBrief(brief)) return '(not a travel-product brief — no travel rubric)'
+  if (task !== 'review') return 'This is a travel storytelling product: the design-skill package includes travel-design-intelligence (pillars Travel Editorial, Cinematic Journey, Modern Explorer — applied by the function of THIS screen, never mechanically). Say in your rationale which pillar leads here and why.'
+  return [
+    'This is a travel storytelling product. Besides the general scores, judge each concept as travel design:',
+    `- scores ${TRAVEL_SCORES.join(', ')} (1–10, same scale);`,
+    '- `travel_evidence`: one entry for EACH question below (`question` = its id), with `verdict` (yes / partly / no), `evidence` (the region of the render or the spec field you point at) and `recommendation` (concrete enough to draw: element, change, why):',
+    ...TRAVEL_QUESTIONS.map(([id, q]) => `  - ${id}: ${q}`)
+  ].join('\n')
+}
+
+// The review schema of a brief: the generic one, plus travel scores and evidence when the product is a travel app.
+export function reviewSchema(schemaDir, brief) {
+  const s = JSON.parse(JSON.stringify(vd.loadSchema(schemaDir, 'tournament-review.schema.json')))
+  if (!isTravelBrief(brief)) return s
+  const it = s.properties.reviews.items
+  for (const k of TRAVEL_SCORES) {
+    it.properties.scores.properties[k] = { $ref: '#/$defs/score' }
+    it.properties.scores.required.push(k)
+  }
+  it.properties.travel_evidence = {
+    type: 'array',
+    description: 'One entry per travel question of the prompt, with evidence and a drawable recommendation.',
+    items: {
+      type: 'object',
+      additionalProperties: false,
+      required: ['question', 'verdict', 'evidence', 'recommendation'],
+      properties: {
+        question: { type: 'string', enum: TRAVEL_QUESTIONS.map(([id]) => id) },
+        verdict: { type: 'string', enum: ['yes', 'partly', 'no'] },
+        evidence: { type: 'string' },
+        recommendation: { type: 'string' }
+      }
+    }
+  }
+  it.required.push('travel_evidence')
+  return s
+}
+
 // What the prompt says about the shared skeleton and assets, when the brief has them.
 export function chromeText(bdir) {
   const lines = []
@@ -434,6 +501,8 @@ function stageBeginUnlocked(runDir, state, phase, agent, { schemaDir, projectCon
     PROJECT_CONTEXT: projectContext.trim() || '(no project context registered — rely on the brief)',
     IMAGES: baselines.map((f) => `- ${f}`).join('\n'),
     CHROME: chromeText(bdir),
+    DNA: dnaText(bdir),
+    TRAVEL: travelText(brief, task),
     SKILLS: brief.skills
       ? `${bdir}/skills/INDEX.md — the design-skill package for this screen (domains: ${brief.skills.domains.join(', ')}; skills: ${brief.skills.skills.map((s) => s.id).join(', ')}). Read the index first and open the files whose topic your decisions depend on. The brief and the project's design system win over any skill. Name what you relied on in \`skills_used\`.`
       : '(no design-skill package in this brief — leave `skills_used` empty)',
@@ -457,11 +526,18 @@ function stageBeginUnlocked(runDir, state, phase, agent, { schemaDir, projectCon
   }
   if (task === 'hybrid') {
     const h = t.hybrids[round]
-    vars.RECIPE = JSON.stringify(h.recipe)
+    // Each part with the concept it comes from and, when the owner named it, the travel pillar it is taken for.
+    vars.RECIPE = JSON.stringify(Object.fromEntries(Object.entries(h.recipe).map(([part, id]) => [part, h.pillars && h.pillars[part] ? `${id} — as ${h.pillars[part]}` : id])))
     vars.NOTE = h.note || '(none)'
     vars.TARGETS = h.sources.map((s) => describe(s.agent, s.round)).join('\n')
   }
-  const schemaFile = path.join(schemaDir, schemaFor(task))
+  // A review of a travel product answers the travel rubric too: its schema is written into staging, so the
+  // vendor's structured output and stage-finish check against the same object.
+  let schemaFile = path.join(schemaDir, schemaFor(task))
+  if (task === 'review' && isTravelBrief(brief)) {
+    schemaFile = path.join(staging, 'reply.schema.json')
+    fs.writeFileSync(schemaFile, JSON.stringify(reviewSchema(schemaDir, brief), null, 2) + '\n')
+  }
   vars.SCHEMA_NOTE =
     vendor === 'codex'
       ? 'Reply with the JSON object the output schema describes.'
@@ -707,7 +783,8 @@ export function stageFinishPrepare(runDir, state, phase, agent, claim, { schemaD
   } catch (e) {
     return fail(e.message)
   }
-  const errors = vd.validateSchema(reply, vd.loadSchema(schemaDir, schemaFor(task)))
+  const brief = readJson(path.join(runDir, 'brief', 'brief.json'))
+  const errors = vd.validateSchema(reply, task === 'review' ? reviewSchema(schemaDir, brief) : vd.loadSchema(schemaDir, schemaFor(task)))
   if (errors.length) return fail(`reply does not match ${schemaFor(task)}: ${errors.slice(0, 4).join('; ')}`)
   // The schema keeps to what every vendor's structured output accepts; an empty risk note is refused here.
   if (task !== 'review' && !String(reply.adaptive_risk.note).trim()) return fail('adaptive_risk.note is empty — name which part of the style is at risk and at which size')
@@ -722,6 +799,11 @@ export function stageFinishPrepare(runDir, state, phase, agent, claim, { schemaD
     for (const r of reply.reviews) {
       const bad = Object.entries(r.scores).find(([, v]) => v < 1 || v > 10)
       if (bad) return fail(`score ${bad[0]}=${bad[1]} outside 1..10`)
+      if (isTravelBrief(brief)) {
+        const asked = new Set((r.travel_evidence || []).filter((e) => String(e.evidence).trim()).map((e) => e.question))
+        const missing = TRAVEL_QUESTIONS.map(([id]) => id).filter((id) => !asked.has(id))
+        if (missing.length) return fail(`the review of ${r.author} answers the travel rubric without evidence for: ${missing.join(', ')}`)
+      }
       if (!String(r.adaptive_risk_check || '').trim()) return fail(`the review of ${r.author} leaves adaptive_risk_check empty — say whether the risk note is honest`)
     }
     fs.mkdirSync(path.join(staging, 'reviews'), { recursive: true })
@@ -1035,7 +1117,7 @@ function hybridRequestUnlocked(runDir, author, note = '') {
   })
   const n = Object.keys(t.hybrids).length + 1
   const round = `h${n}`
-  t.hybrids[round] = { author, recipe: merge.recipe, sources, note, requested_at: new Date().toISOString() }
+  t.hybrids[round] = { author, recipe: merge.recipe, pillars: merge.pillars || {}, sources, note, requested_at: new Date().toISOString() }
   writeT(runDir, t)
   return { phase: `hybrid-${round}`, review_phase: `review-${round}` }
 }
@@ -1101,7 +1183,7 @@ export function tournamentView(runDir) {
   const reviews = fs.existsSync(path.join(runDir, 'reviews'))
     ? fs.readdirSync(path.join(runDir, 'reviews')).filter((f) => f.endsWith('.json')).sort().map((f) => {
         const r = readJson(path.join(runDir, 'reviews', f))
-        return { file: `reviews/${f}`, reviewer: r.reviewer, author: r.author, round: r.round, model: r.model, average: avg(Object.values(r.scores)), scores: r.scores, summary: r.summary, strengths: r.strengths, weaknesses: r.weaknesses, improvements: r.improvements, ux_regressions: r.ux_regressions, accessibility: r.accessibility, implementation_risks: r.implementation_risks, confidence: r.confidence, adaptive_issues: r.adaptive_issues || [], adaptive_risk_check: r.adaptive_risk_check || '' }
+        return { file: `reviews/${f}`, reviewer: r.reviewer, author: r.author, round: r.round, model: r.model, average: avg(Object.values(r.scores)), scores: r.scores, summary: r.summary, strengths: r.strengths, weaknesses: r.weaknesses, improvements: r.improvements, ux_regressions: r.ux_regressions, accessibility: r.accessibility, implementation_risks: r.implementation_risks, confidence: r.confidence, adaptive_issues: r.adaptive_issues || [], adaptive_risk_check: r.adaptive_risk_check || '', travel_evidence: r.travel_evidence || [], travel_average: avg(TRAVEL_SCORES.map((k) => r.scores[k]).filter((v) => typeof v === 'number')) }
       })
     : []
   return { competitors, reviews, phases: Object.fromEntries(Object.entries(t.phases).map(([k, v]) => [k, { collected_at: v.collected_at }])), devices: t.devices, brief_sha256: t.brief_sha256, extra_rounds: t.extra_rounds, hybrids: t.hybrids }

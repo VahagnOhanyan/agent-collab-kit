@@ -131,6 +131,20 @@ export function dashboardData(root, { inventory = null, approvalsDir } = {}) {
       concepts = vd.readConcepts(r.dir).concepts.map((c) => ({ id: c.id, name: c.name, version: c.version, image: rel(c.html_image || c.codex_image), author: c.authors?.concept || Object.values(c.authors || {}).join(', '), source: c.source || null }))
     } catch {}
     const tv = st.mode === 'tournament' ? vt.tournamentView(r.dir) : null
+    // Design rationale (the competitor's first reasons) and the reviewers' travel score for each concept.
+    for (const k of concepts) {
+      try {
+        const c = vd.readConcepts(r.dir).concepts.find((x) => x.id === k.id)
+        const spec = c && c.spec_file && fs.existsSync(path.join(r.dir, c.spec_file)) ? readJson(path.join(r.dir, c.spec_file)) : null
+        k.rationale = spec && spec.concept ? spec.concept.rationale.slice(0, 2) : []
+        k.adaptive_risk = c ? c.adaptive_risk || '' : ''
+      } catch {
+        k.rationale = []
+      }
+      const agent = k.source && k.source.agent
+      const tr = tv && agent ? tv.reviews.filter((x) => x.author === agent && x.travel_average != null).map((x) => x.travel_average) : []
+      k.travel_average = tr.length ? +(tr.reduce((a, b) => a + b, 0) / tr.length).toFixed(1) : null
+    }
     const gate = st.approval ? vd.checkApproval(st, r.dir, approvalsDir) : null
     return {
       run_id: st.run_id,
@@ -256,7 +270,7 @@ function runs() {
     }
     const th = el('div', { class: 'thumbs' })
     for (const b of r.baselines.slice(0, 2)) th.append(el('figure', {}, el('img', { src: b, alt: '' }), el('figcaption', { text: 'сейчас' })))
-    for (const k of r.concepts) if (k.image) th.append(el('figure', {}, el('img', { src: k.image, alt: '' }), el('figcaption', { text: k.id + '@v' + k.version + ' ' + k.name })))
+    for (const k of r.concepts) if (k.image) th.append(el('figure', {}, el('img', { src: k.image, alt: '' }), el('figcaption', { text: k.id + '@v' + k.version + ' ' + k.name + (k.travel_average != null ? ' · путешествия ' + k.travel_average : '') }), ...(k.rationale || []).map((x) => el('p', { class: 'mut', text: x })), ...(k.adaptive_risk ? [el('p', { class: 'mut', text: 'риск адаптивности: ' + k.adaptive_risk })] : [])))
     c.append(th)
     const an = Object.entries(r.adaptive.concepts)
     if (an.length || r.adaptive.app.length) {

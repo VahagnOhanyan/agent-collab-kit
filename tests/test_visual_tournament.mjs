@@ -602,7 +602,7 @@ test('the tournament schemas follow strict structured-output rules, and every pr
     rootSchema = vd.loadSchema(uireview, f)
     strict(rootSchema, f)
   }
-  const known = new Set(['AGENT', 'RUN_DIR', 'BRIEF_DIR', 'BRIEF_SHA', 'DEVICE', 'WIDTH', 'HEIGHT', 'MODEL', 'PROJECT_CONTEXT', 'TARGETS', 'OWN', 'REVIEWS', 'RECIPE', 'NOTE', 'SCHEMA_NOTE', 'IMAGES', 'SKILLS', 'ADAPTIVE', 'CHROME'])
+  const known = new Set(['AGENT', 'RUN_DIR', 'BRIEF_DIR', 'BRIEF_SHA', 'DEVICE', 'WIDTH', 'HEIGHT', 'MODEL', 'PROJECT_CONTEXT', 'TARGETS', 'OWN', 'REVIEWS', 'RECIPE', 'NOTE', 'SCHEMA_NOTE', 'IMAGES', 'SKILLS', 'ADAPTIVE', 'CHROME', 'DNA', 'TRAVEL'])
   for (const t of ['compete', 'review', 'refine', 'hybrid']) {
     const text = fs.readFileSync(path.join(uireview, `tournament-${t}.prompt.md`), 'utf8')
     for (const m of text.matchAll(/\{\{([A-Z_]+)\}\}/g)) assert.ok(known.has(m[1]), `${t}: {{${m[1]}}}`)
@@ -902,4 +902,116 @@ test('a brief may carry the app\'s chrome skeleton and ready-cut assets; both ar
   assert.match(p, /Ready-cut images in .*brief\/assets\/ .*: avatar\.png, post-photo\.jpg\./)
   // Without them the prompt says so plainly.
   assert.equal(vt.chromeText(path.join(r, 'nowhere')), '(no shared chrome skeleton or assets in this brief)')
+})
+
+// ---------- travel design intelligence and the product design profile ----------
+
+// A tournament brief of a travel product: a design DNA file and a skill package whose domains include travel.
+function travelTournament(r) {
+  const dir = run(r, 'init', 'trip-detail', '--mode', 'tournament').out.trim()
+  fs.writeFileSync(path.join(dir, 'baseline-default.png'), 'png')
+  fs.writeFileSync(path.join(dir, 'context.md'), 'c')
+  fs.writeFileSync(path.join(r, 'db.md'), 'b')
+  fs.writeFileSync(path.join(r, 'dna.md'), '# Design DNA\n## Confirmed\n- group trips\n## Proposed directions\n- editorial albums\n')
+  ok(run(r, 'mark', dir, 'capture', 'done'))
+  const pkg = (dest) => {
+    fs.mkdirSync(dest, { recursive: true })
+    fs.writeFileSync(path.join(dest, 'INDEX.md'), '# index')
+    return { domains: ['swiftui', 'travel'], skills: [{ id: 'travel-design-intelligence', files: ['SKILL.md'], digest: 'kit' }], dropped: [], bytes: 1 }
+  }
+  vt.buildBrief(dir, vd.readState(dir), { devices: [{ name: 'p', width: 402, height: 874 }], designBrief: path.join(r, 'db.md'), competitors: ['claude', 'codex', 'gemini'], skills: pkg, dna: path.join(r, 'dna.md') })
+  ok(run(r, 'mark', dir, 'brief', 'done'))
+  return dir
+}
+
+test('a travel brief gives every competitor the same design DNA and the travel guidance; the prompts differ only by name', () => {
+  const r = root()
+  const dir = travelTournament(r)
+  const brief = JSON.parse(fs.readFileSync(path.join(dir, 'brief', 'brief.json'), 'utf8'))
+  assert.equal(brief.travel, true)
+  assert.ok(brief.files.some((f) => f.name === 'design-dna.md'), 'the DNA is inside the fingerprint')
+  const prompts = vt.COMPETITORS.map((a) => fs.readFileSync(JSON.parse(run(r, 'stage-begin', dir, 'compete-r0', a, '--vendor', 'codex', '--model', 'm').out).prompt, 'utf8'))
+  for (const p of prompts) {
+    assert.match(p, /design-dna\.md fully — the product's design profile\. Its CONFIRMED part/)
+    assert.match(p, /travel-design-intelligence \(pillars Travel Editorial, Cinematic Journey, Modern Explorer — applied by the function of THIS screen/)
+  }
+  const norm = (p, a) => p.split(a).join('AGENT')
+  assert.equal(norm(prompts[0], 'claude'), norm(prompts[1], 'codex'))
+  assert.equal(norm(prompts[1], 'codex'), norm(prompts[2], 'gemini'))
+})
+
+test('a travel review must score the travel axes and answer every travel question with evidence; the preview shows it', () => {
+  const r = root()
+  const dir = travelTournament(r)
+  for (const a of vt.COMPETITORS) assert.equal(play(r, dir, 'compete-r0', a, conceptReply(`${a}-model`, `${a} concept`)).finish.code, 0)
+  ok(run(r, 'collect', dir, 'compete-r0'))
+  ok(run(r, 'mark', dir, 'compete', 'done'))
+  const t = vt.readT(dir)
+  const b = JSON.parse(run(r, 'stage-begin', dir, 'review-r0', 'claude', '--vendor', 'codex', '--model', 'm').out)
+  assert.match(b.schema, /reply\.schema\.json$/)
+  assert.match(fs.readFileSync(b.prompt, 'utf8'), /`travel_evidence`: one entry for EACH question below[\s\S]*map_understanding: Does the map support geographic understanding/)
+  const travelScores = Object.fromEntries(vt.TRAVEL_SCORES.map((k) => [k, 8]))
+  const evidence = vt.TRAVEL_QUESTIONS.map(([id]) => ({ question: id, verdict: 'partly', evidence: 'the album strip, bottom third', recommendation: 'set the place name in cardSubtitle above the strip' }))
+  const entries = (withTravel, ev = evidence) => vt.reviewTargets(t, 'review-r0', 'claude').map((x) => {
+    const e = reviewEntry(x.author)
+    return withTravel ? { ...e, scores: { ...e.scores, ...travelScores }, travel_evidence: ev } : e
+  })
+  // Without the travel part the reply does not match the travel schema.
+  fs.writeFileSync(b.raw, JSON.stringify({ model: 'm', skills_used: [], reviews: entries(false) }))
+  let f = run(r, 'stage-finish', dir, 'review-r0', 'claude')
+  assert.equal(f.code, 1)
+  assert.match(f.out, /missing 'travel_evocation'|missing 'travel_evidence'/)
+  // A question answered without evidence is refused too.
+  ok(run(r, 'stage-retry', dir, 'review-r0', 'claude', 'test'))
+  const b2 = JSON.parse(run(r, 'stage-begin', dir, 'review-r0', 'claude', '--vendor', 'codex', '--model', 'm').out)
+  fs.writeFileSync(b2.raw, JSON.stringify({ model: 'm', skills_used: [], reviews: entries(true, evidence.map((e) => (e.question === 'storytelling' ? { ...e, evidence: ' ' } : e))) }))
+  f = run(r, 'stage-finish', dir, 'review-r0', 'claude')
+  assert.equal(f.code, 1)
+  assert.match(f.out, /travel rubric without evidence for: storytelling/)
+  // Complete: sealed, and the read model and the preview carry the travel verdicts.
+  for (const a of ['codex', 'gemini']) {
+    const bb = JSON.parse(run(r, 'stage-begin', dir, 'review-r0', a, '--vendor', 'codex', '--model', 'm').out)
+    const targets = vt.reviewTargets(t, 'review-r0', a).map((x) => ({ ...reviewEntry(x.author), scores: { ...reviewEntry(x.author).scores, ...travelScores }, travel_evidence: evidence }))
+    fs.writeFileSync(bb.raw, JSON.stringify({ model: 'm', skills_used: [], reviews: targets }))
+    assert.equal(run(r, 'stage-finish', dir, 'review-r0', a).code, 0)
+  }
+  ok(run(r, 'mark-unavailable', dir, 'review-r0', 'claude', 'test'))
+  ok(run(r, 'collect', dir, 'review-r0'))
+  const rv = vt.tournamentView(dir).reviews.find((x) => x.reviewer === 'codex')
+  assert.equal(rv.travel_average, 8)
+  assert.equal(rv.travel_evidence.length, 10)
+  ok(run(r, 'preview', dir))
+  assert.match(fs.readFileSync(path.join(dir, 'preview.html'), 'utf8'), /Как дизайн путешествий/)
+})
+
+test('a brief without the travel domain keeps the generic review: no travel axes required', () => {
+  const brief = { travel: false }
+  const s = vt.reviewSchema(uireview, brief)
+  assert.ok(!s.properties.reviews.items.required.includes('travel_evidence'))
+  assert.ok(!s.properties.reviews.items.properties.scores.required.includes('travel_evocation'))
+  assert.equal(vt.travelText(brief, 'review'), '(not a travel-product brief — no travel rubric)')
+})
+
+test('a hybrid recipe may name the travel pillar of each part; the author is told, and mixing pillars warns to keep one product', () => {
+  const r = root()
+  const dir = tournamentAtRefine(r)
+  assert.equal(run(r, 'combine', dir, 'layout=X@explorer,typography=C@poster').code, 64)
+  const c = run(r, 'combine', dir, 'layout=X@explorer,typography=C@editorial,motion=G@cinematic')
+  ok(c)
+  assert.match(c.out, /takes several pillars \(explorer, editorial, cinematic\).*ONE product/)
+  assert.deepEqual(JSON.parse(fs.readFileSync(path.join(dir, 'merge-H.json'), 'utf8')).pillars, { layout: 'explorer', typography: 'editorial', motion: 'cinematic' })
+  ok(run(r, 'hybrid-request', dir, 'codex', 'Владелец: карта от Codex, типографика от Claude'))
+  const b = JSON.parse(run(r, 'stage-begin', dir, 'hybrid-h1', 'codex', '--vendor', 'codex', '--model', 'm').out)
+  assert.match(fs.readFileSync(b.prompt, 'utf8'), /"layout":"X — as explorer","typography":"C — as editorial","motion":"G — as cinematic"/)
+})
+
+test('the dashboard shows each concept\'s design rationale and its reviewers\' travel score', () => {
+  const r = root()
+  const dir = tournamentAtRefine(r)
+  ok(run(r, 'dashboard'))
+  const html = fs.readFileSync(path.join(r, '.ui-review', 'dashboard.html'), 'utf8')
+  const data = JSON.parse(html.match(/<script type="application\/json" id="data">([\s\S]*?)<\/script>/)[1])
+  const run0 = data.runs.find((x) => x.run_id === vd.readState(dir).run_id)
+  assert.deepEqual(run0.concepts.find((k) => k.id === 'C').rationale, ['claude concept: hierarchy first'])
+  assert.match(html, /путешествия/)
 })
