@@ -12,6 +12,8 @@
 // with another live task's claim is refused, and it names the task and the owner
 // so the caller can go and talk to them instead of guessing.
 
+import { statSync } from 'node:fs'
+import { join } from 'node:path'
 import { CODES, CollabError } from '../errors.mjs'
 import { effectiveReviewRisk, resolveModel } from '../models.mjs'
 import { projectSettings, sharedInfraHits } from './project-settings.mjs'
@@ -142,6 +144,7 @@ export function createTask(ctx, input) {
   if (!title || title.length < 3) {
     throw new CollabError(CODES.INVALID_INPUT, 'a task needs a title that says what is to be done')
   }
+  assertFilesOnly(ctx, normalisePaths(files), 'create_task files')
   if (role) {
     ctx.registry.role(role)
     // A task for a role nobody holds can never be claimed: it would sit unassigned and look like work in progress.
@@ -394,7 +397,10 @@ export function updateTask(ctx, { task_id, status = null, expected_version, note
     // Field edits (title, description, files…) by any agent keep their old
     // behaviour. STATUS changes do not: see below.
     const fields = { ...task, ...pick(patch, ['title', 'description', 'priority', 'files', 'depends_on', 'branch', 'waiting_on', 'worktree', 'audit_base', 'git_base']) }
-    if (patch.files !== undefined) fields.files = normalisePaths(fields.files)
+    if (patch.files !== undefined) {
+      fields.files = normalisePaths(fields.files)
+      assertFilesOnly(ctx, fields.files, 'update_task files')
+    }
     // `spec` is merged, not replaced: it is filled in as the work is understood,
     // and having to re-send the whole thing to add one criterion is how a field
     // like this ends up unused. It is handled here rather than in `pick` for
@@ -621,6 +627,8 @@ export function claimFiles(ctx, { task_id, paths }) {
       )
     }
 
+    assertFilesOnly(ctx, wanted, 'claim_files')
+
     const now = tx.now()
     const leaseSeconds = ctx.registry.defaults().lease_seconds || DEFAULT_LEASE_SECONDS
     const conflicts = []
@@ -693,6 +701,37 @@ export function releaseFiles(ctx, { task_id, paths }) {
 // register as nested under a POSIX-spelled directory claim.
 const toPosixPath = (p) => String(p).replace(/\\/g, '/')
 const normalisePaths = (paths) => (Array.isArray(paths) ? paths.map(toPosixPath) : paths)
+
+// A CLAIM NAMES FILES, NOT DIRECTORIES (owner's decision, 2026-10-20). A task
+// that claimed four directories of a project tree — every test file among them
+// — held them for a day, and three other agents' tasks, whose files merely lay
+// in those directories, could not start. A directory claim locks every file
+// under it for everyone else, including files the claimant never touches.
+// Refused wherever a path enters `files`: a trailing '/' is a directory by
+// spelling, an existing directory under the code root is one by fact. A file
+// that does not exist yet can still be named. Releasing an old directory claim
+// still works — release_files takes paths exactly as they were claimed.
+function assertFilesOnly(ctx, paths, where) {
+  if (!Array.isArray(paths)) return
+  const root = ctx.roots?.codeRoot
+  const directories = paths.filter((p) => p.endsWith('/') || (root && isDirectory(join(root, p))))
+  if (directories.length) {
+    throw new CollabError(
+      CODES.INVALID_INPUT,
+      `${where} takes files, not directories: ${directories.join(', ')}. Name the files the work changes ` +
+        '(a file that does not exist yet can be named too) — a directory claim locks every file under it for every other agent.',
+      { directories }
+    )
+  }
+}
+
+function isDirectory(path) {
+  try {
+    return statSync(path).isDirectory()
+  } catch {
+    return false
+  }
+}
 
 // Directory-prefix aware: claiming `App/Map/` conflicts with a claim on a
 // file inside it, which is the case that actually bites.

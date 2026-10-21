@@ -241,7 +241,7 @@ export const TOOLS = [
         needs_review: bool('Whether it must pass an independent review before it can be completed. Defaults to true.'),
         action: str('What you will DO: a verb and an object ("fix the frame crop on iPhone Duo", "write tests for the story model", "исправить обрезку кадра"). Not the task title, not a symptom. This is what gets classified; without it the title is.'),
         action_kind: str('The kind of action, when the words have no verb the table knows. It can raise the class the words give, never lower it.', { enum: ['read', 'edit', 'test', 'publish', 'delete', 'secrets', 'deploy', 'pay'] }),
-        files: arr('Files or directories this work will touch.', { type: 'string' }),
+        files: arr('Files this work will touch — files, not directories: a directory is refused, it would lock every file under it for every other agent. A file that does not exist yet can be named.', { type: 'string' }),
         depends_on: arr('Task ids this one waits for.', { type: 'string' }),
         parent_task: str('The task this one is created within. Omit it and, if you hold exactly one task right now, that one becomes the parent; with several held there is no guess.'),
         spec: SPEC
@@ -380,7 +380,7 @@ export const TOOLS = [
     description:
       'Declare which files this task owns. Overlapping with another live task is refused, and the error names the task ' +
       'and the agent holding them, so two agents cannot silently edit the same file in this shared working tree.',
-    inputSchema: object({ task_id: str('The task id.'), paths: arr('Repository-relative files or directories.', { type: 'string' }) }, ['task_id', 'paths']),
+    inputSchema: object({ task_id: str('The task id.'), paths: arr('Repository-relative files — not directories: a directory is refused, it would lock every file under it. A file that does not exist yet can be named.', { type: 'string' }) }, ['task_id', 'paths']),
     annotations: WRITE,
     handler: (input, api) => api.claimFiles(input)
   },

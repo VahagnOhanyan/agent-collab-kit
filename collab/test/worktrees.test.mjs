@@ -2,7 +2,7 @@
 // (release_files), shared infrastructure that is requested rather than claimed,
 // and findings that must be re-read before a fix starts from a later commit.
 import assert from 'node:assert/strict'
-import { existsSync, readFileSync } from 'node:fs'
+import { existsSync, mkdirSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 import test from 'node:test'
 
@@ -40,22 +40,48 @@ test('release_files gives back part of a claim, and the other task can take it a
   try {
     const mine = await w.claude.createTask({ title: 'Audit the album', action: 'edit a file' })
     await w.claude.claimTask({ task_id: mine.id })
-    await w.claude.claimFiles({ task_id: mine.id, paths: ['App/Album/', 'App/Shared/Theme.swift'] })
+    await w.claude.claimFiles({ task_id: mine.id, paths: ['App/Album/AlbumView.swift', 'App/Shared/Theme.swift'] })
 
     const theirs = await w.codex.createTask({ title: 'Theme pass', action: 'edit a file' })
     await w.codex.claimTask({ task_id: theirs.id })
     await rejects(() => w.codex.claimFiles({ task_id: theirs.id, paths: ['App/Shared/Theme.swift'] }), CODES.PATH_CONFLICT)
 
     const released = await w.claude.releaseFiles({ task_id: mine.id, paths: ['App/Shared/Theme.swift'] })
-    assert.deepEqual(released.files, ['App/Album/'])
+    assert.deepEqual(released.files, ['App/Album/AlbumView.swift'])
     const taken = await w.codex.claimFiles({ task_id: theirs.id, paths: ['App/Shared/Theme.swift'] })
     assert.deepEqual(taken.files, ['App/Shared/Theme.swift'])
 
     // A path that was never claimed is not silently "released".
     const error = await rejects(() => w.claude.releaseFiles({ task_id: mine.id, paths: ['App/Nowhere.swift'] }), CODES.NOT_FOUND)
-    assert.deepEqual(error.details.held, ['App/Album/'])
+    assert.deepEqual(error.details.held, ['App/Album/AlbumView.swift'])
     // Somebody else's task cannot have its claim released from under it.
-    await rejects(() => w.codex.releaseFiles({ task_id: mine.id, paths: ['App/Album/'] }), CODES.NOT_PERMITTED)
+    await rejects(() => w.codex.releaseFiles({ task_id: mine.id, paths: ['App/Album/AlbumView.swift'] }), CODES.NOT_PERMITTED)
+  } finally {
+    w.cleanup()
+  }
+})
+
+test('a claim names files: a directory is refused wherever a path enters files, by spelling or by fact', async () => {
+  const w = world()
+  try {
+    mkdirSync(join(w.sbx.root, 'App', 'Map'), { recursive: true })
+    const task = await w.claude.createTask({ title: 'Map pass', action: 'edit a file' })
+    await w.claude.claimTask({ task_id: task.id })
+
+    const spelled = await rejects(() => w.claude.claimFiles({ task_id: task.id, paths: ['App/Feed/', 'App/Feed/FeedView.swift'] }), CODES.INVALID_INPUT)
+    assert.deepEqual(spelled.details.directories, ['App/Feed/'])
+    // An existing directory named without the slash is a directory all the same.
+    const existing = await rejects(() => w.claude.claimFiles({ task_id: task.id, paths: ['App/Map'] }), CODES.INVALID_INPUT)
+    assert.deepEqual(existing.details.directories, ['App/Map'])
+    // Nothing was claimed by a refused call.
+    assert.deepEqual(w.claude.getTask({ task_id: task.id }).files, [])
+
+    await rejects(() => w.claude.createTask({ title: 'Wide', action: 'edit a file', files: ['App/'] }), CODES.INVALID_INPUT)
+    await rejects(() => w.claude.updateTask({ task_id: task.id, patch: { files: ['App/Map'] } }), CODES.INVALID_INPUT)
+
+    // Files are fine, including one that does not exist yet.
+    const claimed = await w.claude.claimFiles({ task_id: task.id, paths: ['App/Map/MapView.swift', 'App/Map/NewOverlay.swift'] })
+    assert.deepEqual(claimed.files, ['App/Map/MapView.swift', 'App/Map/NewOverlay.swift'])
   } finally {
     w.cleanup()
   }
@@ -73,8 +99,8 @@ test('shared infrastructure is requested, not claimed: a feature task is refused
     assert.deepEqual(w.claude.getTask({ task_id: feature.id }).files, [])
     // Claiming the parent of a listed file is the same thing as claiming the file.
     await rejects(() => w.claude.claimFiles({ task_id: feature.id, paths: ['App/Network/'] }), CODES.REQUIRES_COORDINATION)
-    // The feature's own area is fine.
-    await w.claude.claimFiles({ task_id: feature.id, paths: ['App/Feed/'] })
+    // The feature's own files are fine.
+    await w.claude.claimFiles({ task_id: feature.id, paths: ['App/Feed/FeedView.swift'] })
 
     const infra = await w.claude.createTask({ title: 'Register the feed service', action: 'edit a file', spec: { infra_request: true } })
     await w.claude.claimTask({ task_id: infra.id })
@@ -114,19 +140,19 @@ test('findings made against an older snapshot must be re-read before the task cl
   try {
     const task = await w.claude.createTask({ title: 'Playback audit', action: 'edit a file' })
     await w.claude.claimTask({ task_id: task.id, git_base: 'bbbbbbb', audit_base: 'aaaaaaa' })
-    const error = await rejects(() => w.claude.claimFiles({ task_id: task.id, paths: ['App/Playback/'] }), CODES.DELTA_REQUIRED)
+    const error = await rejects(() => w.claude.claimFiles({ task_id: task.id, paths: ['App/Playback/PlaybackView.swift'] }), CODES.DELTA_REQUIRED)
     assert.deepEqual(error.details, { audit_base: 'aaaaaaa', git_base: 'bbbbbbb' })
     assert.match(error.message, /delta_checked_at/)
 
     await w.claude.updateTask({ task_id: task.id, patch: { spec: { delta_checked_at: '2026-10-06T12:00:00.000Z' } } })
-    const claimed = await w.claude.claimFiles({ task_id: task.id, paths: ['App/Playback/'] })
-    assert.deepEqual(claimed.files, ['App/Playback/'])
+    const claimed = await w.claude.claimFiles({ task_id: task.id, paths: ['App/Playback/PlaybackView.swift'] })
+    assert.deepEqual(claimed.files, ['App/Playback/PlaybackView.swift'])
     assert.equal(claimed.audit_base, 'aaaaaaa')
 
     // The same snapshot and start commit need no delta.
     const fresh = await w.claude.createTask({ title: 'Fresh', action: 'edit a file' })
     await w.claude.claimTask({ task_id: fresh.id, git_base: 'ccccccc', audit_base: 'ccccccc' })
-    await w.claude.claimFiles({ task_id: fresh.id, paths: ['App/Fresh/'] })
+    await w.claude.claimFiles({ task_id: fresh.id, paths: ['App/Fresh/FreshView.swift'] })
 
     // A timestamp that is not one is refused where it is written.
     await rejects(() => w.claude.updateTask({ task_id: fresh.id, patch: { spec: { delta_checked_at: 'yesterday' } } }), CODES.INVALID_INPUT)

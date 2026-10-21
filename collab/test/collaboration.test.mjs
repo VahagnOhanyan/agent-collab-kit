@@ -477,7 +477,7 @@ test('two tasks cannot claim the same file, and the error names who holds it', a
   }
 })
 
-test('claiming a directory conflicts with a claim on a file inside it', async () => {
+test('a directory is never claimed: the whole domain is named file by file, and a file inside another claim conflicts', async () => {
   const w = world()
   try {
     const first = await w.claude.createTask({ title: 'One file', action: 'edit a file' })
@@ -486,13 +486,17 @@ test('claiming a directory conflicts with a claim on a file inside it', async ()
 
     const second = await w.codex.createTask({ title: 'The whole domain', action: 'refactor the domain' })
     await w.codex.claimTask({ task_id: second.id })
-    let error = null
-    try {
-      await w.codex.claimFiles({ task_id: second.id, paths: ['backend/src/domains/trip/'] })
-    } catch (e) {
-      error = e
+    const claim = async (paths) => {
+      try {
+        await w.codex.claimFiles({ task_id: second.id, paths })
+        return null
+      } catch (e) {
+        return e
+      }
     }
-    assert.equal(error.code, CODES.PATH_CONFLICT, 'a directory claim must see the file claim inside it')
+    // Refused before it is compared with anything: it would lock every file under it (2026-10-20).
+    assert.equal((await claim(['backend/src/domains/trip/']))?.code, CODES.INVALID_INPUT, 'a directory claim is refused')
+    assert.equal((await claim(['backend/src/domains/trip/tripRoutes.js', 'backend/src/domains/trip/tripService.js']))?.code, CODES.PATH_CONFLICT, 'a file another task holds conflicts')
   } finally {
     w.cleanup()
   }
