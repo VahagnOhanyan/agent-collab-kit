@@ -34,7 +34,7 @@
 //   vd.mjs policy                              activation policy MANUAL|SUGGEST|AUTO (VD_ACTIVATION, ui-review.json visual_design.activation)
 //
 // Tournament (vd-tournament.mjs; init with --mode tournament; vendors are launched by tournament.sh):
-//   vd.mjs brief RUN --design-brief FILE --device name:WxH [--competitors a,b,c] [--dna FILE] [--chrome FILE] [--assets DIR]   fingerprinted inputs
+//   vd.mjs brief RUN --design-brief FILE --device name:WxH [--competitors a,b,c] [--matrix FILE|none --adaptive-waiver WORDS] [--dna FILE] [--chrome FILE] [--assets DIR]   fingerprinted inputs
 //                                              (.ui-review/profile.json: {"dna": "<path>", "domains": ["travel"]} adds both to every brief)
 //   vd.mjs stage-begin RUN PHASE AGENT --vendor V --model M [--context FILE]   staging dir + prompt (JSON)
 //   vd.mjs stage-finish RUN PHASE AGENT [--rc N] [--reason T]   parse, validate, render, seal
@@ -670,13 +670,18 @@ function main(argv) {
         const sel = vs.select(reg, { domains, stage: 'tournament' })
         skills = (dest) => vs.buildPackage(reg, sel, dest)
       }
-      // Style first, adaptation after (owner, 16.10.2026): a tournament brief has no device matrix. The chosen
-      // concept is adapted in a later stage; competitors only note the risk (concept.adaptive_risk).
-      if (flag(args, '--matrix') || flag(args, '--adaptive-waiver')) throw new vd.VdError('a tournament chooses the style only — adaptation to other sizes comes after the owner approves one; --matrix/--adaptive-waiver are gone', 64)
-      const brief = vt.buildBrief(dir, state, { devices: devices.length ? devices : [{ name: 'phone', width: 440, height: 956 }], designBrief, competitors, skills, dna: dnaArg, chrome: flag(args, '--chrome') || null, assets: flag(args, '--assets') || null })
+      // Adaptive design is mandatory (owner, 26.10.2026, reverses 16.10.2026): the kit's default device matrix +
+      // the project's .ui-review/adaptive-matrix.json override; `--matrix none` = off, and only with the owner's words.
+      const matrixArg = flag(args, '--matrix') || 'default'
+      const waiver = flag(args, '--adaptive-waiver') || null
+      const matrix = matrixArg === 'none' ? null : va.loadMatrix({ ...(matrixArg !== 'default' ? { file: matrixArg } : {}), override: path.join(repoRoot(), '.ui-review', 'adaptive-matrix.json') })
+      if (!matrix && !waiver) throw new vd.VdError('adaptive design is mandatory: --matrix none needs --adaptive-waiver "<the owner\'s words>"', 64)
+      // Coverage and the waiver are enforced by buildBrief itself.
+      const brief = vt.buildBrief(dir, state, { devices: devices.length ? devices : [{ name: 'phone', width: 440, height: 956 }], designBrief, competitors, skills, matrix, adaptiveWaiver: waiver, dna: dnaArg, chrome: flag(args, '--chrome') || null, assets: flag(args, '--assets') || null })
       if (brief.skills) out(`skills (${brief.skills.domains.join(', ')}): ${brief.skills.skills.map((s) => s.id).join(', ')} · ${Math.round(brief.skills.bytes / 1024)} KB`)
       const top = brief.files.filter((f) => !f.name.startsWith('skills/'))
       out(`brief ${brief.sha256.slice(0, 16)}: ${top.map((f) => f.name).join(', ')}${brief.files.length > top.length ? ` + ${brief.files.length - top.length} skill file(s)` : ''}`)
+      if (matrix) out(`matrix: ${matrix.map((c) => `${c.id}${c.capture !== 'auto' ? `(${c.capture})` : ''}`).join(', ')}`)
       out(`competitors: ${competitors.join(', ')} · devices: ${brief.devices.map((d) => `${d.name} ${d.width}x${d.height}`).join(', ')}`)
       return 0
     }
@@ -999,7 +1004,7 @@ function main(argv) {
           if (ids && !ids.includes(s.id)) continue
           try {
             const r = vs.syncSkill(s, { record })
-            out(`${s.id}: ${r.files} file(s) → ${r.dir}${record ? `  digest ${r.digest}` : ''}`)
+            out(`${s.id}: ${r.files} file(s) → ${r.dir}${record ? `  digest ${r.digest}${r.build ? `  build ${r.build}` : ''}` : ''}`)
           } catch (e) {
             if (!(e instanceof vd.VdError)) throw e
             bad++

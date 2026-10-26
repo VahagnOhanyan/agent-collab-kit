@@ -8,7 +8,7 @@
     "html",
     "response",
     "skills_used",
-    "adaptive_risk"
+    "adaptive"
   ],
   "$defs": {
     "skill_use": {
@@ -133,6 +133,7 @@
         "interactions",
         "preserved",
         "behaviour_changes",
+        "adaptive",
         "accessibility",
         "risks"
       ],
@@ -240,6 +241,13 @@
           },
           "description": "Anything that changes what a gesture does or where navigation leads. Empty when the redesign is visual only."
         },
+        "adaptive": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "How it adapts: small/large phones, Dynamic Type, long localized text, foldables per the brief."
+        },
         "accessibility": {
           "type": "array",
           "items": {
@@ -289,27 +297,121 @@
         }
       }
     },
-    "adaptive_risk": {
+    "adaptive": {
       "type": "object",
       "additionalProperties": false,
-      "description": "A risk note, not an adaptive design: adaptation (small and large phones, accessibility text sizes, iPhone Duo) is designed AFTER the owner chooses a style. Say honestly how hard THIS style will be to adapt — e.g. a dense horizontal strip that cannot hold accessibility text sizes, a layout that has nothing to do with a wide inner display. Nothing is rendered or checked for it.",
+      "description": "How the design adapts — decided by available space and capabilities, never by device model names. The HTML must actually do this at every configuration in the brief (it is rendered and checked at each).",
       "required": [
-        "level",
-        "note"
+        "main_layout",
+        "compact_layout",
+        "expanded_layout",
+        "rearrangement",
+        "typography_scaling",
+        "sheet_adaptation",
+        "navigation_adaptation",
+        "safe_area",
+        "state_preservation",
+        "foldable",
+        "per_configuration"
       ],
       "properties": {
-        "level": {
+        "main_layout": {
           "type": "string",
-          "enum": [
-            "low",
-            "medium",
-            "high"
-          ],
-          "description": "low — the style adapts with ordinary wrapping and stacking; medium — some parts need a different arrangement; high — the style's core idea breaks at some size and would need redesign."
+          "description": "The layout at a standard iPhone width."
         },
-        "note": {
+        "compact_layout": {
           "type": "string",
-          "description": "One or two sentences: which part of the style is at risk and at which size (compact width, accessibility text, wide display)."
+          "description": "What changes when width or height is tight (small phone, folded outer display, large Dynamic Type)."
+        },
+        "expanded_layout": {
+          "type": "string",
+          "description": "What the extra space is used for at regular width (Duo inner display) — e.g. map + detail, map + media; or why one column stays."
+        },
+        "rearrangement": {
+          "type": "array",
+          "items": {
+            "type": "string"
+          },
+          "description": "Rules for moving/regrouping components between layouts, each with the trigger (available width/height, size class, Dynamic Type accessibility size)."
+        },
+        "typography_scaling": {
+          "type": "string",
+          "description": "How type scales to accessibility sizes: what wraps, what stacks, what moves to a second line; nothing essential truncated."
+        },
+        "sheet_adaptation": {
+          "type": "string",
+          "description": "Bottom sheet detents and geometry per layout (compact vs regular); what the sheet becomes when there is room beside the map."
+        },
+        "navigation_adaptation": {
+          "type": "string",
+          "description": "Navigation structure per layout (stack vs split / ArrangementView), and where system bars go (trailing vertical bars on the Duo outer display)."
+        },
+        "safe_area": {
+          "type": "string",
+          "description": "Safe-area and cutout behaviour per edge; what may extend under the status bar / home indicator (map, media) and what must not (controls, text)."
+        },
+        "state_preservation": {
+          "type": "string",
+          "description": "What state survives a size change or fold (selected step, sheet detent, scroll position, playback) and how (AnyLayout / identity kept)."
+        },
+        "foldable": {
+          "type": "object",
+          "additionalProperties": false,
+          "required": [
+            "folded",
+            "unfolded",
+            "half_open",
+            "hinge_rule"
+          ],
+          "properties": {
+            "folded": {
+              "type": "string",
+              "description": "Outer display."
+            },
+            "unfolded": {
+              "type": "string",
+              "description": "Inner display flat."
+            },
+            "half_open": {
+              "type": "string",
+              "description": "Half-open posture — the fold is a reserved region."
+            },
+            "hinge_rule": {
+              "type": "string",
+              "description": "What never sits on the fold, and how it is kept off it (ReservedRegion(.division), displacement)."
+            }
+          }
+        },
+        "per_configuration": {
+          "type": "array",
+          "description": "One entry per configuration id listed in the brief.",
+          "items": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "config",
+              "layout",
+              "notes"
+            ],
+            "properties": {
+              "config": {
+                "type": "string",
+                "description": "Configuration id from the brief."
+              },
+              "layout": {
+                "type": "string",
+                "enum": [
+                  "compact",
+                  "regular",
+                  "compact-accessibility"
+                ]
+              },
+              "notes": {
+                "type": "string",
+                "description": "What is specific to this configuration."
+              }
+            }
+          }
         }
       }
     }

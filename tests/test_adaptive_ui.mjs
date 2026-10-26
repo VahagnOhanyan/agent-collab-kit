@@ -174,12 +174,14 @@ if (a.includes('--dump-dom')) { const m = /\\.concept\\.([a-z0-9-]+)\\.html$/.ex
   fs.chmodSync(f, 0o755)
   return f
 }
-const conceptReply = (name, risk = { level: 'low', note: 'wraps and stacks' }) => ({ model: 'm', analysis: { weaknesses: [], strengths_to_keep: [] }, concept: { name, direction: 'd', rationale: ['r'], components: [], typography: [], colors: [], spacing: [], radii: [], materials: [], motion: [], interactions: [], preserved: [], behaviour_changes: [], accessibility: [], risks: [] }, html: '<html><body>' + 'x'.repeat(300) + '</body></html>', response: { adopted: [], rejected: [], change_summary: [] }, skills_used: [], adaptive_risk: risk })
+const adaptiveSpec = fullSpec(['standard', 'duo-half-open', 'ax'])
+const conceptReply = (name) => ({ model: 'm', analysis: { weaknesses: [], strengths_to_keep: [] }, concept: { name, direction: 'd', rationale: ['r'], components: [], typography: [], colors: [], spacing: [], radii: [], materials: [], motion: [], interactions: [], preserved: [], behaviour_changes: [], adaptive: [], accessibility: [], risks: [] }, html: '<html><body>' + 'x'.repeat(300) + '</body></html>', response: { adopted: [], rejected: [], change_summary: [] }, skills_used: [], adaptive: adaptiveSpec })
 
-// A tournament run at its brief. Style first, adaptation after (owner, 16.10.2026): the brief has no matrix.
-function tournament(reports = {}) {
+function tournament(reports) {
   const root = tmp()
   fs.mkdirSync(path.join(root, '.collab', 'approvals'), { recursive: true })
+  const matrix = path.join(root, 'matrix.json')
+  fs.writeFileSync(matrix, JSON.stringify({ schema_version: 1, configurations: [cfg('standard'), halfOpen, cfg('ax', { type_scale: 3.12 }), cfg('landscape', { width: 874, height: 402, capture: 'n/a', capture_reason: 'portrait-only app', mandatory: false })] }))
   const env = { ...process.env, VD_ROOT: root, VD_APPROVALS_DIR: path.join(root, '.collab', 'approvals'), VD_CHROME: fakeChrome(root, reports), KIT_COLLAB_BIN: '/nonexistent', VD_REVOCATIONS_FILE: path.join(root, 'revocations.jsonl') }
   const vd = (...a) => {
     const r = spawnSync(process.execPath, [cli, ...a], { cwd: root, encoding: 'utf8', env })
@@ -190,34 +192,118 @@ function tournament(reports = {}) {
   fs.writeFileSync(path.join(dir, 'context.md'), 'ctx')
   fs.writeFileSync(path.join(root, 'db.md'), 'brief')
   vd('mark', dir, 'capture', 'done')
-  return { root, dir, vd, brief: (...extra) => vd('brief', dir, '--design-brief', path.join(root, 'db.md'), '--domains', 'none', '--competitors', 'claude,codex', ...extra) }
+  const b = vd('brief', dir, '--design-brief', path.join(root, 'db.md'), '--domains', 'none', '--matrix', matrix, '--competitors', 'claude,codex')
+  assert.equal(b.code, 0, b.out)
+  vd('mark', dir, 'brief', 'done')
+  return { root, dir, vd }
+}
+function compete(t) {
+  for (const a of ['claude', 'codex']) {
+    const b = t.vd('stage-begin', t.dir, 'compete-r0', a, '--vendor', 'codex', '--model', 'm')
+    assert.equal(b.code, 0, b.out)
+    fs.writeFileSync(JSON.parse(b.out).raw, JSON.stringify(conceptReply(a)))
+    const f = t.vd('stage-finish', t.dir, 'compete-r0', a)
+    assert.equal(f.code, 0, f.out)
+  }
+  assert.equal(t.vd('collect', t.dir, 'compete-r0').code, 0)
+}
+function toReview(t) {
+  t.vd('mark', t.dir, 'compete', 'done')
+  for (const a of ['claude', 'codex']) {
+    const b = JSON.parse(t.vd('stage-begin', t.dir, 'review-r0', a, '--vendor', 'codex').out)
+    const author = a === 'claude' ? 'codex' : 'claude'
+    const sc = Object.fromEntries(['hierarchy', 'typography', 'spacing', 'premium', 'photography', 'map_overlays', 'ux_consistency', 'accessibility', 'platform', 'motion', 'feasibility', 'design_system', 'compact_usability', 'expanded_composition', 'dynamic_type', 'safe_areas', 'fold_awareness', 'navigation_consistency', 'gesture_conflicts', 'layout_stability', 'adaptation_quality'].map((k) => [k, 6]))
+    fs.writeFileSync(b.raw, JSON.stringify({ model: 'm', skills_used: [], reviews: [{ author, strengths: [], weaknesses: [], improvements: [], ux_regressions: [], accessibility: [], implementation_risks: [], scores: sc, confidence: 'low', summary: 's', adaptive_issues: [{ config: 'duo-half-open', issue: 'button on the fold', evidence: 'concept.duo-half-open.png bottom bar', severity: 'blocker' }] }] }))
+    assert.equal(t.vd('stage-finish', t.dir, 'review-r0', a).code, 0)
+  }
+  t.vd('collect', t.dir, 'review-r0')
+  t.vd('mark', t.dir, 'crossreview', 'done')
+  t.vd('mark', t.dir, 'refine', 'skipped')
+  assert.equal(t.vd('preview', t.dir).code, 0)
+  assert.equal(t.vd('mark', t.dir, 'review', 'done').code, 0)
 }
 
-test('a tournament brief takes no device matrix: adaptation comes after the style is approved', () => {
-  const t = tournament()
-  const m = t.brief('--matrix', 'default')
-  assert.equal(m.code, 64)
-  assert.match(m.out, /chooses the style only — adaptation to other sizes comes after the owner approves one/)
-  assert.equal(t.brief('--matrix', 'none', '--adaptive-waiver', 'x').code, 64)
-  assert.equal(t.brief().code, 0)
-  assert.equal(JSON.parse(fs.readFileSync(path.join(t.dir, 'brief', 'brief.json'), 'utf8')).matrix, null)
-  const b = t.vd('stage-begin', t.dir, 'compete-r0', 'claude', '--vendor', 'claude')
-  assert.equal(b.code, 0, b.out)
-  const p = fs.readFileSync(JSON.parse(b.out).prompt, 'utf8')
-  assert.match(p, /designed AFTER the owner chooses a style/)
-  assert.match(p, /Fill `adaptive_risk`/)
-  assert.doesNotMatch(p, /EVERY configuration|per_configuration|data-vd-/)
+test('a brief without a device matrix needs the owner\'s waiver, and a matrix that checks too little is refused', () => {
+  const root = tmp()
+  const env = { ...process.env, VD_ROOT: root, KIT_COLLAB_BIN: '/nonexistent' }
+  const vd = (...a) => spawnSync(process.execPath, [cli, ...a], { cwd: root, encoding: 'utf8', env })
+  const dir = vd('init', 's', '--mode', 'tournament').stdout.trim()
+  fs.writeFileSync(path.join(dir, 'baseline-default.png'), 'png')
+  fs.writeFileSync(path.join(dir, 'context.md'), 'c')
+  fs.writeFileSync(path.join(root, 'db.md'), 'b')
+  assert.equal(vd('brief', dir, '--design-brief', path.join(root, 'db.md'), '--domains', 'none', '--matrix', 'none').status, 64)
+  const thin = path.join(root, 'm.json')
+  fs.writeFileSync(thin, JSON.stringify({ schema_version: 1, configurations: [cfg('standard'), cfg('adv', { class: 'regular', mandatory: false })] }))
+  const r = vd('brief', dir, '--design-brief', path.join(root, 'db.md'), '--domains', 'none', '--matrix', thin)
+  assert.equal(r.status, 65)
+  assert.match(r.stderr, /no mandatory regular-width.*no mandatory accessibility/)
 })
 
-test('a run whose brief was built with a device matrix keeps its concepts but takes no new phase', () => {
-  const t = tournament()
-  assert.equal(t.brief().code, 0)
-  const bf = path.join(t.dir, 'brief', 'brief.json')
-  const brief = JSON.parse(fs.readFileSync(bf, 'utf8'))
-  fs.writeFileSync(bf, JSON.stringify({ ...brief, matrix: [cfg('standard')] }))
-  const b = t.vd('stage-begin', t.dir, 'compete-r0', 'codex', '--vendor', 'codex')
-  assert.equal(b.code, 1)
-  assert.match(b.out, /carries a device matrix .* new phases need a new run/)
+test('every concept is rendered and checked at each renderable configuration; n/a is not rendered; the prompt carries the contract', () => {
+  const t = tournament({})
+  const b = JSON.parse(t.vd('stage-begin', t.dir, 'compete-r0', 'claude', '--vendor', 'claude').out)
+  const p = fs.readFileSync(b.prompt, 'utf8')
+  assert.match(p, /rendered by the shared browser at EVERY configuration/)
+  assert.match(p, /`duo-half-open` duo-half-open: 669×951 pt, regular width.*FOLD: horizontal band 27 pt at 475\.5 pt/)
+  assert.match(p, /Not applicable to this product: `landscape` — portrait-only app/)
+  t.vd('stage-abort', t.dir, 'compete-r0', 'claude', 'test')
+  compete({ ...t, vd: t.vd })
+})
+
+// The owner chooses a concept (refused while its adaptive verdict fails), the spec is written for it, and
+// the one approval request then names the verdict. Returns the choose result.
+function chooseWithSpec(t, id) {
+  const c = t.vd('choose', t.dir, id, 'Владелец: беру этот')
+  if (c.code !== 0) return c
+  const st = JSON.parse(fs.readFileSync(path.join(t.dir, 'state.json'), 'utf8'))
+  fs.writeFileSync(path.join(t.dir, 'spec.json'), JSON.stringify({ spec_version: 1, run_id: st.run_id, concept_id: st.choice.concept, concept_version: st.choice.version, concept_fingerprint: st.choice.fingerprint, screen: 's', tokens: { color: [], typography: [], spacing: [], radius: [], elevation: [] }, components: [], layout: { hierarchy: [], constraints: [], safe_area: 'x', responsive: [] }, interactions: [], motion: [], accessibility: { contrast: 'x', dynamic_type: 'x', hit_targets: 'x', voiceover: [], reduce_motion: 'x' }, assets: [], behaviour_changes: [], design_system_changes: [] }))
+  assert.equal(t.vd('mark', t.dir, 'spec', 'done').code, 0)
+  return c
+}
+
+test('approval needs a passing adaptive verdict; the owner can accept a documented exception, which is part of what is approved', () => {
+  const t = tournament({ 'duo-half-open': [{ check: 'hinge', severity: 'blocker', element: 'Steps' }] })
+  compete(t)
+  const c = JSON.parse(fs.readFileSync(path.join(t.dir, 'concepts.json'), 'utf8')).concepts.find((x) => x.id === 'C')
+  assert.equal(c.adaptive_note, 'adaptive: FAIL in duo-half-open')
+  for (const f of ['concept.standard.png', 'concept.standard.layout.json', 'concept.duo-half-open.png']) assert.ok(fs.existsSync(path.join(t.dir, 'competitors', 'claude', 'r0', f)), f)
+  assert.ok(!fs.existsSync(path.join(t.dir, 'competitors', 'claude', 'r0', 'concept.landscape.png')))
+  toReview(t)
+  const refused = chooseWithSpec(t, 'C')
+  assert.equal(refused.code, 1)
+  assert.match(refused.out, /fails in duo-half-open/)
+  assert.equal(t.vd('adaptive-accept', t.dir, 'C', 'duo-half-open/hinge').code, 64, 'words required')
+  const acc = t.vd('adaptive-accept', t.dir, 'C', 'duo-half-open/hinge', 'Владелец: на сгибе пока оставляем, этап 2')
+  assert.match(acc.out, /C@v2: adaptive: pass with owner exceptions duo-half-open\/hinge/)
+  assert.equal(chooseWithSpec(t, 'C').code, 0)
+  const summary = t.vd('approval-request', t.dir).out.trim()
+  assert.match(summary, /— adaptive: pass with owner exceptions duo-half-open\/hinge$/)
+  const id = 'apr_adapt1'
+  fs.writeFileSync(path.join(t.root, '.collab', 'approvals', `${id}.json`), JSON.stringify({ status: 'granted', action: { summary } }))
+  t.vd('approval-link', t.dir, id)
+  assert.equal(t.vd('check-approval', t.dir).code, 0)
+  // Withdrawing the exception changes the adaptive file → new version → the grant no longer covers it.
+  fs.writeFileSync(path.join(t.dir, 'adaptive-exceptions.json'), '{}')
+  t.vd('adaptive-accept', t.dir, 'X', 'standard/*', 'unrelated')
+  const closed = t.vd('check-approval', t.dir)
+  assert.equal(closed.code, 1)
+  assert.match(closed.out, /now v3|fingerprint mismatch/)
+})
+
+test('a concept that passes everywhere is offered for approval with the pass in the approval text; the device matrix is in the preview', () => {
+  const t = tournament({})
+  compete(t)
+  toReview(t)
+  assert.equal(chooseWithSpec(t, 'X').code, 0)
+  const s = t.vd('approval-request', t.dir)
+  assert.equal(s.code, 0, s.out)
+  assert.match(s.out, /adaptive: all 3 mandatory configurations pass/)
+  const html = fs.readFileSync(path.join(t.dir, 'preview.html'), 'utf8')
+  const data = JSON.parse(html.match(/<script type="application\/json" id="data">([\s\S]*?)<\/script>/)[1])
+  assert.ok(data.adaptive && data.adaptive.configs.some((c) => c.id === 'duo-half-open'))
+  assert.deepEqual(Object.keys(data.adaptive.concepts).sort(), ['C', 'X'])
+  assert.match(html, /Device Matrix/)
+  assert.doesNotThrow(() => new Function(html.match(/<script>([\s\S]*?)<\/script>/)[1]))
 })
 
 test('adaptive-app reports every configuration honestly: checked, missing, manual, unverified, n/a', () => {

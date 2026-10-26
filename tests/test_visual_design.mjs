@@ -733,7 +733,7 @@ test('status names the chosen concept with the owner\'s words; the spec stage ca
   assert.match(run(r, 'mark', dir, 'spec', 'skipped').out, /cannot be skipped/)
 })
 
-test('a concept from a run built before "style first" still holds to its adaptive verdict when chosen', () => {
+test('a concept with an adaptive verdict holds to it when chosen', () => {
   const r = root()
   const dir = runAtReview(r)
   const f = path.join(dir, 'concepts.json')

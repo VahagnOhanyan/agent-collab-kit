@@ -17,6 +17,6 @@ Do not change the design: the same layout, components, tokens, copy and hierarch
 ```
 
 ## Rules for the HTML (unchanged)
-ONE self-contained document at {{DEVICE}}, inline CSS, no external URL, brief images by relative path `../../../brief/<file>` or data: URIs, `body{margin:0;position:relative;width:{{WIDTH}}px;height:{{HEIGHT}}px;overflow:hidden}`. When you take a photo from a screenshot of the app, crop it so no part of the app's own interface (status bar, tab bar, buttons, text) shows inside your design.
+ONE self-contained document at {{DEVICE}}, inline CSS, no external URL, brief images by relative path `../../../brief/<file>` or data: URIs, `body{margin:0;position:relative;width:var(--vd-width,{{WIDTH}}px);height:var(--vd-height,{{HEIGHT}}px);overflow:hidden}`. When you take a photo from a screenshot of the app, crop it so no part of the app's own interface (status bar, tab bar, buttons, text) shows inside your design.
 
 {{SCHEMA_NOTE}}

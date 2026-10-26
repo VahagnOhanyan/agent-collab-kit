@@ -101,6 +101,37 @@ before updating the registry»). Конкуренты турнира читаю�
 `skills select --domains … [--stage …]` · `skills domains <screen>` · `skills install [--providers …] [--dry-run] [ID…]`.
 Env: `VD_SKILLS_REGISTRY`, `VD_SKILLS_CACHE`, `VD_SKILLS_TARGETS` (тесты).
 
+## Официальные скиллы Apple из Xcode (с 26.10.2026)
+
+Xcode 27 сам поставляет скиллы для агентов: `xcrun agent skills export [--output-dir <dir>] [--replace-existing]`
+(это `mcpbridge run-agent skills`). Реестр знает для них вид источника `xcode`:
+`{"kind": "xcode", "xcode": "main"|"beta", "build": "<сборка Xcode>", "path": "<имя скилла>"}`.
+
+- `sync` экспортирует **в свой приватный временный каталог** (никогда `--replace-existing`, никогда поверх
+  каталога пользователя), бета — через `DEVELOPER_DIR` (путь — `VD_XCODE_BETA_DIR`), `xcode-select` не трогается.
+- Сборка Xcode ≠ записанной → отказ `stale` (текст мог смениться, нужен новый аудит); скилла нет в этом Xcode →
+  `unavailable` — факт про Xcode, не сбой. Старый проверенный кэш при отказе остаётся на диске, но `skills list`,
+  установка и пакет брифа его не используют: `cacheStatus` спрашивает сборку Xcode при каждом вызове. `--record`
+  пишет кэш под фактической сборкой и печатает её. `main` — всегда Xcode из `xcode-select`, даже если в окружении
+  стоит `DEVELOPER_DIR` беты.
+- Экспорт пишет ключи фронтматтера **в случайном порядке** при каждом запуске (замер 26.10: 4 экспорта, тела
+  одинаковые, порядок ключей — нет). Перед digest ключи сортируются; это записано в NOTICE как единственное
+  изменение.
+- Лицензионного файла в экспорте нет: тексты Apple из состава Xcode, используются на этой машине по соглашению
+  Xcode и Apple SDKs, наружу не распространяются (`LicenseRef-Apple-Xcode-SLA`).
+
+| Скилл | Xcode | Домены | Стадии | Пересечение |
+|---|---|---|---|---|
+| app-resizability | **только бета 27.1** (27A9269) | adaptive, foldables | все, включая турнир (адаптивный с 26.10) | выше `adaptive-ui` и сторонних Duo-скиллов |
+| swiftui-specialist | 27.0 (27A266a), в бете тот же | swiftui, performance | все | `supersedes` swiftui-expert-skill `references/soft-deprecation.md` |
+| swiftui-whats-new-27 | 27.0 (27A266a) | swiftui | implement, review, validate | частично `toolbar-patterns`/`list-patterns` AvdLee — Apple главнее |
+
+Не взяты (в `evaluated_not_taken`): App Intents, bounds-safety, настройки безопасности, document apps, modernize-tests,
+`uikit-app-modernization` (UIKit-аналог для 27.0) и `device-interaction` — последнему нужны MCP-инструменты самого
+Xcode (`xcrun mcpbridge` при открытом воркспейсе), которых ни у одного вендора здесь нет.
+
+Новая сборка Xcode → `skills sync <id> --record` → сверить текст (diff с прошлым кэшем) → digest и `build` в реестр.
+
 ## Обновление и новый скилл
 
 Новый коммит или скилл: клон в пустой каталог → аудит (что даёт, перекрытие, лицензия, скрипты и инструкции на

@@ -66,16 +66,18 @@ function conceptReply(model, name, { html, extra = {}, response } = {}) {
       interactions: ['unchanged: drag sheet'],
       preserved: ['steps list'],
       behaviour_changes: extra.behaviour || [],
+      adaptive: ['small phones: one column'],
       accessibility: ['contrast 4.5'],
       risks: ['sheet detents']
     },
     html: html ?? `<!doctype html><html><body style="margin:0;position:relative;width:402px;height:874px;overflow:hidden"><div>${name}</div><img src="../../../brief/baseline-default.png">${'x'.repeat(300)}</body></html>`,
     response: response || { adopted: [], rejected: [], change_summary: [] },
     skills_used: extra.skills_used || [],
-    adaptive_risk: extra.adaptive_risk || { level: 'medium', note: 'the step strip needs a second row at accessibility text sizes' }
+    adaptive: extra.adaptive || adaptiveSpec()
   }
 }
-const scores = (v = 7) => Object.fromEntries(['hierarchy', 'typography', 'spacing', 'premium', 'photography', 'map_overlays', 'ux_consistency', 'accessibility', 'platform', 'motion', 'feasibility', 'design_system'].map((k) => [k, v]))
+const adaptiveSpec = (configs = ['standard']) => ({ main_layout: 'm', compact_layout: 'c', expanded_layout: 'e', rearrangement: ['r'], typography_scaling: 't', sheet_adaptation: 's', navigation_adaptation: 'n', safe_area: 'sa', state_preservation: 'sp', foldable: { folded: 'f', unfolded: 'u', half_open: 'h', hinge_rule: 'hr' }, per_configuration: configs.map((c) => ({ config: c, layout: 'compact', notes: '' })) })
+const scores = (v = 7) => Object.fromEntries(['compact_usability', 'expanded_composition', 'dynamic_type', 'safe_areas', 'fold_awareness', 'navigation_consistency', 'gesture_conflicts', 'layout_stability', 'adaptation_quality', 'hierarchy', 'typography', 'spacing', 'premium', 'photography', 'map_overlays', 'ux_consistency', 'accessibility', 'platform', 'motion', 'feasibility', 'design_system'].map((k) => [k, v]))
 function reviewEntry(author, v = 7) {
   return {
     author,
@@ -88,7 +90,7 @@ function reviewEntry(author, v = 7) {
     scores: scores(v),
     confidence: 'medium',
     summary: `${author} is solid`,
-    adaptive_risk_check: 'the note is fair'
+    adaptive_issues: []
   }
 }
 
@@ -110,7 +112,7 @@ function tournamentAtBrief(r, { competitors } = {}) {
   const db = path.join(r, 'design-brief.md')
   fs.writeFileSync(db, '# my-app design brief\n')
   ok(run(r, 'mark', dir, 'capture', 'done'))
-  ok(run(r, 'brief', dir, '--design-brief', db, '--device', 'iPhone 17e:402x874', '--domains', 'none', ...(competitors ? ['--competitors', competitors] : [])))
+  ok(run(r, 'brief', dir, '--design-brief', db, '--device', 'iPhone 17e:402x874', '--domains', 'none', '--matrix', 'none', '--adaptive-waiver', 'test fixture without a device matrix', ...(competitors ? ['--competitors', competitors] : [])))
   ok(run(r, 'mark', dir, 'brief', 'done'))
   return dir
 }
@@ -193,7 +195,7 @@ test('the prompt every competitor gets is the same apart from its own name, and 
   })
   assert.equal(prompts[0], prompts[1])
   assert.equal(prompts[1], prompts[2])
-  assert.match(prompts[0], /402px;height:874px/)
+  assert.match(prompts[0], /var\(--vd-width,402px\);height:var\(--vd-height,874px\)/)
   assert.doesNotMatch(prompts[0], /\{\{[A-Z_]+\}\}/, 'every placeholder is filled')
 })
 
@@ -553,7 +555,7 @@ test('consistency compares the approved concepts of different screens and propos
   fs.writeFileSync(path.join(b, 'baseline-default.png'), 'png')
   fs.writeFileSync(path.join(b, 'context.md'), 'feed')
   ok(run(r, 'mark', b, 'capture', 'done'))
-  ok(run(r, 'brief', b, '--design-brief', path.join(r, 'design-brief.md'), '--device', 'p:402x874', '--domains', 'none', '--competitors', 'claude,codex'))
+  ok(run(r, 'brief', b, '--design-brief', path.join(r, 'design-brief.md'), '--device', 'p:402x874', '--domains', 'none', '--matrix', 'none', '--adaptive-waiver', 'test fixture without a device matrix', '--competitors', 'claude,codex'))
   for (const ag of ['claude', 'codex']) play(r, b, 'compete-r0', ag, conceptReply('m', ag, { extra: { radius: '32', title: '28 semibold' } }))
   ok(run(r, 'collect', b, 'compete-r0'))
   ok(run(r, 'mark', b, 'brief', 'done'))
@@ -609,55 +611,52 @@ test('the tournament schemas follow strict structured-output rules, and every pr
   }
 })
 
-// ---------- style first: the adaptive risk note ----------
+// ---------- adaptive design is mandatory (owner, 26.10.2026, reverses 16.10.2026) ----------
 
-test('a concept must name its adaptive risk: a missing note or an empty one fails the reply', () => {
+test('a concept must carry the full adaptive design: a missing one or an empty main layout fails the reply', () => {
   const r = root()
   const dir = tournamentAtBrief(r)
-  const { adaptive_risk, ...noRisk } = conceptReply('claude-model', 'claude concept')
-  assert.ok(adaptive_risk)
-  const a = play(r, dir, 'compete-r0', 'claude', noRisk).finish
+  const { adaptive, ...noAdaptive } = conceptReply('claude-model', 'claude concept')
+  assert.ok(adaptive)
+  const a = play(r, dir, 'compete-r0', 'claude', noAdaptive).finish
   assert.equal(a.code, 1)
-  assert.match(a.out, /missing 'adaptive_risk'/)
-  const b = play(r, dir, 'compete-r0', 'codex', conceptReply('codex-model', 'codex concept', { extra: { adaptive_risk: { level: 'low', note: '  ' } } })).finish
+  assert.match(a.out, /missing 'adaptive'/)
+  const b = play(r, dir, 'compete-r0', 'codex', conceptReply('codex-model', 'codex concept', { extra: { adaptive: { ...adaptiveSpec(), main_layout: '  ' } } })).finish
   assert.equal(b.code, 1)
-  assert.match(b.out, /adaptive_risk\.note is empty/)
-  const c = play(r, dir, 'compete-r0', 'gemini', conceptReply('gemini-model', 'gemini concept', { extra: { adaptive_risk: { level: 'severe', note: 'x' } } })).finish
+  assert.match(b.out, /adaptive\.main_layout is empty/)
+  const { foldable, ...thin } = adaptiveSpec()
+  assert.ok(foldable)
+  const c = play(r, dir, 'compete-r0', 'gemini', conceptReply('gemini-model', 'gemini concept', { extra: { adaptive: thin } })).finish
   assert.equal(c.code, 1)
-  assert.match(c.out, /not one of low, medium, high/)
+  assert.match(c.out, /missing 'foldable'/)
 })
 
-test('the adaptive risk reaches concepts.json, the preview and the style approval text, and is part of what is approved', () => {
+test('the adaptive verdict reaches concepts.json, the preview and the approval text, and is part of what is approved', () => {
   const r = root()
   const dir = tournamentAtRefine(r)
   ok(run(r, 'preview', dir))
   ok(run(r, 'mark', dir, 'review', 'done'))
   const C = JSON.parse(fs.readFileSync(path.join(dir, 'concepts.json'), 'utf8')).concepts.find((c) => c.id === 'C')
-  assert.equal(C.adaptive_risk, 'medium: the step strip needs a second row at accessibility text sizes')
-  assert.equal(C.adaptive_file, undefined)
-  const html = fs.readFileSync(path.join(dir, 'preview.html'), 'utf8')
-  assert.match(html, /the step strip needs a second row/)
-  assert.match(html, /Риск адаптивности/)
+  assert.match(C.adaptive_note, /^adaptive: waived by the owner — test fixture/)
+  assert.equal(C.adaptive_risk, undefined)
   chooseAndSpec(r, dir, 'C')
   const s = run(r, 'approval-request', dir)
   assert.equal(s.code, 0, s.out)
-  assert.match(s.out.trim(), /^visual-design: implement concept C@v\d+ .* — concept sha256:[0-9a-f]{64} — spec\.json sha256:[0-9a-f]{64} — adaptive risk medium$/)
+  assert.match(s.out.trim(), /^visual-design: implement concept C@v\d+ .* — concept sha256:[0-9a-f]{64} — spec\.json sha256:[0-9a-f]{64} — adaptive: waived by the owner — test fixture without a device matrix$/)
   // The note is in the fingerprinted words: softening it after the request is a different concept.
   const fp = vd.readState(dir).approval.fingerprint
-  assert.notEqual(vd.conceptFingerprint(dir, { ...C, adaptive_risk: 'low: fine' }), fp)
+  assert.notEqual(vd.conceptFingerprint(dir, { ...C, adaptive_note: 'adaptive: all 5 mandatory configurations pass' }), fp)
 })
 
-test('reviews judge only whether the risk note is honest; the adaptive score axes are gone', () => {
-  const r = root()
-  const dir = tournamentAtCompete(r)
-  const b = run(r, 'stage-begin', dir, 'review-r0', 'claude', '--vendor', 'codex', '--model', 'm')
-  ok(b)
-  const p = fs.readFileSync(JSON.parse(b.out).prompt, 'utf8')
-  assert.match(p, /judge only whether its `adaptive_risk` is honest/)
+test('reviews score the adaptive axes and list adaptive issues with the configuration; the risk-note field is gone', () => {
   const s = JSON.parse(fs.readFileSync(path.join(uireview, 'tournament-review.schema.json'), 'utf8'))
   const it = s.properties.reviews.items
-  for (const k of ['compact_usability', 'dynamic_type', 'fold_awareness', 'adaptation_quality']) assert.ok(!it.properties.scores.required.includes(k), k)
-  assert.ok(it.required.includes('adaptive_risk_check'))
+  for (const k of ['compact_usability', 'expanded_composition', 'dynamic_type', 'safe_areas', 'fold_awareness', 'navigation_consistency', 'gesture_conflicts', 'layout_stability', 'adaptation_quality']) assert.ok(it.properties.scores.required.includes(k), k)
+  assert.ok(it.required.includes('adaptive_issues'))
+  assert.equal(it.properties.adaptive_risk_check, undefined)
+  const c = JSON.parse(fs.readFileSync(path.join(uireview, 'tournament-concept.schema.json'), 'utf8'))
+  assert.ok(c.required.includes('adaptive') && !c.required.includes('adaptive_risk'))
+  for (const k of ['main_layout', 'compact_layout', 'expanded_layout', 'rearrangement', 'typography_scaling', 'sheet_adaptation', 'navigation_adaptation', 'safe_area', 'state_preservation', 'foldable', 'per_configuration']) assert.ok(c.properties.adaptive.required.includes(k), k)
 })
 
 // ---------- the run lock (Codex review 16.10.2026, finding 9) ----------
@@ -770,40 +769,69 @@ test('a tampered staging record cannot make collect remove an arbitrary director
   assert.match(vt.stagingProblem(victim) || '', /not a vd-stage-\* directory/)
 })
 
-test('a new tournament draws exactly one device size', () => {
+test('a tournament brief without a device matrix is refused unless the owner waives it in his own words; several devices are fine', () => {
   const r = root()
   const dir = run(r, 'init', 'trip-detail', '--mode', 'tournament').out.trim()
   fs.writeFileSync(path.join(dir, 'baseline-default.png'), 'png')
   fs.writeFileSync(path.join(dir, 'context.md'), 'c')
   fs.writeFileSync(path.join(r, 'db.md'), 'b')
   ok(run(r, 'mark', dir, 'capture', 'done'))
-  const x = run(r, 'brief', dir, '--design-brief', path.join(r, 'db.md'), '--device', 'a:402x874', '--device', 'b:440x956', '--domains', 'none')
+  const base = ['--design-brief', path.join(r, 'db.md'), '--device', 'a:402x874', '--device', 'b:440x956', '--domains', 'none']
+  const x = run(r, 'brief', dir, ...base, '--matrix', 'none')
   assert.equal(x.code, 64)
-  assert.match(x.out, /draws one device size \(got 2\)/)
+  assert.match(x.out, /adaptive design is mandatory/)
+  // The library refuses it too, not only the command line.
+  assert.throws(() => vt.buildBrief(dir, vd.readState(dir), { devices: [{ name: 'p', width: 402, height: 874 }], designBrief: path.join(r, 'db.md'), competitors: ['claude', 'codex'] }), /adaptive design is mandatory/)
+  const y = run(r, 'brief', dir, ...base)
+  assert.equal(y.code, 0, y.out)
+  assert.match(y.out, /matrix: compact, standard/)
+  const brief = JSON.parse(fs.readFileSync(path.join(dir, 'brief', 'brief.json'), 'utf8'))
+  assert.ok(brief.matrix.length >= 5)
+  assert.equal(brief.devices.length, 2)
 })
 
-test('a risk note dropped from concepts.json after collect refuses the style approval request', () => {
+test('a run built while a tournament chose the style only (no matrix, no waiver) takes no new phase; its risk-note concepts stay approvable', () => {
+  const r = root()
+  const dir = tournamentAtBrief(r)
+  const bf = path.join(dir, 'brief', 'brief.json')
+  const brief = JSON.parse(fs.readFileSync(bf, 'utf8'))
+  fs.writeFileSync(bf, JSON.stringify({ ...brief, matrix: null, adaptive_waiver: null }))
+  const b = run(r, 'stage-begin', dir, 'compete-r0', 'claude', '--vendor', 'codex', '--model', 'm')
+  assert.equal(b.code, 1)
+  assert.match(b.out, /no device matrix .* new phases need a new run/)
+  assert.doesNotThrow(() => vd.adaptiveGate(dir, { id: 'A', version: 1, source: { agent: 'claude' }, adaptive_risk: 'high: a dense strip' }))
+  assert.throws(() => vd.adaptiveGate(dir, { id: 'A', version: 1, source: { agent: 'claude' } }), /no adaptive verdict and no owner waiver/)
+})
+
+test('an approval request for a concept whose adaptive verdict was dropped from concepts.json is refused', () => {
   const r = root()
   const dir = tournamentAtRefine(r)
   ok(run(r, 'preview', dir))
   ok(run(r, 'mark', dir, 'review', 'done'))
-  const f = path.join(dir, 'concepts.json')
-  const doc = JSON.parse(fs.readFileSync(f, 'utf8'))
-  delete doc.concepts.find((c) => c.id === 'C').adaptive_risk
-  fs.writeFileSync(f, JSON.stringify(doc))
+  // The escape is the brief's own waiver, not a note a concept carries (Codex review 26.10.2026, ADAPTIVE-GATE):
+  // with the waiver gone from the brief and no verdict, the concept is refused whatever its note says.
+  const bf = path.join(dir, 'brief', 'brief.json')
+  const brief = JSON.parse(fs.readFileSync(bf, 'utf8'))
+  delete brief.adaptive_waiver
+  fs.writeFileSync(bf, JSON.stringify(brief))
   const x = run(r, 'choose', dir, 'C', 'беру C')
   assert.equal(x.code, 1)
-  assert.match(x.out, /no adaptive risk note/)
+  assert.match(x.out, /no adaptive verdict and no owner waiver/)
 })
 
-test('a review with an empty adaptive_risk_check is refused', () => {
+test('a review without adaptive issues or scores on the adaptive axes is refused', () => {
   const r = root()
   const dir = tournamentAtCompete(r)
   const t = vt.readT(dir)
-  const targets = vt.reviewTargets(t, 'review-r0', 'claude').map((x) => ({ ...reviewEntry(x.author), adaptive_risk_check: '  ' }))
-  const res = play(r, dir, 'review-r0', 'claude', { model: 'm', skills_used: [], reviews: targets }).finish
-  assert.equal(res.code, 1)
-  assert.match(res.out, /adaptive_risk_check empty/)
+  const noIssues = vt.reviewTargets(t, 'review-r0', 'claude').map((x) => { const { adaptive_issues, ...e } = reviewEntry(x.author); return e })
+  const a = play(r, dir, 'review-r0', 'claude', { model: 'm', skills_used: [], reviews: noIssues }).finish
+  assert.equal(a.code, 1)
+  assert.match(a.out, /missing 'adaptive_issues'/)
+  ok(run(r, 'stage-retry', dir, 'review-r0', 'claude', 'test'))
+  const noAxes = vt.reviewTargets(t, 'review-r0', 'claude').map((x) => { const e = reviewEntry(x.author); delete e.scores.fold_awareness; return e })
+  const b = play(r, dir, 'review-r0', 'claude', { model: 'm', skills_used: [], reviews: noAxes }).finish
+  assert.equal(b.code, 1)
+  assert.match(b.out, /missing 'fold_awareness'/)
 })
 
 test('the renderer neutralises the browser\'s default control look before the concept\'s own CSS, for every competitor', () => {
@@ -919,7 +947,7 @@ function travelTournament(r) {
     fs.writeFileSync(path.join(dest, 'INDEX.md'), '# index')
     return { domains: ['swiftui', 'travel'], skills: [{ id: 'travel-design-intelligence', files: ['SKILL.md'], digest: 'kit' }], dropped: [], bytes: 1 }
   }
-  vt.buildBrief(dir, vd.readState(dir), { devices: [{ name: 'p', width: 402, height: 874 }], designBrief: path.join(r, 'db.md'), competitors: ['claude', 'codex', 'gemini'], skills: pkg, dna: path.join(r, 'dna.md') })
+  vt.buildBrief(dir, vd.readState(dir), { devices: [{ name: 'p', width: 402, height: 874 }], designBrief: path.join(r, 'db.md'), competitors: ['claude', 'codex', 'gemini'], skills: pkg, dna: path.join(r, 'dna.md'), adaptiveWaiver: 'test fixture without a device matrix' })
   ok(run(r, 'mark', dir, 'brief', 'done'))
   return dir
 }
@@ -1014,4 +1042,42 @@ test('the dashboard shows each concept\'s design rationale and its reviewers\' t
   const run0 = data.runs.find((x) => x.run_id === vd.readState(dir).run_id)
   assert.deepEqual(run0.concepts.find((k) => k.id === 'C').rationale, ['claude concept: hierarchy first'])
   assert.match(html, /путешествия/)
+})
+
+// ---------- Codex review 26.10.2026 (round 1) ----------
+
+test('the library refuses a matrix that checks nothing and a blank waiver, as the command line does (MATRIX-COVERAGE)', () => {
+  const r = root()
+  const dir = run(r, 'init', 'trip-detail', '--mode', 'tournament').out.trim()
+  fs.writeFileSync(path.join(dir, 'baseline-default.png'), 'png')
+  fs.writeFileSync(path.join(dir, 'context.md'), 'c')
+  fs.writeFileSync(path.join(r, 'db.md'), 'b')
+  ok(run(r, 'mark', dir, 'capture', 'done'))
+  const opts = { devices: [{ name: 'p', width: 402, height: 874 }], designBrief: path.join(r, 'db.md'), competitors: ['claude', 'codex'] }
+  const nothing = [{ id: 'skipped', capture: 'n/a', capture_reason: 'all skipped', class: 'compact', width: 10, height: 10 }]
+  assert.throws(() => vt.buildBrief(dir, vd.readState(dir), { ...opts, matrix: nothing }), /checks too little/)
+  assert.throws(() => vt.buildBrief(dir, vd.readState(dir), { ...opts, adaptiveWaiver: '   ' }), /owner's words, not a blank/)
+  vt.buildBrief(dir, vd.readState(dir), { ...opts, matrix: nothing, adaptiveWaiver: 'the owner: one size only for this test' })
+})
+
+test('the adaptive gate decides from the run brief, not from fields a concept carries (ADAPTIVE-GATE)', () => {
+  const r = root()
+  const dir = path.join(r, 'gate-run')
+  fs.mkdirSync(path.join(dir, 'brief'), { recursive: true })
+  const brief = (b) => fs.writeFileSync(path.join(dir, 'brief', 'brief.json'), JSON.stringify(b))
+  const c = (over) => ({ id: 'C', version: 1, source: { agent: 'claude' }, ...over })
+  // A matrix tournament: a typed waiver note or a risk note is no verdict.
+  brief({ matrix: [{ id: 'compact' }], adaptive_waiver: null })
+  assert.throws(() => vd.adaptiveGate(dir, c({ adaptive_risk: 'low: fine' })), /no adaptive verdict/)
+  assert.throws(() => vd.adaptiveGate(dir, c({ adaptive_note: 'adaptive: waived by the owner — me' })), /no adaptive verdict/)
+  // A waiver run: only the brief's own non-blank words excuse it.
+  brief({ matrix: null, adaptive_waiver: 'the owner: phone only' })
+  vd.adaptiveGate(dir, c({}))
+  // A style-first run: a blank risk note does not count.
+  brief({ matrix: null, adaptive_waiver: null })
+  assert.throws(() => vd.adaptiveGate(dir, c({ adaptive_risk: '  ' })), /no adaptive verdict and no owner waiver/)
+  vd.adaptiveGate(dir, c({ adaptive_risk: 'high: the strip cannot hold AX5' }))
+  // No brief at all: refused.
+  fs.rmSync(path.join(dir, 'brief', 'brief.json'))
+  assert.throws(() => vd.adaptiveGate(dir, c({ adaptive_risk: 'low: fine' })), /no brief\/brief\.json/)
 })

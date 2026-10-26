@@ -67,8 +67,10 @@ export function registryProblems(reg) {
     if (!/^[a-z0-9][a-z0-9-]*$/.test(s.id || '')) out.push(`${w}: id`)
     if (ids.has(s.id)) out.push(`${w}: duplicate id`)
     ids.add(s.id)
-    if (!s.source || !['git', 'adopted', 'kit'].includes(s.source.kind)) out.push(`${w}: source.kind must be git, adopted or kit`)
+    if (!s.source || !['git', 'adopted', 'kit', 'xcode'].includes(s.source.kind)) out.push(`${w}: source.kind must be git, adopted, kit or xcode`)
     if (s.source && s.source.kind === 'git' && !/^[0-9a-f]{40}$/.test(s.source.commit || '')) out.push(`${w}: a git source is pinned to a full 40-hex commit`)
+    // An Xcode source is pinned to the Xcode build that exported it — the skills ship inside Xcode and change with it.
+    if (s.source && s.source.kind === 'xcode' && (!['main', 'beta'].includes(s.source.xcode) || !/^[0-9]{2}[A-Z][0-9]+[a-z]?$/.test(s.source.build || ''))) out.push(`${w}: an xcode source names xcode main|beta and the build it was audited on`)
     if (!s.license || !s.license.spdx || !s.license.notice) out.push(`${w}: license.spdx and license.notice are required`)
     // A declared licence file is part of what is copied (Codex review 16.10.2026, finding 21). An adopted copy
     // has no repository around it, so its licence text is vendored in the kit and pinned by its digest.
@@ -144,7 +146,70 @@ export function stripFrontmatter(text, keys) {
   return out
 }
 
-export const cacheDir = (skill) => path.join(cacheRoot(), `${skill.id}@${String(skill.source.commit).slice(0, 12)}`)
+const sourceTag = (src) => (src.kind === 'xcode' ? `xcode-${src.build}` : String(src.commit).slice(0, 12))
+export const cacheDir = (skill) => path.join(cacheRoot(), `${skill.id}@${sourceTag(skill.source)}`)
+
+// The Developer directory of the Xcode a source names: `main` is the one xcode-select chose, `beta` the beta
+// Xcode (VD_XCODE_BETA_DIR overrides the default path). Never switches xcode-select.
+export function xcodeEnv(which) {
+  // An inherited DEVELOPER_DIR (a shell pointed at the beta) must not turn `main` into the beta (Codex review
+  // 26.10.2026, XCODE-SELECTION).
+  if (which === 'main') {
+    const { DEVELOPER_DIR, ...env } = process.env
+    return env
+  }
+  return { ...process.env, DEVELOPER_DIR: process.env.VD_XCODE_BETA_DIR || '/Applications/Xcode-beta.app/Contents/Developer' }
+}
+
+// The build of the Xcode a source names, or null when that Xcode cannot be asked.
+export function xcodeBuild(which, xcrunBin = process.env.VD_XCRUN || 'xcrun') {
+  const v = spawnSync(xcrunBin, ['xcodebuild', '-version'], { env: xcodeEnv(which), encoding: 'utf8', timeout: 60000 })
+  return (v.status === 0 && /Build version\s+(\S+)/.exec(v.stdout || '')?.[1]) || null
+}
+
+// Export the skills an Xcode ships into a fresh private directory and return it with the Xcode build. A build
+// other than the audited one refuses (its text may have changed); a skill that Xcode does not ship is
+// `unavailable`, which is a fact about that Xcode, not a failure to retry.
+function exportXcodeSkills(skill, { xcrunBin, record }) {
+  const env = xcodeEnv(skill.source.xcode)
+  const build = xcodeBuild(skill.source.xcode, xcrunBin)
+  if (!build) throw new VdError(`${skill.id}: unavailable — cannot read the ${skill.source.xcode} Xcode build`, 69)
+  if (!record && build !== skill.source.build) throw new VdError(`${skill.id}: stale — the ${skill.source.xcode} Xcode is build ${build}, the skill was audited on ${skill.source.build}; re-audit before updating the registry`, 65)
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-xcode-skills-'))
+  fs.chmodSync(tmp, 0o700)
+  const out = path.join(tmp, 'export')
+  const r = spawnSync(xcrunBin, ['agent', 'skills', 'export', '--output-dir', out], { env, encoding: 'utf8', timeout: 180000 })
+  if (r.status !== 0) {
+    fs.rmSync(tmp, { recursive: true, force: true })
+    throw new VdError(`${skill.id}: xcrun agent skills export failed: ${(r.stderr || r.stdout || '').slice(-300)}`, 69)
+  }
+  if (!fs.existsSync(path.join(out, skill.source.path, 'SKILL.md'))) {
+    fs.rmSync(tmp, { recursive: true, force: true })
+    throw new VdError(`${skill.id}: unavailable — Xcode ${build} (${skill.source.xcode}) does not ship the skill '${skill.source.path}'`, 69)
+  }
+  // The export writes the frontmatter keys in a different order on every run (measured 26.10.2026: four runs,
+  // bodies identical, key order not) — without a canonical order the digest pin would fail at random.
+  const md = path.join(out, skill.source.path, 'SKILL.md')
+  const text = fs.readFileSync(md, 'utf8')
+  fs.chmodSync(md, 0o600)
+  fs.writeFileSync(md, sortFrontmatterKeys(text))
+  return { tmp, srcDir: path.join(out, skill.source.path), build }
+}
+
+// Top-level frontmatter keys in alphabetical order, each with its continuation lines; the body is untouched.
+export function sortFrontmatterKeys(text) {
+  if (!text.startsWith('---\n')) return text
+  const end = text.indexOf('\n---', 4)
+  if (end < 0) return text
+  const blocks = []
+  for (const l of text.slice(4, end).split('\n')) {
+    const k = /^([A-Za-z0-9_-]+)\s*:/.exec(l)
+    if (k || !blocks.length) blocks.push({ key: k ? k[1] : '', lines: [l] })
+    else blocks[blocks.length - 1].lines.push(l)
+  }
+  blocks.sort((a, b) => (a.key < b.key ? -1 : a.key > b.key ? 1 : 0))
+  return `---\n${blocks.map((b) => b.lines.join('\n')).join('\n')}${text.slice(end)}`
+}
 
 // ---------- sync ----------
 
@@ -152,9 +217,12 @@ export const cacheDir = (skill) => path.join(cacheRoot(), `${skill.id}@${String(
 // cache copy: files with `strip_frontmatter` applied, the upstream LICENSE when named, a NOTICE with the
 // licence notice and provenance, and a marker. `record` prints digests instead of enforcing them (used once,
 // when a skill is audited and added).
-export function syncSkill(skill, { record = false, gitBin = 'git', sourceOverride = null } = {}) {
+export function syncSkill(skill, { record = false, gitBin = 'git', xcrunBin = process.env.VD_XCRUN || 'xcrun', sourceOverride = null } = {}) {
   let srcDir
   let tmp = null
+  // What was actually read: for an Xcode source the build found at export (on --record it may differ from the
+  // registry; the cache, NOTICE and marker name the real one — Codex review 26.10.2026, XCODE-PROVENANCE).
+  let source = skill.source
   // Source paths stay inside their roots: no absolute path, no `..`, an adopted copy only from a skills
   // directory of a vendor config (Codex review finding 19).
   const rel = String(skill.source.path || '')
@@ -179,6 +247,11 @@ export function syncSkill(skill, { record = false, gitBin = 'git', sourceOverrid
   if (sourceOverride) srcDir = sourceOverride
   else if (skill.source.kind === 'adopted') srcDir = expandHome(skill.source.adopted_from)
   else if (skill.source.kind === 'kit') srcDir = path.join(here, '..', skill.source.path)
+  else if (skill.source.kind === 'xcode') {
+    let build
+    ;({ tmp, srcDir, build } = exportXcodeSkills(skill, { xcrunBin, record }))
+    source = { ...skill.source, build }
+  }
   else {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-skill-src-'))
     const run = (args) => spawnSync(gitBin, args, { cwd: tmp, encoding: 'utf8', timeout: 180000 })
@@ -197,7 +270,7 @@ export function syncSkill(skill, { record = false, gitBin = 'git', sourceOverrid
     if (!files.length) throw new VdError(`${skill.id}: include matched no file in ${srcDir}`, 65)
     const digest = digestOf(srcDir, files)
     if (!record && skill.source.kind !== 'kit' && skill.digest !== digest) throw new VdError(`${skill.id}: files differ from the audited digest (have ${digest.slice(0, 16)}, registry ${String(skill.digest).slice(0, 16)}) — re-audit before updating the registry`, 65)
-    const out = cacheDir(skill)
+    const out = cacheDir({ ...skill, source })
     fs.rmSync(out, { recursive: true, force: true })
     for (const f of files) {
       const dst = path.join(out, f)
@@ -216,13 +289,14 @@ export function syncSkill(skill, { record = false, gitBin = 'git', sourceOverrid
       fs.writeFileSync(path.join(out, 'LICENSE'), buf)
       license = { file: skill.license.vendored ? `design-skills/${skill.license.vendored}` : skill.license.file, sha256: sha(buf) }
     }
-    fs.writeFileSync(path.join(out, NOTICE), `${skill.title}\nSource: ${skill.source.repo} @ ${skill.source.commit} (${skill.source.path})\nLicence: ${skill.license.spdx}\n${skill.license.notice}\nCopied by agent-collab-kit design-skills; changes: ${skill.strip_frontmatter ? `frontmatter keys removed: ${skill.strip_frontmatter.join(', ')}` : 'none'}.\n`)
+    const provenance = skill.source.kind === 'xcode' ? `Xcode ${skill.source.xcode} build ${source.build}, \`xcrun agent skills export\` (${skill.source.path})` : `${skill.source.repo} @ ${skill.source.commit} (${skill.source.path})`
+    fs.writeFileSync(path.join(out, NOTICE), `${skill.title}\nSource: ${provenance}\nLicence: ${skill.license.spdx}\n${skill.license.notice}\nCopied by agent-collab-kit design-skills; changes: ${[skill.strip_frontmatter ? `frontmatter keys removed: ${skill.strip_frontmatter.join(', ')}` : '', skill.source.kind === 'xcode' ? 'frontmatter keys sorted (the export orders them at random)' : ''].filter(Boolean).join('; ') || 'none'}.\n`)
     // The hash of every file as it lies in the cache (after stripping): the cache is checked against these,
     // not only against the source digest, and installs carry them (Codex review 16.10.2026, round 2, finding 9).
     const cache_files = Object.fromEntries(walk(out).map((f) => [f, sha(fs.readFileSync(path.join(out, f)))]))
-    const marker = { id: skill.id, source: skill.source, digest, files, license, cache_files, synced_at: new Date().toISOString() }
+    const marker = { id: skill.id, source, digest, files, license, cache_files, synced_at: new Date().toISOString() }
     fs.writeFileSync(path.join(out, MARKER), JSON.stringify(marker, null, 2) + '\n')
-    return { id: skill.id, dir: out, files: files.length, digest }
+    return { id: skill.id, dir: out, files: files.length, digest, ...(source.kind === 'xcode' ? { build: source.build } : {}) }
   } finally {
     if (tmp) fs.rmSync(tmp, { recursive: true, force: true })
   }
@@ -234,6 +308,14 @@ function kitDigest(skill) {
 }
 
 export function cacheStatus(skill) {
+  // An Xcode source is current only while that Xcode is the audited build: status, install and the brief
+  // package all go through here, not only sync (Codex review 26.10.2026, XCODE-FRESHNESS). The old cache stays
+  // on disk for comparison; it is just not used.
+  if (skill.source.kind === 'xcode') {
+    const build = xcodeBuild(skill.source.xcode)
+    if (!build) return { id: skill.id, status: 'unavailable', reason: `the ${skill.source.xcode} Xcode cannot be asked for its build` }
+    if (build !== skill.source.build) return { id: skill.id, status: 'stale', reason: `the ${skill.source.xcode} Xcode is build ${build}, the skill was audited on ${skill.source.build} — re-audit` }
+  }
   const dir = cacheDir(skill)
   if (!fs.existsSync(path.join(dir, MARKER))) return { id: skill.id, status: 'missing' }
   const m = readJson(path.join(dir, MARKER))
@@ -277,16 +359,14 @@ export function domainsForScreen(screen) {
 // truncating guidance would make competitors read different halves of a skill).
 export function select(reg, { domains = [], stage = 'tournament', budget = DEFAULT_BUDGET_BYTES, sizeOf = null } = {}) {
   // Baseline domains a registry does not declare are skipped; a domain the caller asks for must exist.
-  let want = [...new Set([...BASELINE_DOMAINS.filter((d) => d in reg.domains), ...domains])]
+  const want = [...new Set([...BASELINE_DOMAINS.filter((d) => d in reg.domains), ...domains])]
   const unknown = want.filter((d) => !(d in reg.domains))
   if (unknown.length) throw new VdError(`unknown domain(s): ${unknown.join(', ')} (known: ${Object.keys(reg.domains).join(', ')})`, 64)
-  // Style first, adaptation after (owner, 16.10.2026): a tournament chooses a style, so its package carries no
-  // adaptation guidance — those skills return when the chosen concept is adapted.
-  if (stage === 'tournament') want = want.filter((d) => !ADAPTATION_DOMAINS.includes(d))
+  // The tournament package carries the adaptation domains (adaptive, foldables) again: every competitor designs
+  // for the whole device matrix (owner, 26.10.2026, reverses 16.10.2026 — they were left out in between).
   const chosen = []
   for (const s of reg.skills) {
     if (!s.stages.includes(stage)) continue
-    if (stage === 'tournament' && s.domains.length && s.domains.every((d) => ADAPTATION_DOMAINS.includes(d))) continue
     const files = new Set(s.brief.always)
     for (const d of want) for (const f of s.brief.by_domain[d] || []) files.add(f)
     const relevant = s.baseline || s.domains.some((d) => want.includes(d))

@@ -326,19 +326,23 @@ export function approvalSummary(state, concept, fingerprint, sha) {
   return `visual-design: implement concept ${concept.id}@v${concept.version} (${concept.name}) of run ${state.run_id} — concept sha256:${fingerprint} — spec.json sha256:${sha}${concept.adaptive_note ? ` — ${concept.adaptive_note}` : ''}${risk}`
 }
 
-// The owner's choice of a style: a concept as it is now, with their words. Not a grant — nothing past the
-// spec moves on it — but the spec must be written for exactly this concept.
-export function chooseConcept(state, runDir, conceptId, words, { now = new Date() } = {}) {
-  if (!words) throw new VdError("a choice needs the owner's words", 64)
-  if (state.stages.review.status !== 'done') throw new VdError('the review stage (preview.html shown to the owner) is not done yet')
-  const concepts = readConcepts(runDir)
-  const concept = concepts.concepts.find((c) => c.id === conceptId)
-  if (!concept) throw new VdError(`no concept '${conceptId}' in concepts.json (have: ${concepts.concepts.map((c) => c.id).join(', ')})`, 64)
-  // Adaptation comes after the style (owner, 16.10.2026) — but never without its risk note: a tournament
-  // concept whose note was dropped from concepts.json is refused. A run built earlier with a device matrix
-  // still holds its concepts to the verdict they were checked against.
-  if (concept.source && !concept.adaptive_file && !String(concept.adaptive_risk || '').trim()) {
-    throw new VdError(`concept ${concept.id} has no adaptive risk note — the owner chooses a style knowing how hard it is to adapt (re-collect the concept)`, 1)
+// Adaptive design is mandatory (owner, 26.10.2026, reverses 16.10.2026): a concept is offered for approval only
+// when its adaptive verdict passes every mandatory configuration, or the owner accepted the failures as
+// documented exceptions (vd.mjs adaptive-accept), or the run was built with the owner's waiver. A concept
+// of the style-first interval (16-26.10.2026: a risk note, no verdict) stays approvable as it was. Checked
+// when the owner chooses AND when the approval is requested, against the verdict as it is then.
+export function adaptiveGate(runDir, concept) {
+  // Which escape applies is read from the run's own brief, never from fields a concept carries (Codex review
+  // 26.10.2026, ADAPTIVE-GATE: a concept with a blank adaptive_risk or a typed "waived" note passed).
+  if (concept.source) {
+    const bf = path.join(runDir, 'brief', 'brief.json')
+    const brief = fs.existsSync(bf) ? JSON.parse(fs.readFileSync(bf, 'utf8')) : null
+    if (!brief) throw new VdError(`concept ${concept.id}: the run has no brief/brief.json — no adaptive decision can be made`, 1)
+    const hasMatrix = Array.isArray(brief.matrix) && brief.matrix.length > 0
+    const waived = typeof brief.adaptive_waiver === 'string' && brief.adaptive_waiver.trim().length > 0
+    if (hasMatrix && !concept.adaptive_file) throw new VdError(`concept ${concept.id} has no adaptive verdict — every concept of a matrix tournament is rendered and checked at every configuration`, 1)
+    // The style-first interval (16-26.10.2026): no matrix, no waiver — only a real risk note keeps it approvable.
+    if (!hasMatrix && !waived && !String(concept.adaptive_risk || '').trim()) throw new VdError(`concept ${concept.id} has no adaptive verdict and no owner waiver — a tournament brief needs a device matrix (or --adaptive-waiver)`, 1)
   }
   if (concept.adaptive_file) {
     const f = path.join(runDir, concept.adaptive_file)
@@ -348,6 +352,17 @@ export function chooseConcept(state, runDir, conceptId, words, { now = new Date(
       throw new VdError(`concept ${concept.id}@v${concept.version} ${why} — fix it in a refinement round, or the owner accepts the exceptions (vd.mjs adaptive-accept RUN ${concept.id} <config>/<check>… "<owner's words>")`, 1)
     }
   }
+}
+
+// The owner's choice of a style: a concept as it is now, with their words. Not a grant — nothing past the
+// spec moves on it — but the spec must be written for exactly this concept.
+export function chooseConcept(state, runDir, conceptId, words, { now = new Date() } = {}) {
+  if (!words) throw new VdError("a choice needs the owner's words", 64)
+  if (state.stages.review.status !== 'done') throw new VdError('the review stage (preview.html shown to the owner) is not done yet')
+  const concepts = readConcepts(runDir)
+  const concept = concepts.concepts.find((c) => c.id === conceptId)
+  if (!concept) throw new VdError(`no concept '${conceptId}' in concepts.json (have: ${concepts.concepts.map((c) => c.id).join(', ')})`, 64)
+  adaptiveGate(runDir, concept)
   state.choice = { concept: concept.id, version: concept.version, fingerprint: conceptFingerprint(runDir, concept), words, at: now.toISOString() }
   state.approval = null
   return state.choice
@@ -359,6 +374,7 @@ export function recordApprovalRequest(state, runDir, { now = new Date() } = {}) 
   if (state.stages.spec.status !== 'done') throw new VdError('the spec is not done — the one approval covers the concept and its final spec together', 1)
   const concept = readConcepts(runDir).concepts.find((x) => x.id === c.concept)
   if (!concept || concept.version !== c.version) throw new VdError(`the chosen concept ${c.concept}@v${c.version} is not in concepts.json any more`, 1)
+  adaptiveGate(runDir, concept)
   const fingerprint = conceptFingerprint(runDir, concept)
   if (fingerprint !== c.fingerprint) throw new VdError(`concept ${c.concept} changed since the owner chose it — choose again`, 1)
   const sha = specSha(runDir)

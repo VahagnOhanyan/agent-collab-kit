@@ -853,9 +853,171 @@
       },
       "notes": "API facts checked against the iOS 27.1 SDK (audit 16.10.2026). Samples lack compile-time gating — on the 27.0 release toolchain wrap them in #if canImport(SwiftUI, _version: 8.0.85) (see adaptive-ui).",
       "digest": "c0dd337f86a61749251731ff519d40e753da83567d8b7be4da401b022e346625"
+    },
+    {
+      "id": "app-resizability",
+      "title": "App Resizability (Apple, Xcode 27.1 beta)",
+      "source": {
+        "kind": "xcode",
+        "xcode": "beta",
+        "build": "27A9269",
+        "path": "app-resizability"
+      },
+      "license": {
+        "spdx": "LicenseRef-Apple-Xcode-SLA",
+        "file": null,
+        "notice": "Written and published by Apple; shipped inside Xcode 27.1 beta (27A9269) and exported with `xcrun agent skills export`. Used on this machine under the Xcode and Apple SDKs Agreement; not redistributed."
+      },
+      "include": [
+        "SKILL.md",
+        "references/*.md"
+      ],
+      "exclude": [],
+      "baseline": false,
+      "domains": [
+        "adaptive",
+        "foldables"
+      ],
+      "stages": [
+        "tournament",
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [
+          "SKILL.md"
+        ],
+        "by_domain": {
+          "adaptive": [
+            "references/safe-area-task.md",
+            "references/orientation-task.md",
+            "references/idiom-task.md"
+          ],
+          "foldables": [
+            "references/uiscreen-task.md",
+            "references/scene-lifecycle-task.md"
+          ]
+        }
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "notes": "Official Apple guidance, above every third-party skill on resizing and iPhone Duo. Only in the 27.1 beta Xcode (the 27.0 release Xcode ships uikit-app-modernization instead). UIKit-oriented: five tasks (UIScreen.main, interface orientation, scene lifecycle, asymmetric safe areas, idiom) plus three read-only Info.plist checks (launch screen / ITMS-90870, iPad orientations, UIRequiresFullScreen). Its Core Principle 2 tells an agent to edit every file with a target API — in this kit it is used for audits and approved implementation only; a project's approval gate wins.",
+      "digest": "ce3762f4948458e2351abcabb43038ca7a97a963b6caebc32ad8bc40b747707b"
+    },
+    {
+      "id": "swiftui-specialist",
+      "title": "SwiftUI Specialist (Apple, Xcode 27.0)",
+      "source": {
+        "kind": "xcode",
+        "xcode": "main",
+        "build": "27A266a",
+        "path": "swiftui-specialist"
+      },
+      "license": {
+        "spdx": "LicenseRef-Apple-Xcode-SLA",
+        "file": null,
+        "notice": "Written and published by Apple; shipped inside Xcode 27.0 (27A266a) and exported with `xcrun agent skills export`. Used on this machine under the Xcode and Apple SDKs Agreement; not redistributed."
+      },
+      "include": [
+        "SKILL.md",
+        "references/*.md"
+      ],
+      "exclude": [],
+      "baseline": false,
+      "domains": [
+        "swiftui",
+        "performance"
+      ],
+      "stages": [
+        "tournament",
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [
+          "SKILL.md"
+        ],
+        "by_domain": {
+          "swiftui": [
+            "references/structure.md",
+            "references/dataflow.md"
+          ],
+          "performance": [
+            "references/foreach.md",
+            "references/environment.md"
+          ]
+        }
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "supersedes": [
+        {
+          "skill": "swiftui-expert-skill",
+          "files": [
+            "references/soft-deprecation.md"
+          ]
+        }
+      ],
+      "notes": "Official Apple best practices (structure, data flow, environment, ForEach identity, localization, animation, soft deprecation). Overlaps swiftui-expert-skill in part; where they disagree Apple wins. Identical in the 27.0 and 27.1 beta exports.",
+      "digest": "d8398db438c9a8bfeadfd6e5d5a5b047e0710855cdd7a5d41c9be0c2b1ec87db"
+    },
+    {
+      "id": "swiftui-whats-new-27",
+      "title": "What's new in SwiftUI 27 (Apple, Xcode 27.0)",
+      "source": {
+        "kind": "xcode",
+        "xcode": "main",
+        "build": "27A266a",
+        "path": "swiftui-whats-new-27"
+      },
+      "license": {
+        "spdx": "LicenseRef-Apple-Xcode-SLA",
+        "file": null,
+        "notice": "Written and published by Apple; shipped inside Xcode 27.0 (27A266a) and exported with `xcrun agent skills export`. Used on this machine under the Xcode and Apple SDKs Agreement; not redistributed."
+      },
+      "include": [
+        "SKILL.md",
+        "references/*.md"
+      ],
+      "exclude": [],
+      "baseline": false,
+      "domains": [
+        "swiftui"
+      ],
+      "stages": [
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [
+          "SKILL.md"
+        ],
+        "by_domain": {}
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "notes": "Official SDK 27 API changes (@State macro, @ContentBuilder, reorderable, AsyncImage URLSession, swipe actions outside List, toolbar overflow/visibilityPriority, item-bound alerts). Implementation and review only — a tournament designs, it does not compile. The 27.1 beta export differs (newer text); the release toolchain's copy is the one the project builds with.",
+      "digest": "2d4ec5783313529b7da8f953ca8b23e0e09cac16e713ba75801bb425c6ea8c2d"
     }
   ],
   "evaluated_not_taken": [
+    {
+      "id": "Xcode 27.0/27.1 skills: uikit-app-modernization, app-intents-specialist, app-intents-whats-new-27, audit-xcode-security-settings, adopt-c-bounds-safety, building-document-based-swiftui-applications, modernize-tests, device-interaction",
+      "commit": "xcode 27A266a / 27A9269",
+      "why": "official but outside design (App Intents, build security, C bounds safety, document apps, test migration); uikit-app-modernization is the 27.0 counterpart of app-resizability for UIKit; device-interaction is a subagent skill that needs Xcode's own MCP tools (xcrun mcpbridge, a running Xcode workspace session) which no vendor here is configured with"
+    },
     {
       "id": "twostraws/SwiftUI-Agent-Skill swiftui-pro",
       "commit": "ce32af1",

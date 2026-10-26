@@ -407,12 +407,12 @@ test('an adopted source that is a symlink out of the skills directory is refused
   }
 })
 
-test('a tournament package carries no adaptation guidance; implementation still gets it', async () => {
+test('a tournament package carries the adaptation guidance again (owner, 26.10.2026), implementation too', async () => {
   const vs = await lib(tmp())
   const reg = vs.loadRegistry(path.join(here, '..', 'design-skills', 'registry.json'))
   const t = vs.select(reg, { domains: ['foldables', 'maps'], stage: 'tournament' })
-  assert.ok(!t.domains.includes('adaptive') && !t.domains.includes('foldables'), t.domains.join(','))
-  for (const id of ['adaptive-ui', 'swiftui-iphone-duo', 'iphone-duo-adaptive-layout']) assert.ok(!t.items.some((i) => i.id === id), id)
+  assert.ok(t.domains.includes('adaptive') && t.domains.includes('foldables'), t.domains.join(','))
+  for (const id of ['adaptive-ui', 'swiftui-iphone-duo', 'iphone-duo-adaptive-layout']) assert.ok(t.items.some((i) => i.id === id), id)
   const impl = vs.select(reg, { domains: ['foldables'], stage: 'implement' })
   assert.ok(impl.items.some((i) => i.id === 'adaptive-ui'))
 })
@@ -471,4 +471,110 @@ test('a project profile (.ui-review/profile.json) adds its design DNA and its do
   vd('mark', dir2, 'capture', 'done')
   assert.equal(vd('brief', dir2, '--design-brief', path.join(root, 'db.md'), '--device', 'p:402x874', '--domains', 'none').status, 0)
   assert.equal(JSON.parse(fs.readFileSync(path.join(dir2, 'brief', 'brief.json'), 'utf8')).travel, false)
+})
+
+// ---------- skills shipped inside Xcode (`xcrun agent skills export`) ----------
+
+// A stand-in for xcrun: `xcodebuild -version` prints FAKE_XCODE_BUILD, `agent skills export --output-dir D`
+// copies FAKE_XCODE_SKILLS/* into D; every call appends its DEVELOPER_DIR to FAKE_XCODE_LOG.
+function fakeXcrun(root, build, skills) {
+  const bin = path.join(root, 'xcrun')
+  write(bin, `#!/bin/sh
+echo "dev=\${DEVELOPER_DIR:-selected} $*" >> "$FAKE_XCODE_LOG"
+if [ "$1" = xcodebuild ]; then printf 'Xcode 27.1\\nBuild version %s\\n' "$FAKE_XCODE_BUILD"; exit 0; fi
+if [ "$1 $2 $3 $4" = "agent skills export --output-dir" ]; then mkdir -p "$5" && cp -R "$FAKE_XCODE_SKILLS"/. "$5"/; exit 0; fi
+exit 64
+`)
+  fs.chmodSync(bin, 0o755)
+  process.env.FAKE_XCODE_BUILD = build
+  process.env.FAKE_XCODE_SKILLS = skills
+  process.env.FAKE_XCODE_LOG = path.join(root, 'xcrun.log')
+  process.env.VD_XCRUN = bin
+  return bin
+}
+const xcodeSkill = (over = {}) => skill('app-resizability', { source: { kind: 'xcode', xcode: 'beta', build: '27A9269', path: 'app-resizability' }, license: { spdx: 'LicenseRef-Apple-Xcode', file: null, notice: 'Published by Apple inside Xcode' }, ...over })
+
+test('an Xcode source is exported from the named Xcode, pinned by its build and digest, and says where it came from', async () => {
+  const root = tmp()
+  const vs = await lib(path.join(root, 'cache'))
+  const shipped = path.join(root, 'shipped')
+  source(shipped, 'app-resizability')
+  source(shipped, 'swiftui-specialist')
+  const xcrunBin = fakeXcrun(root, '27A9269', shipped)
+  process.env.VD_XCODE_BETA_DIR = '/fake/Xcode-beta.app/Contents/Developer'
+  const s = xcodeSkill()
+  assert.deepEqual(vs.registryProblems(registry([{ ...s, digest: 'x' }])), [])
+  s.digest = vs.syncSkill(s, { record: true, xcrunBin }).digest
+  const r = vs.syncSkill(s, { xcrunBin })
+  assert.match(r.dir, /app-resizability@xcode-27A9269$/)
+  assert.deepEqual(fs.readdirSync(r.dir).sort(), ['.design-skills.json', 'NOTICE.design-skills', 'SKILL.md', 'references'])
+  assert.match(fs.readFileSync(path.join(r.dir, 'NOTICE.design-skills'), 'utf8'), /Source: Xcode beta build 27A9269, `xcrun agent skills export`/)
+  assert.equal(vs.cacheStatus(s).status, 'ok')
+  const log = fs.readFileSync(process.env.FAKE_XCODE_LOG, 'utf8')
+  assert.match(log, /dev=\/fake\/Xcode-beta\.app\/Contents\/Developer agent skills export --output-dir /, 'beta is reached through DEVELOPER_DIR, never xcode-select')
+  assert.doesNotMatch(log, /--replace-existing/, 'the export never overwrites a directory')
+})
+
+test('another Xcode build is stale and an Xcode without the skill is unavailable; the audited cache stays', async () => {
+  const root = tmp()
+  const vs = await lib(path.join(root, 'cache'))
+  const shipped = path.join(root, 'shipped')
+  source(shipped, 'app-resizability')
+  const xcrunBin = fakeXcrun(root, '27A9269', shipped)
+  const s = xcodeSkill()
+  s.digest = vs.syncSkill(s, { record: true, xcrunBin }).digest
+  vs.syncSkill(s, { xcrunBin })
+  process.env.FAKE_XCODE_BUILD = '27B5001'
+  assert.throws(() => vs.syncSkill(s, { xcrunBin }), /stale — the beta Xcode is build 27B5001, the skill was audited on 27A9269/)
+  process.env.FAKE_XCODE_BUILD = '27A9269'
+  const other = path.join(root, 'main-shipped')
+  source(other, 'uikit-app-modernization')
+  process.env.FAKE_XCODE_SKILLS = other
+  assert.throws(() => vs.syncSkill(s, { xcrunBin }), /unavailable — Xcode 27A9269 \(beta\) does not ship the skill 'app-resizability'/)
+  assert.equal(vs.cacheStatus(s).status, 'ok', 'a refused sync leaves the audited copy')
+  assert.match(vs.registryProblems(registry([{ ...xcodeSkill({ source: { kind: 'xcode', xcode: 'beta', path: 'app-resizability' } }), digest: 'x' }])).join(';'), /names xcode main\|beta and the build/)
+})
+
+test('an Xcode export that orders frontmatter keys differently on each run keeps the same digest', async () => {
+  const root = tmp()
+  const vs = await lib(path.join(root, 'cache'))
+  const a = path.join(root, 'run-a')
+  const b = path.join(root, 'run-b')
+  source(a, 'app-resizability', { skillMd: '---\nname: app-resizability\ndescription: "Use when\n  it resizes"\n---\n# body\n' })
+  source(b, 'app-resizability', { skillMd: '---\ndescription: "Use when\n  it resizes"\nname: app-resizability\n---\n# body\n' })
+  const xcrunBin = fakeXcrun(root, '27A9269', a)
+  const s = xcodeSkill()
+  s.digest = vs.syncSkill(s, { record: true, xcrunBin }).digest
+  process.env.FAKE_XCODE_SKILLS = b
+  const r = vs.syncSkill(s, { xcrunBin })
+  assert.equal(fs.readFileSync(path.join(r.dir, 'SKILL.md'), 'utf8'), '---\ndescription: "Use when\n  it resizes"\nname: app-resizability\n---\n# body\n')
+  assert.match(fs.readFileSync(path.join(r.dir, 'NOTICE.design-skills'), 'utf8'), /frontmatter keys sorted/)
+})
+
+test('an Xcode cache is stale for status and install once that Xcode changes build; --record names the real build; main ignores an inherited beta DEVELOPER_DIR', async () => {
+  const root = tmp()
+  const vs = await lib(path.join(root, 'cache'))
+  const shipped = path.join(root, 'shipped')
+  source(shipped, 'app-resizability')
+  const xcrunBin = fakeXcrun(root, '27A9269', shipped)
+  process.env.VD_XCRUN = xcrunBin
+  const s = xcodeSkill()
+  s.digest = vs.syncSkill(s, { record: true, xcrunBin }).digest
+  vs.syncSkill(s, { xcrunBin })
+  assert.equal(vs.cacheStatus(s).status, 'ok')
+  process.env.FAKE_XCODE_BUILD = '27B5001'
+  assert.equal(vs.cacheStatus(s).status, 'stale', 'the consumer asks Xcode, not only sync')
+  const rows = vs.installNative(registry([s]), { targets: { claude: [path.join(root, 'native')], codex: [], gemini: [] } })
+  assert.match(rows[0].result, /skipped: cache stale/)
+  const rec = vs.syncSkill(s, { record: true, xcrunBin })
+  assert.equal(rec.build, '27B5001')
+  assert.match(rec.dir, /@xcode-27B5001$/, 'a recorded candidate lives beside the audited cache, not over it')
+  assert.match(fs.readFileSync(path.join(rec.dir, 'NOTICE.design-skills'), 'utf8'), /build 27B5001/)
+  const saved = process.env.DEVELOPER_DIR
+  process.env.DEVELOPER_DIR = '/Applications/Xcode-beta.app/Contents/Developer'
+  assert.equal(vs.xcodeEnv('main').DEVELOPER_DIR, undefined)
+  assert.match(vs.xcodeEnv('beta').DEVELOPER_DIR, /Xcode-beta|fake/)
+  if (saved === undefined) delete process.env.DEVELOPER_DIR
+  else process.env.DEVELOPER_DIR = saved
+  delete process.env.VD_XCRUN
 })

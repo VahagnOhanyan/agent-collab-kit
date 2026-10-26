@@ -421,8 +421,8 @@ printf '%s' '{"models":[{"ref":"opus","id":"test-opus"},{"ref":"sol","id":"test-
 # One valid concept reply, reused by every fake vendor.
 node -e '
 const tok = { role: "r", value: "v", token: "t" }
-const c = { name: "N", direction: "d", rationale: ["x"], components: [], typography: [tok], colors: [tok], spacing: [], radii: [], materials: [], motion: [], interactions: [], preserved: [], behaviour_changes: [], accessibility: [], risks: [] }
-const reply = { model: "fake", analysis: { weaknesses: [], strengths_to_keep: [] }, concept: c, html: "<html><body style=\"width:402px;height:874px\">" + "x".repeat(300) + "</body></html>", response: { adopted: [], rejected: [], change_summary: [] }, skills_used: [], adaptive_risk: { level: "low", note: "wraps" } }
+const c = { name: "N", direction: "d", rationale: ["x"], components: [], typography: [tok], colors: [tok], spacing: [], radii: [], materials: [], motion: [], interactions: [], preserved: [], behaviour_changes: [], adaptive: [], accessibility: [], risks: [] }
+const reply = { model: "fake", analysis: { weaknesses: [], strengths_to_keep: [] }, concept: c, html: "<html><body style=\"width:402px;height:874px\">" + "x".repeat(300) + "</body></html>", response: { adopted: [], rejected: [], change_summary: [] }, skills_used: [], adaptive: { main_layout: "m", compact_layout: "c", expanded_layout: "e", rearrangement: [], typography_scaling: "t", sheet_adaptation: "s", navigation_adaptation: "n", safe_area: "sa", state_preservation: "sp", foldable: { folded: "f", unfolded: "u", half_open: "h", hinge_rule: "hr" }, per_configuration: [] } }
 require("fs").writeFileSync(process.argv[1], JSON.stringify(reply))' "$tfx/reply.json"
 cat >"$tbin/codex" <<SH
 #!/usr/bin/env bash
@@ -450,7 +450,7 @@ chmod +x "$tbin"/*
 tenv=(env VD_RENDER_CHECK=off VD_STAGING_STORE="$tfx/staging-store" VD_ROOT="$trepo" KIT_MODELS_JSON="$models" VD_CHROME="$tbin/chrome" KIT_COLLAB_BIN=/nonexistent VD_CODEX="$tbin/codex" VD_CLAUDE="$tbin/claude" VD_AGY="$tbin/agy")
 tdir="$(cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" init trip-detail --mode tournament)"
 printf png >"$tdir/baseline-default.png"; printf '# ctx\n' >"$tdir/context.md"; printf '# brief\n' >"$tfx/design.md"
-( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" mark "$tdir" capture done >/dev/null && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir" --design-brief "$tfx/design.md" --device "p:402x874" --domains none >/dev/null )
+( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" mark "$tdir" capture done >/dev/null && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir" --design-brief "$tfx/design.md" --device "p:402x874" --domains none --matrix none --adaptive-waiver "shell test" >/dev/null )
 for a in claude codex gemini; do
   ( cd "$trepo" && "${tenv[@]}" "$uireview/tournament.sh" compete "$a" "$tdir" >"$work/t-$a.log" 2>&1 ) &
 done
@@ -479,7 +479,7 @@ else
 fi
 tdir2="$(cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" init feed --mode tournament)"
 printf png >"$tdir2/baseline-default.png"; printf '# ctx\n' >"$tdir2/context.md"
-( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir2" --design-brief "$tfx/design.md" --domains none >/dev/null )
+( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir2" --design-brief "$tfx/design.md" --domains none --matrix none --adaptive-waiver "shell test" >/dev/null )
 ( cd "$trepo" && "${tenv[@]}" VD_CODEX="$tbin/no-such-codex" "$uireview/tournament.sh" compete codex "$tdir2" >"$work/t-missing.log" 2>&1 ); st=$?
 if [ "$st" -eq 69 ] && grep -q '"status": "unavailable"' "$tdir2/tournament.json" && grep -q 'not found on PATH' "$tdir2/tournament.json"; then
   ok "a missing vendor CLI marks that competitor unavailable with the reason (exit 69), nothing substituted"
@@ -502,7 +502,7 @@ fi
 
 tdir3="$(cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" init album --mode tournament)"
 printf png >"$tdir3/baseline-default.png"; printf '# ctx\n' >"$tdir3/context.md"
-( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir3" --design-brief "$tfx/design.md" --domains none >/dev/null )
+( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir3" --design-brief "$tfx/design.md" --domains none --matrix none --adaptive-waiver "shell test" >/dev/null )
 cat >"$tbin/agy-flaky" <<SH
 #!/usr/bin/env bash
 if [ "\$1" = models ]; then printf 'test-argon\tArgon\n'; exit 0; fi
@@ -533,7 +533,7 @@ SH
 chmod +x "$tbin/codex-hang"
 tdir4="$(cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" init stats --mode tournament)"
 printf png >"$tdir4/baseline-default.png"; printf '# ctx\n' >"$tdir4/context.md"
-( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir4" --design-brief "$tfx/design.md" --domains none >/dev/null )
+( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir4" --design-brief "$tfx/design.md" --domains none --matrix none --adaptive-waiver "shell test" >/dev/null )
 rm -f "$tfx/hang-child.pid"
 ( cd "$trepo" && "${tenv[@]}" VD_TIMEOUT=2 VD_CODEX="$tbin/codex-hang" "$uireview/tournament.sh" compete codex "$tdir4" >"$work/t-timeout.log" 2>&1 ); st=$?
 child="$(cat "$tfx/hang-child.pid" 2>/dev/null || echo 0)"
@@ -547,7 +547,7 @@ rm -f "$tfx/hang-child.pid"
 # Claude's call runs in the repository directory; a TERM must end it at once, not after the vendor (VD_TIMEOUT only bounds a regression).
 tdir5="$(cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" init album2 --mode tournament)"
 printf png >"$tdir5/baseline-default.png"; printf '# ctx\n' >"$tdir5/context.md"
-( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir5" --design-brief "$tfx/design.md" --domains none >/dev/null )
+( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir5" --design-brief "$tfx/design.md" --domains none --matrix none --adaptive-waiver "shell test" >/dev/null )
 "${tenv[@]}" VD_TIMEOUT=20 VD_CLAUDE="$tbin/codex-hang" bash -c 'cd "$1" && exec "$2/tournament.sh" compete claude "$3"' _ "$trepo" "$uireview" "$tdir5" >"$work/t-int.log" 2>&1 &
 tpid=$!
 for _ in $(seq 1 50); do [ -s "$tfx/hang-child.pid" ] && break; sleep 0.2; done
@@ -566,7 +566,7 @@ fi
 rm -f "$tfx/hang-child.pid"
 tdir6="$(cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" init album3 --mode tournament)"
 printf png >"$tdir6/baseline-default.png"; printf '# ctx\n' >"$tdir6/context.md"
-( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir6" --design-brief "$tfx/design.md" --domains none >/dev/null )
+( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir6" --design-brief "$tfx/design.md" --domains none --matrix none --adaptive-waiver "shell test" >/dev/null )
 "${tenv[@]}" VD_TIMEOUT=20 VD_CLAUDE="$tbin/codex-hang" bash -c 'cd "$1" && exec "$2/tournament.sh" compete claude "$3"' _ "$trepo" "$uireview" "$tdir6" >/dev/null 2>&1 &
 first=$!
 for _ in $(seq 1 50); do [ -s "$tfx/hang-child.pid" ] && break; sleep 0.2; done
@@ -605,7 +605,7 @@ SH
 chmod +x "$tbin/chrome-rc" "$tbin/codex-rc"; rm -f "$tfx/codex-rc-argv.log"
 tdir7="$(cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" init album4 --mode tournament)"
 printf png >"$tdir7/baseline-default.png"; printf '# ctx\n' >"$tdir7/context.md"
-( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir7" --design-brief "$tfx/design.md" --domains none >/dev/null )
+( cd "$trepo" && "${tenv[@]}" node "$uireview/vd.mjs" brief "$tdir7" --design-brief "$tfx/design.md" --domains none --matrix none --adaptive-waiver "shell test" >/dev/null )
 ( cd "$trepo" && "${tenv[@]}" VD_RENDER_CHECK=on VD_RENDER_QA=off VD_CHROME="$tbin/chrome-rc" VD_CODEX="$tbin/codex-rc" "$uireview/tournament.sh" compete codex "$tdir7" >"$work/t-rc.log" 2>&1 ); st=$?
 rcj="$(node -e 'const t=JSON.parse(require("fs").readFileSync(process.argv[1],"utf8"));console.log(JSON.stringify(t.phases["compete-r0"].participants.codex.render_check))' "$tdir7/tournament.json")"
 if [ "$st" -eq 0 ] && grep -q 'render fix 1' "$work/t-rc.log" && grep -q 'render-fix.schema.json' "$tfx/codex-rc-argv.log" && grep -qx -- '-i' "$tfx/codex-rc-argv.log" \

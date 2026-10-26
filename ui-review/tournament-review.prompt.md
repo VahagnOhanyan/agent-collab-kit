@@ -10,7 +10,7 @@ You are **{{AGENT}}**, a competitor in a Visual Design Tournament, now reviewing
 ## Design knowledge (same package for every competitor)
 {{SKILLS}}
 
-## Adaptability — a risk note, not a design
+## Adaptive design (mandatory)
 {{ADAPTIVE}}
 
 ## The screen today

@@ -231,8 +231,17 @@ function buildBriefUnlocked(runDir, state, { devices, designBrief, competitors =
   if (t && Object.keys(t.phases).length) throw new vd.VdError('the brief is locked: a phase already began on it — start a new run to change the inputs', 1)
   for (const c of competitors) if (!AGENT_RE.test(c) || c === 'hybrid') throw new vd.VdError(`competitor id '${c}' is not valid`, 64)
   if (new Set(competitors).size !== competitors.length || competitors.length < 2) throw new vd.VdError('a tournament needs at least two distinct competitors', 64)
-  // One size: a tournament chooses a style; other sizes are the later adaptation of the chosen concept.
-  if (devices.length !== 1) throw new vd.VdError(`a tournament draws one device size (got ${devices.length}) — other sizes come when the chosen concept is adapted`, 64)
+  if (!devices.length) throw new vd.VdError('at least one device (name:WxH)', 64)
+  // Adaptive design is mandatory (owner, 26.10.2026, reverses 16.10.2026): every competitor designs for, and is
+  // rendered at, every configuration of the device matrix. Without one only the owner's own words excuse it.
+  if (adaptiveWaiver !== null && !String(adaptiveWaiver).trim()) throw new vd.VdError('an adaptive waiver needs the owner\'s words, not a blank', 64)
+  if (!(matrix && matrix.length) && !adaptiveWaiver) throw new vd.VdError('adaptive design is mandatory: a tournament brief needs a device matrix (or --adaptive-waiver "<the owner\'s words>")', 64)
+  // Coverage is owned here, not by the CLI (Codex review 26.10.2026, MATRIX-COVERAGE): a library caller cannot
+  // pass a matrix that checks nothing.
+  if (matrix && matrix.length && !adaptiveWaiver) {
+    const gaps = va.coverageProblems(matrix)
+    if (gaps.length) throw new vd.VdError(`the device matrix checks too little: ${gaps.join('; ')} — fix the matrix or pass --adaptive-waiver "<the owner's words>"`, 65)
+  }
   const ctx = path.join(runDir, 'context.md')
   if (!fs.existsSync(ctx)) throw new vd.VdError(`${ctx} missing — the lead writes the screen context first`, 66)
   if (!designBrief || !fs.existsSync(designBrief)) throw new vd.VdError('design brief missing (--design-brief FILE: the app-wide design context every competitor gets)', 66)
@@ -375,13 +384,22 @@ function fill(template, vars) {
   return template.replace(/\{\{([A-Z_]+)\}\}/g, (m, k) => (k in vars ? String(vars[k]) : m))
 }
 
-// Style first, adaptation after (owner, 16.10.2026): a tournament chooses a style, and adapting the chosen
-// one to other sizes is a later stage. Competitors draw one device size and only name how hard their style
-// will be to adapt (`adaptive_risk`); nothing is rendered or checked for it, and it gates nothing.
-export function adaptiveText(task) {
-  const why = 'Adaptation to other sizes (small and large phones, accessibility text sizes, a wide or folding display) is designed AFTER the owner chooses a style, for the chosen concept only. Do not design it now and do not spend the HTML on it.'
-  if (task === 'review') return `${why}\nFor each concept judge only whether its \`adaptive_risk\` is honest, in \`adaptive_risk_check\`: name the part of the style that will be harder to adapt than the author says, and at which size, or say the note is fair.`
-  return `${why}\nFill \`adaptive_risk\`: \`level\` low | medium | high and a one- or two-sentence \`note\` naming which part of THIS style is at risk and at which size — e.g. a dense horizontal strip that cannot hold accessibility text sizes. The owner reads it when choosing; it is not a score and not a gate.`
+// The adaptive contract every competitor gets: the configurations the HTML is rendered and checked at, and
+// how the shared renderer tells the page which one it is.
+export function adaptiveText(matrix, task) {
+  if (!matrix || !matrix.length) return '(no device matrix in this brief — design for the device above)'
+  const rows = matrix
+    .filter((c) => c.capture !== 'n/a')
+    .map((c) => `- \`${c.id}\` ${c.label}: ${c.width}×${c.height} pt, ${c.class} width${c.type_scale && c.type_scale !== 1 ? `, Dynamic Type ×${c.type_scale}` : ''}, safe top ${c.safe ? c.safe.top : 0} / bottom ${c.safe ? c.safe.bottom : 0}${c.hinge && c.hinge.applies === 'active' ? `, FOLD: ${c.hinge.axis} band ${c.hinge.width} pt at ${c.hinge.at} pt` : ''}${c.mandatory ? '' : ' (advisory)'}`)
+  const na = matrix.filter((c) => c.capture === 'n/a').map((c) => `\`${c.id}\` — ${c.capture_reason}`)
+  const contract = [
+    'Your ONE HTML document is rendered by the shared browser at EVERY configuration below and its layout is measured there: controls off-screen, overlapping, smaller than 44 pt, under the status bar or home indicator, text clipped, anything on an active fold. A static mockup that only works at one size fails the others.',
+    'The renderer sets, before your CSS runs: `<html data-vd-config="<id>" data-vd-class="compact|regular" [data-vd-hinge data-vd-hinge-axis="horizontal|vertical"]>` and CSS variables `--vd-width`, `--vd-height`, `--vd-type-scale` (multiply your font sizes by it), `--vd-safe-top`, `--vd-safe-bottom`, `--vd-hinge-at`, `--vd-hinge-width`. Size `body` from `--vd-width`/`--vd-height` and adapt with CSS (`[data-vd-class=regular]`, `@media (min-width: …)`), never with the configuration id as a device name.',
+    'Mark custom tappable elements `data-vd-control`; a visually small control with a larger hit area: `data-vd-hit-width`/`data-vd-hit-height` (points). Map or media layers that may run under the fold or the bars: `data-vd-span` / `data-vd-safe="ignore"` on that layer only — never on controls or text. System chrome that does not follow Dynamic Type (the status bar, a map SDK logo): `data-vd-system`. Every other text scales with `--vd-type-scale` — at accessibility sizes it is measured.',
+    'The product decides by available space and capabilities (size class, container size, ReservedRegion), not by device model. On the Duo inner display decide whether extra space improves the screen (e.g. map + detail, map + media) — one column is a valid answer if you say why; no separate layout per posture.'
+  ]
+  const ask = task === 'review' ? 'Judge each concept at every configuration (its per-configuration renders are listed with it) and fill the adaptive scores and `adaptive_issues`.' : 'Fill `adaptive` completely, with one `per_configuration` entry per configuration id below.'
+  return [...contract, '', 'Configurations:', ...rows, ...(na.length ? ['', 'Not applicable to this product: ' + na.join('; ')] : []), '', ask].join('\n')
 }
 
 // The product's design profile, when the brief has one: the same file for every competitor. Confirmed facts
@@ -477,9 +495,9 @@ function stageBeginUnlocked(runDir, state, phase, agent, { schemaDir, projectCon
   if (p.status === 'unavailable') throw new vd.VdError(`${agent} was marked unavailable for ${phase}: ${p.reason}`, 1)
   if (p.attempts >= MAX_ATTEMPTS) throw new vd.VdError(`${agent} failed ${phase} ${p.attempts} times — mark it unavailable (vd.mjs mark-unavailable) and collect`, 1)
   const brief = readJson(path.join(runDir, 'brief', 'brief.json'))
-  // A brief built with a device matrix (before 16.10.2026) asked for a full adaptive design in every reply;
-  // the reply schema no longer has it, so such a run cannot take new phases. Its collected concepts stay.
-  if (brief.matrix && brief.matrix.length) throw new vd.VdError('this run\'s brief carries a device matrix (built before "style first, adaptation after") — its concepts can still be compared and approved, but new phases need a new run', 1)
+  // A brief built in the style-first interval (16-26.10.2026) has neither a matrix nor a waiver: its replies carried
+  // an adaptive risk note instead of the adaptive design, so it cannot take new phases. Its concepts stay.
+  if (!(brief.matrix && brief.matrix.length) && !brief.adaptive_waiver) throw new vd.VdError('this run\'s brief has no device matrix (built while a tournament chose the style only) — its concepts can still be compared and approved, but new phases need a new run', 1)
   const dev = brief.devices[0]
   const staging = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-stage-'))
   fs.chmodSync(staging, 0o700)
@@ -506,7 +524,7 @@ function stageBeginUnlocked(runDir, state, phase, agent, { schemaDir, projectCon
     SKILLS: brief.skills
       ? `${bdir}/skills/INDEX.md — the design-skill package for this screen (domains: ${brief.skills.domains.join(', ')}; skills: ${brief.skills.skills.map((s) => s.id).join(', ')}). Read the index first and open the files whose topic your decisions depend on. The brief and the project's design system win over any skill. Name what you relied on in \`skills_used\`.`
       : '(no design-skill package in this brief — leave `skills_used` empty)',
-    ADAPTIVE: adaptiveText(task)
+    ADAPTIVE: adaptiveText(brief.matrix, task)
   }
   const describe = (author, r) => {
     const d = conceptDir(runDir, author, r)
@@ -786,8 +804,8 @@ export function stageFinishPrepare(runDir, state, phase, agent, claim, { schemaD
   const brief = readJson(path.join(runDir, 'brief', 'brief.json'))
   const errors = vd.validateSchema(reply, task === 'review' ? reviewSchema(schemaDir, brief) : vd.loadSchema(schemaDir, schemaFor(task)))
   if (errors.length) return fail(`reply does not match ${schemaFor(task)}: ${errors.slice(0, 4).join('; ')}`)
-  // The schema keeps to what every vendor's structured output accepts; an empty risk note is refused here.
-  if (task !== 'review' && !String(reply.adaptive_risk.note).trim()) return fail('adaptive_risk.note is empty — name which part of the style is at risk and at which size')
+  // The schema keeps to what every vendor's structured output accepts; an empty adaptive design is refused here.
+  if (task !== 'review' && !String(reply.adaptive.main_layout).trim()) return fail('adaptive.main_layout is empty — the adaptive design is mandatory')
   // The launched model is the record; what the reply says about itself is kept beside it, not over it.
   fields.reply_model = reply.model || ''
   fields.skills = skillsEvidence(runDir, staging, reply)
@@ -804,7 +822,6 @@ export function stageFinishPrepare(runDir, state, phase, agent, claim, { schemaD
         const missing = TRAVEL_QUESTIONS.map(([id]) => id).filter((id) => !asked.has(id))
         if (missing.length) return fail(`the review of ${r.author} answers the travel rubric without evidence for: ${missing.join(', ')}`)
       }
-      if (!String(r.adaptive_risk_check || '').trim()) return fail(`the review of ${r.author} leaves adaptive_risk_check empty — say whether the risk note is honest`)
     }
     fs.mkdirSync(path.join(staging, 'reviews'), { recursive: true })
     for (const r of reply.reviews) {
@@ -1011,10 +1028,12 @@ export function writeConcepts(runDir, state, { schemaDir }) {
       authors: { concept: `${spec.agent}/${t.phases[conceptPhase(round)]?.participants[spec.agent]?.model || spec.model}` },
       source: { agent: a, round, rounds }
     }
-    if (spec.adaptive_risk) c.adaptive_risk = `${spec.adaptive_risk.level}: ${spec.adaptive_risk.note}`
     if (a === 'hybrid' && fs.existsSync(path.join(runDir, 'merge-H.json'))) c.merge_spec = 'merge-H.json'
     if (t.matrix && t.matrix.length) Object.assign(c, writeAdaptiveVerdict(runDir, t, c.id, d, spec))
     else if (t.adaptive_waiver) c.adaptive_note = `adaptive: waived by the owner — ${t.adaptive_waiver}`
+    // A run of the style-first interval keeps its risk note when its concepts are rewritten (pick, collect) —
+    // without it that run's concepts could no longer be approved (Codex review 26.10.2026, LEGACY-RUNS).
+    else if (spec.adaptive_risk) c.adaptive_risk = `${spec.adaptive_risk.level}: ${spec.adaptive_risk.note}`
     const fp = vd.conceptFingerprint(runDir, c)
     const old = prev.concepts.find((x) => x.id === c.id)
     if (old) c.version = prevFps[c.id] === fp ? old.version : old.version + 1
@@ -1183,7 +1202,7 @@ export function tournamentView(runDir) {
   const reviews = fs.existsSync(path.join(runDir, 'reviews'))
     ? fs.readdirSync(path.join(runDir, 'reviews')).filter((f) => f.endsWith('.json')).sort().map((f) => {
         const r = readJson(path.join(runDir, 'reviews', f))
-        return { file: `reviews/${f}`, reviewer: r.reviewer, author: r.author, round: r.round, model: r.model, average: avg(Object.values(r.scores)), scores: r.scores, summary: r.summary, strengths: r.strengths, weaknesses: r.weaknesses, improvements: r.improvements, ux_regressions: r.ux_regressions, accessibility: r.accessibility, implementation_risks: r.implementation_risks, confidence: r.confidence, adaptive_issues: r.adaptive_issues || [], adaptive_risk_check: r.adaptive_risk_check || '', travel_evidence: r.travel_evidence || [], travel_average: avg(TRAVEL_SCORES.map((k) => r.scores[k]).filter((v) => typeof v === 'number')) }
+        return { file: `reviews/${f}`, reviewer: r.reviewer, author: r.author, round: r.round, model: r.model, average: avg(Object.values(r.scores)), scores: r.scores, summary: r.summary, strengths: r.strengths, weaknesses: r.weaknesses, improvements: r.improvements, ux_regressions: r.ux_regressions, accessibility: r.accessibility, implementation_risks: r.implementation_risks, confidence: r.confidence, adaptive_issues: r.adaptive_issues || [], travel_evidence: r.travel_evidence || [], travel_average: avg(TRAVEL_SCORES.map((k) => r.scores[k]).filter((v) => typeof v === 'number')) }
       })
     : []
   return { competitors, reviews, phases: Object.fromEntries(Object.entries(t.phases).map(([k, v]) => [k, { collected_at: v.collected_at }])), devices: t.devices, brief_sha256: t.brief_sha256, extra_rounds: t.extra_rounds, hybrids: t.hybrids }
