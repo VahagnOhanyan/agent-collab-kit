@@ -44,7 +44,9 @@ import(process.argv[1]).then(({ loadMatrix }) => {
   for (const c of loadMatrix({ override: process.argv[2] })) console.log([c.id, c.capture, c.simulator || "", c.xcode || "main", c.display || "", c.content_size || "large"].join("|"))
 })' "$here/vd-adaptive.mjs" "$override")"
 
-while IFS="|" read -r id capture sim xcode display csize; do
+# The plan is read from fd 3: a command inside the loop that reads stdin (seen 26.10.2026 — after the first
+# configuration the loop ended silently, the rest never captured) cannot swallow the remaining lines.
+while IFS="|" read -r id capture sim xcode display csize <&3; do
   [ -n "$id" ] || continue
   if [ "${#only[@]}" -gt 0 ] && ! printf '%s\n' "${only[@]}" | grep -qx -- "$id"; then continue; fi
   if [ "$capture" != auto ] && ! { [ "$capture" = manual ] && [ "$manual" = 1 ]; }; then
@@ -77,6 +79,6 @@ while IFS="|" read -r id capture sim xcode display csize; do
   fi
   [ "$csize" = large ] || env "${dev_env[@]+"${dev_env[@]}"}" "$lock" xcrun simctl ui "$udid" content_size large || true
   [ "$was_booted" = 1 ] || env "${dev_env[@]+"${dev_env[@]}"}" "$lock" xcrun simctl shutdown "$udid" 2>/dev/null || true
-done <<<"$plan"
+done 3<<<"$plan"
 
 [ "$dry" = 1 ] || node "$here/vd.mjs" adaptive-app "$run" --stage "$stage"
