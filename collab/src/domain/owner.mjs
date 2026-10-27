@@ -150,10 +150,11 @@ export async function ownerReopenTask(ctx, { task_id, reason }) {
 // task that merely finished.
 //
 // Only for a task with a review gate that is stuck behind it: changes_requested, or sent back to work
-// (in_progress) or parked (waiting_for_user) after one. A task with no review gate needs no acceptance, and a task
-// with an unanswered approval is waiting for a different owner decision, which has to be answered first — accepting
-// the work would otherwise silently drop the question.
-export const ACCEPTABLE_STATUSES = Object.freeze([TASK_STATUS.CHANGES_REQUESTED, TASK_STATUS.IN_PROGRESS, TASK_STATUS.WAITING_FOR_USER])
+// (in_progress), parked (waiting_for_user) or stopped by a refused approval (blocked) after one. A task with no
+// review gate needs no acceptance. An approval still unanswered is answered by the acceptance itself — denied, as
+// `collab close` does: the work stands as it is, so nothing it asked to do runs, and the record and the command's
+// output name it rather than dropping the question silently. One command per task (owner, 27.10.2026).
+export const ACCEPTABLE_STATUSES = Object.freeze([TASK_STATUS.CHANGES_REQUESTED, TASK_STATUS.IN_PROGRESS, TASK_STATUS.WAITING_FOR_USER, TASK_STATUS.BLOCKED])
 
 export async function ownerAcceptTask(ctx, { task_id, reason }) {
   const why = requireReason(reason)
@@ -166,12 +167,14 @@ export async function ownerAcceptTask(ctx, { task_id, reason }) {
     if (!ACCEPTABLE_STATUSES.includes(task.status)) {
       throw new CollabError(CODES.ILLEGAL_TRANSITION, `task ${task_id} is ${task.status}; accept applies to ${ACCEPTABLE_STATUSES.join(', ')}`, { id: task_id, status: task.status })
     }
+    const at = tx.iso()
+    let deniedApproval = null
     const approval = task.approval_id ? tx.get('approvals', task.approval_id) : null
     if (approval && approval.status === 'pending') {
-      throw new CollabError(CODES.INVALID_INPUT, `task ${task_id} waits for the owner's answer to approval ${approval.id}; answer it (collab approve|reject) before accepting the work`, { id: task_id, approval_id: approval.id })
+      tx.put('approvals', { ...approval, status: 'denied', resolved_at: at, resolved_by: 'owner', resolution_channel: 'owner-accept', resolution_note: why, resolution_evidence: {} })
+      tx.emit('approval.resolved', { collection: 'approvals', id: approval.id }, { decision: 'denied', channel: 'owner-accept', note: why, actor_kind: 'user' })
+      deniedApproval = approval.id
     }
-
-    const at = tx.iso()
     const gating = tx.list('reviews', { filter: (r) => r.task_id === task.id && r.blocking !== false && r.submitted_at })
       .sort((a, b) => String(a.submitted_at).localeCompare(String(b.submitted_at)))
     const lastVerdict = gating.length ? gating[gating.length - 1].verdict : null
@@ -199,8 +202,8 @@ export async function ownerAcceptTask(ctx, { task_id, reason }) {
     tell(tx, task.owner, task, `Работа принята владельцем: ${task.title}`,
       `Владелец принял работу по задаче ${task.id} (было «${task.status}», последний вердикт ревью: ${lastVerdict || 'нет'}).\n\nПричина: ${why}\n\nЗадача завершена; замечания ревью по ней больше не блокируют.`)
     tx.emit('task.accepted_by_owner', { collection: 'tasks', id: task.id }, {
-      reason: why, from_status: task.status, last_review_verdict: lastVerdict, previous_owner: task.owner || null, actor_kind: 'user', released_reviews: releasedReviews
+      reason: why, from_status: task.status, last_review_verdict: lastVerdict, previous_owner: task.owner || null, actor_kind: 'user', released_reviews: releasedReviews, denied_approval: deniedApproval
     })
-    return { id: accepted.id, status: accepted.status, from_status: task.status, last_review_verdict: lastVerdict, released_reviews: releasedReviews }
+    return { id: accepted.id, status: accepted.status, from_status: task.status, last_review_verdict: lastVerdict, released_reviews: releasedReviews, denied_approval: deniedApproval }
   })
 }

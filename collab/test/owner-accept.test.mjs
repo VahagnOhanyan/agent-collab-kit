@@ -8,6 +8,7 @@ import { test } from 'node:test'
 
 import { CODES } from '../src/errors.mjs'
 import { ownerAcceptTask } from '../src/domain/owner.mjs'
+import { resolveApproval } from '../src/domain/approvals.mjs'
 import { TOOLS } from '../src/mcp/tools.mjs'
 import { apis, cleanEnv, runCli, sandbox } from './helpers.mjs'
 
@@ -89,15 +90,36 @@ test('refusals: no reason, nothing to accept, a status it does not apply to, an 
     await w.claude.requestReview({ task_id: inReview.id })
     await assert.rejects(ownerAcceptTask(w.claude.ctx, { task_id: inReview.id, reason: 'x' }), (e) => e.code === CODES.ILLEGAL_TRANSITION)
 
-    // waiting for the owner's answer to an approval: that question comes first
-    const costly = await w.codex.createTask({ title: 'Add live flight data', action: 'buy a subscription to the flight data API' })
-    await w.codex.requestUserApproval({ task_id: costly.id, action: 'buy a subscription to the flight data API', reason: 'needs live data', cost_estimate: 'about $49/month' })
-    await assert.rejects(ownerAcceptTask(w.claude.ctx, { task_id: costly.id, reason: 'x' }), (e) => e.code === CODES.INVALID_INPUT && /approval/.test(e.message))
-    assert.equal(w.claude.getTask({ task_id: costly.id }).status, 'waiting_for_user')
-
     // already closed
     await ownerAcceptTask(w.claude.ctx, { task_id: task.id, reason: 'fine' })
     await assert.rejects(ownerAcceptTask(w.claude.ctx, { task_id: task.id, reason: 'again' }), (e) => e.code === CODES.ILLEGAL_TRANSITION)
+  } finally {
+    w.cleanup()
+  }
+})
+
+test('one command per task: an unanswered approval is denied by the acceptance, and a task a refused approval blocked can be accepted', async () => {
+  const w = world()
+  try {
+    // parked waiting for the owner's answer: accepting answers it — denied, recorded, nothing it asked for runs
+    const costly = await w.codex.createTask({ title: 'Add live flight data', action: 'buy a subscription to the flight data API' })
+    await w.codex.requestUserApproval({ task_id: costly.id, action: 'buy a subscription to the flight data API', reason: 'needs live data', cost_estimate: 'about $49/month' })
+    assert.equal(w.claude.getTask({ task_id: costly.id }).status, 'waiting_for_user')
+    const approvalId = w.claude.getTask({ task_id: costly.id }).approval_id
+    const result = await ownerAcceptTask(w.claude.ctx, { task_id: costly.id, reason: 'the work stands as it is' })
+    assert.equal(result.status, 'completed')
+    assert.equal(result.denied_approval, approvalId)
+    const approval = w.claude.ctx.store.get('approvals', approvalId)
+    assert.equal(approval.status, 'denied')
+    assert.equal(approval.resolution_channel, 'owner-accept')
+    assert.equal(w.claude.getTask({ task_id: costly.id }).status, 'completed')
+
+    // stopped by an approval the owner refused (blocked): still one command
+    const refused = await w.codex.createTask({ title: 'Rotate the API key', action: 'rotate the production API key' })
+    await w.codex.requestUserApproval({ task_id: refused.id, action: 'rotate the production API key', reason: 'leaked' })
+    await resolveApproval(w.claude.ctx, { approval_id: w.claude.getTask({ task_id: refused.id }).approval_id, decision: 'denied', note: 'not now' })
+    assert.equal(w.claude.getTask({ task_id: refused.id }).status, 'blocked')
+    assert.equal((await ownerAcceptTask(w.claude.ctx, { task_id: refused.id, reason: 'done another way' })).status, 'completed')
   } finally {
     w.cleanup()
   }
