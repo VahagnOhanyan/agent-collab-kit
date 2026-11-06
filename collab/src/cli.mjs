@@ -1398,6 +1398,7 @@ const COMMANDS = {
       '  tasks [--all]          list tasks',
       '  task <id>              one task with its reviews and messages',
       '  task accept <id> --reason "…"  complete a task whose review gate is stuck (changes_requested, sent back to work, parked) on the owner\'s word; recorded as owner_decision; owner only',
+      '  task accept <id>="…" <id>="…"…  the same for several tasks, each with its own reason (--reason for an id without one); confirmed by typing how many',
       '  inbox [agent]          messages addressed to an agent',
       '  thread <id>            one conversation',
       '  reviews [--reviewer <agent>] [--pending] [--task <id>] [--json]  reviews, verdicts and their tasks (read-only)',
@@ -1447,34 +1448,61 @@ function refuseUnlessOwnerAtTerminal(what) {
   }
 }
 
+const ACCEPT_USAGE = 'usage: collab task accept <task-id> --reason "the owner\'s words" | collab task accept <task-id>="reason" <task-id>="reason"…'
+
+// `<id>="reason"` per task; an id without one takes --reason. Every task needs a reason, and none is named twice.
+export function parseAcceptTargets(args, flags = {}) {
+  const fallback = typeof flags.reason === 'string' ? flags.reason.trim() : ''
+  const targets = args.map((arg) => {
+    const at = arg.indexOf('=')
+    return at < 0 ? { id: arg, reason: fallback } : { id: arg.slice(0, at), reason: arg.slice(at + 1).trim() }
+  })
+  if (!targets.length || targets.some((t) => !t.id || !t.reason)) throw new CollabError('INVALID_INPUT', ACCEPT_USAGE)
+  const twice = targets.map((t) => t.id).filter((id, i, ids) => ids.indexOf(id) !== i)
+  if (twice.length) throw new CollabError('INVALID_INPUT', `named twice: ${[...new Set(twice)].join(', ')}`)
+  return targets
+}
+
 async function acceptTaskInteractively(api, { args, flags }) {
-  const id = args[0]
-  if (args.length !== 1 || typeof flags.reason !== 'string' || !flags.reason.trim()) {
-    throw new CollabError('INVALID_INPUT', 'usage: collab task accept <task-id> --reason "the owner\'s words"')
-  }
+  const targets = parseAcceptTargets(args, flags)
   // Barriers 1 and 2 are the approval's: an agent shell carries COLLAB_AGENT_ID, and a human sits at a terminal.
   refuseUnlessOwnerAtTerminal('collab task accept')
 
-  const task = api.getTask({ task_id: id })
-  const last = api.listReviews({ task_id: id }).filter((r) => r.blocking !== false && r.submitted_at).sort((a, b) => String(a.submitted_at).localeCompare(String(b.submitted_at))).at(-1)
-  out(
-    '',
-    `${C.bold}${task.title}${C.off}  ${task.id}  ${paint(task.status)}`,
-    `  last review  ${last ? `${paint(last.verdict)} by ${last.reviewer} — ${(last.findings || []).length} finding(s)` : dim('none submitted')}`,
-    `  reason       ${flags.reason.trim()}`,
-    dim('  accepting completes the task over this verdict; it is recorded as the owner\'s decision'),
-    ''
-  )
-  // Barrier 3: type the id back — y/n is too easy to answer without reading.
+  for (const { id, reason } of targets) {
+    const task = api.getTask({ task_id: id })
+    const last = api.listReviews({ task_id: id }).filter((r) => r.blocking !== false && r.submitted_at).sort((a, b) => String(a.submitted_at).localeCompare(String(b.submitted_at))).at(-1)
+    out(
+      '',
+      `${C.bold}${task.title}${C.off}  ${task.id}  ${paint(task.status)}`,
+      `  last review  ${last ? `${paint(last.verdict)} by ${last.reviewer} — ${(last.findings || []).length} finding(s)` : dim('none submitted')}`,
+      `  reason       ${reason}`
+    )
+  }
+  out('', dim(`  accepting completes ${targets.length === 1 ? 'the task' : 'each task'} over this verdict; it is recorded as the owner's decision`), '')
+  // Barrier 3: type something only the list above answers — y/n is too easy to answer without reading.
+  // One task: its id. Several: how many there are.
+  const expected = targets.length === 1 ? targets[0].id : String(targets.length)
   const rl = createInterface({ input: process.stdin, output: process.stdout })
-  const typed = await rl.question('Type the task id to ACCEPT the work, anything else to abort: ')
+  const typed = await rl.question(targets.length === 1
+    ? 'Type the task id to ACCEPT the work, anything else to abort: '
+    : `Type how many tasks are listed above to ACCEPT them all, anything else to abort: `)
   rl.close()
-  if (typed.trim() !== id) {
+  if (typed.trim() !== expected) {
     out('aborted — nothing changed')
     process.exit(0)
   }
-  const result = await ownerAcceptTask(api.ctx, { task_id: id, reason: flags.reason })
-  out(`${C.green}accepted${C.off} ${result.id}  (was ${result.from_status}; last review ${result.last_review_verdict || 'none'})${result.released_reviews.length ? dim(`  reviews released: ${result.released_reviews.length}`) : ''}`)
+  let failed = 0
+  for (const { id, reason } of targets) {
+    try {
+      const result = await ownerAcceptTask(api.ctx, { task_id: id, reason })
+      out(`${C.green}accepted${C.off} ${result.id}  (was ${result.from_status}; last review ${result.last_review_verdict || 'none'})${result.released_reviews.length ? dim(`  reviews released: ${result.released_reviews.length}`) : ''}`)
+    } catch (error) {
+      if (!(error instanceof CollabError)) throw error
+      failed += 1
+      process.stderr.write(`${C.red}not accepted${C.off} ${id}: ${error.code} ${error.message}\n`)
+    }
+  }
+  if (failed) process.exit(1)
 }
 
 async function resolveApprovalInteractively(api, { args, flags }, decision) {

@@ -10,6 +10,7 @@ import { CODES } from '../src/errors.mjs'
 import { ownerAcceptTask } from '../src/domain/owner.mjs'
 import { resolveApproval } from '../src/domain/approvals.mjs'
 import { TOOLS } from '../src/mcp/tools.mjs'
+import { parseAcceptTargets } from '../src/cli.mjs'
 import { apis, cleanEnv, runCli, sandbox } from './helpers.mjs'
 
 function world() {
@@ -145,6 +146,37 @@ test('agents cannot accept: no MCP tool, nothing on the facade, and the command 
     assert.match(noReason.stderr, /--reason/)
     assert.equal(w.claude.getTask({ task_id: task.id }).status, 'changes_requested', 'nothing changed')
     assert.equal(w.claude.getTask({ task_id: task.id }).owner_decision, undefined)
+  } finally {
+    w.cleanup()
+  }
+})
+
+test('several tasks in one accept: each takes its own reason, --reason fills an id without one, and a missing reason or a repeat is refused', () => {
+  assert.deepEqual(parseAcceptTargets(['tsk_a'], { reason: ' done ' }), [{ id: 'tsk_a', reason: 'done' }])
+  assert.deepEqual(parseAcceptTargets(['tsk_a=first', 'tsk_b=x = y', 'tsk_c'], { reason: 'shared' }), [
+    { id: 'tsk_a', reason: 'first' },
+    { id: 'tsk_b', reason: 'x = y' },
+    { id: 'tsk_c', reason: 'shared' }
+  ])
+  for (const [args, flags] of [[[], { reason: 'x' }], [['tsk_a'], {}], [['tsk_a=first', 'tsk_b'], {}], [['tsk_a=  '], {}], [['=why'], {}]]) {
+    assert.throws(() => parseAcceptTargets(args, flags), (e) => e.code === CODES.INVALID_INPUT, JSON.stringify(args))
+  }
+  assert.throws(() => parseAcceptTargets(['tsk_a=one', 'tsk_a=two']), (e) => e.code === CODES.INVALID_INPUT && /named twice: tsk_a/.test(e.message))
+})
+
+test('several tasks in one accept: an agent shell and a run without a terminal are refused, and nothing changes', async () => {
+  const w = world()
+  try {
+    const { task: one } = await changesRequestedTask(w, 'First')
+    const { task: two } = await changesRequestedTask(w, 'Second')
+    const accept = ['task', 'accept', `${one.id}=the owner decides`, `${two.id}=the owner decides too`]
+    const fromAgent = runCli(accept, { cwd: w.sbx.root, env: cleanEnv({ COLLAB_AGENT_ID: 'claude' }), options: w.sbx.options })
+    assert.equal(fromAgent.status, 3, fromAgent.stderr)
+    assert.match(fromAgent.stderr, /agent's shell/)
+    const noTerminal = runCli(accept, { cwd: w.sbx.root, env: cleanEnv(), options: w.sbx.options })
+    assert.equal(noTerminal.status, 3, noTerminal.stderr)
+    assert.match(noTerminal.stderr, /interactive terminal/)
+    for (const id of [one.id, two.id]) assert.equal(w.claude.getTask({ task_id: id }).status, 'changes_requested', 'nothing changed')
   } finally {
     w.cleanup()
   }
