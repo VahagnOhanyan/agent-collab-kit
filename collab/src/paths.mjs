@@ -104,8 +104,10 @@ export function isExecutableFile(path) {
   }
 }
 
+// APPLE_LOCK_*: a child of the layer never holds the machine lock, so an inherited
+// APPLE_LOCK_HELD=1 would let it skip the queue and APPLE_LOCK_FILE take another lock.
 const STRIPPED_ENV =
-  /^(GIT_|DYLD_|XCRUN_|XCODE)|^(NODE_OPTIONS|LD_PRELOAD|LD_LIBRARY_PATH|DEVELOPER_DIR|SDKROOT|TOOLCHAINS)$/i
+  /^(GIT_|DYLD_|XCRUN_|XCODE|APPLE_LOCK_)|^(NODE_OPTIONS|LD_PRELOAD|LD_LIBRARY_PATH|DEVELOPER_DIR|SDKROOT|TOOLCHAINS)$/i
 
 export function sanitisedEnv(base = process.env) {
   const env = {}

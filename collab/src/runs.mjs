@@ -28,7 +28,7 @@
 // the reviewer reads the run the author already did instead of spending four
 // minutes reproducing it.
 
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 import { appendFileSync, existsSync, lstatSync, realpathSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 import { CODES, CollabError } from './errors.mjs'
@@ -45,6 +45,50 @@ const IS_WINDOWS = process.platform === 'win32'
 // the line to cmd.exe, so a runner argument still cannot inject a second
 // command the way a hand-built shell string could.
 const needsWindowsShell = (executable) => IS_WINDOWS && /\.(cmd|bat)$/i.test(executable)
+
+// 6. A run owns its whole process tree, not just its direct child. A test
+//    runner forks workers, a script forks a build; killing only the direct
+//    child left them running for a day at full CPU (08.11.2026). On POSIX the
+//    child leads its own process group, and the group is killed on timeout AND
+//    as soon as the direct child exits — whatever is still in the group then is
+//    a leftover nobody will collect. Groups still alive when the server exits
+//    are killed with it.
+//    The group id is the direct child's pid. While any member is alive the id
+//    cannot be handed to another process (POSIX), so the kill after `exit` can
+//    only reach this run's leftovers; once the group is empty there is nothing
+//    to kill, and reuse of the id within the same event-loop tick would need the
+//    pid space to wrap around in microseconds.
+//    Windows has no process groups here: on timeout and at server exit
+//    `taskkill /T` (by its System32 path, synchronously) kills the tree while
+//    the direct child is alive; a grandchild left after a normal exit is not
+//    collected there — the behaviour before rule 6.
+const liveGroups = new Set()
+function killTree(child) {
+  if (!child.pid) return
+  if (IS_WINDOWS) {
+    let status = null
+    try {
+      status = spawnSync(resolveCommand('taskkill.exe'), ['/pid', String(child.pid), '/T', '/F'], {
+        stdio: 'ignore',
+        env: sanitisedEnv(),
+        windowsHide: true
+      }).status
+    } catch {
+      // not found or refused: fall through to the direct kill
+    }
+    if (status !== 0) child.kill('SIGKILL')
+    return
+  }
+  try {
+    process.kill(-child.pid, 'SIGKILL')
+  } catch (error) {
+    // ESRCH: the group is already empty — nothing left to kill.
+    if (error.code !== 'ESRCH') child.kill('SIGKILL')
+  }
+}
+process.once('exit', () => {
+  for (const child of liveGroups) killTree(child)
+})
 
 // 5. The inherited environment is not trusted (a repository's .mcp.json can set
 //    it). A bare command name is looked up on the FIXED PATH only, and the child
@@ -232,13 +276,31 @@ export async function startRun(ctx, { runner, args = [], task_id = null, wait_se
 
   const logFile = ctx.store.paths.runLog(record.id)
   const finished = new Promise((resolve) => {
-    const child = spawn(executable, argv, { cwd, shell: needsWindowsShell(executable), env: sanitisedEnv(), stdio: ['ignore', 'pipe', 'pipe'] })
+    const child = spawn(executable, argv, {
+      cwd,
+      shell: needsWindowsShell(executable),
+      detached: !IS_WINDOWS,
+      env: sanitisedEnv(),
+      stdio: ['ignore', 'pipe', 'pipe']
+    })
+    liveGroups.add(child)
     let output = ''
     let timedOut = false
     const timer = setTimeout(() => {
       timedOut = true
-      child.kill('SIGKILL')
+      killTree(child)
     }, def.timeout_seconds * 1000)
+    // The direct child is done: stop the clock, and take the rest of its group
+    // with it (rule 6) — a grandchild holding the pipes would otherwise keep
+    // `close` from ever firing, one that closed them would live on unseen.
+    child.on('exit', () => {
+      // Windows keeps the clock running until `close`, as before rule 6: with no
+      // group to collect, a grandchild holding the pipes still meets the timeout.
+      if (IS_WINDOWS) return
+      clearTimeout(timer)
+      killTree(child)
+      liveGroups.delete(child)
+    })
 
     const collect = (chunk) => {
       output += chunk
@@ -249,10 +311,12 @@ export async function startRun(ctx, { runner, args = [], task_id = null, wait_se
 
     child.on('error', (error) => {
       clearTimeout(timer)
+      liveGroups.delete(child)
       resolve({ code: 127, output: `${output}\n${error.message}`, timedOut: false })
     })
     child.on('close', (code) => {
       clearTimeout(timer)
+      liveGroups.delete(child)
       resolve({ code, output, timedOut })
     })
   }).then(async ({ code, output, timedOut }) => {

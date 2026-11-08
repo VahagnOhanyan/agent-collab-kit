@@ -65,13 +65,16 @@ rm -f "$ran_marker"
 trap 'rm -f "$ran_marker"' EXIT
 waited=0
 while :; do
-  APPLE_LOCK_INNER=1 APPLE_LOCK_RAN="$ran_marker" lockf -s -k -t "$STEP" "$LOCK_FILE" "$0" "$@"
+  # Never wait past the budget: the last step is only what is left of it.
+  step=$(( WAIT_TOTAL - waited < STEP ? WAIT_TOTAL - waited : STEP ))
+  (( step < 1 )) && step=1
+  APPLE_LOCK_INNER=1 APPLE_LOCK_RAN="$ran_marker" lockf -s -k -t "$step" "$LOCK_FILE" "$0" "$@"
   status=$?
   # The command ran: its status is final, whatever it is.
   if [[ -f "$ran_marker" ]]; then exit $status; fi
-  # Not acquired within STEP (lockf's 75): report the holder and wait again.
+  # Not acquired within the step (lockf's 75): report the holder and wait again.
   if [[ $status -ne 75 ]]; then exit $status; fi
-  waited=$((waited + STEP))
+  waited=$((waited + step))
   holder="$(cat "$OWNER_FILE" 2>/dev/null || echo 'unknown')"
   if (( waited >= WAIT_TOTAL )); then
     echo "apple-lock: gave up after ${waited}s — held by: ${holder}" >&2
