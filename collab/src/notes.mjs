@@ -50,6 +50,15 @@ export function checkArchitectureJson(text) {
   }
   if (typeof data.base !== 'string' || !/^[A-Za-z0-9._/-]{1,100}$/.test(data.base)) refuse('architecture.json needs "base": the branch verified work is integrated into')
   if (data.mode !== undefined && !['supervised', 'autonomous'].includes(data.mode)) refuse('architecture.json "mode" is supervised or autonomous')
+  // A switch is true or false: the string "false" is neither, and would switch on what it was written to forbid.
+  for (const [where, key] of [['review', 'allow_stand_in'], ['review', 'allow_same_vendor'], ['approval', 'all_tasks'], ['worktree', 'remove']]) {
+    const value = data[where]?.[key]
+    if (value !== undefined && typeof value !== 'boolean') refuse(`architecture.json "${where}.${key}" is true or false, not ${JSON.stringify(value)}`, { field: `${where}.${key}` })
+  }
+  for (const [where, key] of [['limits', 'repair_cycles'], ['limits', 'check_retries'], ['budgets', 'reviews_per_run'], ['budgets', 'machine_minutes_per_run']]) {
+    const value = data[where]?.[key]
+    if (value !== undefined && (!Number.isInteger(value) || value < 0)) refuse(`architecture.json "${where}.${key}" is a whole number, not ${JSON.stringify(value)}`, { field: `${where}.${key}` })
+  }
   const argv = (value, where) => {
     if (!Array.isArray(value) || value.length === 0 || value.some((part) => typeof part !== 'string' || part.includes('\0'))) {
       refuse(`architecture.json ${where}: "argv" is a non-empty list of strings — the command and its arguments, not a shell line`, { field: where })

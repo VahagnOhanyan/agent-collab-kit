@@ -189,7 +189,9 @@ test('architecture.json is installed by the owner only, and every command in it 
       ['a folder outside the repository', { ...good, checks: { unit: { argv: ['x'], cwd: '../elsewhere' } } }, /inside the repository/],
       ['an unknown field', { ...good, integrate: { command: ['sh'] } }, /has no field "integrate"/],
       ['no base branch', { mode: 'supervised' }, /needs "base"/],
-      ['a metric without a command', { ...good, metrics: [{ name: 'm' }] }, /metric "m"/]
+      ['a metric without a command', { ...good, metrics: [{ name: 'm' }] }, /metric "m"/],
+      ['a switch written as a string', { ...good, review: { allow_same_vendor: 'false' } }, /"review\.allow_same_vendor" is true or false/],
+      ['a limit that is not a number', { ...good, limits: { repair_cycles: 'forever' } }, /"limits\.repair_cycles" is a whole number/]
     ]) {
       const r = run(bad)
       assert.notEqual(r.status, 0, label)

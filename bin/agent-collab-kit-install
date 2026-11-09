@@ -97,6 +97,7 @@ const REQUIRED_PATHS = Object.freeze([
   'skills/architecture/SKILL.md',
   'architecture/arch.mjs',
   'architecture/arch-lib.mjs',
+  'architecture/run-child.mjs',
   'rules/vendor-codex.md',
   'rules/vendor-claude.md',
   'hooks/codex-guard.mjs',

@@ -26,6 +26,8 @@ const HELP = `architecture pipeline — node arch.mjs <command>
   check <task>                               run the task's checks on the worktree's HEAD
   integrate <task>                           rebase, re-check if the base moved, fast-forward the base
   rollback <task> --reason <text>            revert an integrated task with a new commit
+  restore <task>                             make a removed worktree of an unfinished task again, from its branch
+  cleanup <task>                             remove what is left of a finished task's worktree and branch
   block <task> --reason <text>               stop a task; the pipeline goes on with the others
   defer <task> --reason <text>               take a task out of this roadmap's work
   unblock <task>                             OWNER, at a terminal: return a blocked task, retry limits reset
@@ -86,6 +88,10 @@ function printStatus(s) {
 function main() {
   const [command, ...rest] = process.argv.slice(2)
   const { pos, flags } = parse(rest)
+  // How many names a command takes. `check a b` checking only `a`, or `run supervised` quietly running the
+  // config's mode, is worse than an error.
+  const ARITY = { init: 0, audit: 0, findings: 0, roadmap: 0, 'review-roadmap': 0, run: 0, next: 0, continue: 0, pause: 0, resume: 0, status: 0, report: 0, assess: 0, events: 0, plan: 1, review: 1, approve: 1, start: 1, check: 1, integrate: 1, rollback: 1, block: 1, defer: 1, unblock: 1, cleanup: 1, restore: 1 }
+  if (command in ARITY && pos.length !== ARITY[command]) throw new arch.ArchError(`${command} takes ${ARITY[command] ? 'exactly one task' : 'no arguments besides its flags'}; got: ${pos.join(' ') || 'nothing'}`, 64)
   const cwd = process.cwd()
   const emit = (data, text) => console.log(flags.json || text === undefined ? JSON.stringify(data, null, 2) : text)
   if (!command || command === 'help' || flags.help) return console.log(HELP)
@@ -136,6 +142,8 @@ function main() {
     case 'check': return emit(arch.check(ctx, need(pos[0], 'task')))
     case 'integrate': return emit(arch.integrate(ctx, need(pos[0], 'task')))
     case 'rollback': return emit(arch.rollback(ctx, need(pos[0], 'task'), { reason: need(flags.reason, '--reason') }))
+    case 'cleanup': return emit(arch.cleanup(ctx, need(pos[0], 'task')))
+    case 'restore': return emit(arch.restore(ctx, need(pos[0], 'task')))
     case 'block': return emit(arch.setBlocked(ctx, need(pos[0], 'task'), { reason: need(flags.reason, '--reason') }))
     case 'defer': return emit(arch.setBlocked(ctx, need(pos[0], 'task'), { reason: need(flags.reason, '--reason'), defer: true }))
     case 'unblock': return emit(arch.unblock(ctx, need(pos[0], 'task'), { owner: owner('Unblocking (the retry limits start again)', need(pos[0], 'task')) }))

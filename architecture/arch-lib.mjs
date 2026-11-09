@@ -87,6 +87,16 @@ export function git(cwd, args, { allowFail = false, input } = {}) {
   return { code: r.status, out: (r.stdout || '').trim(), err: (r.stderr || '').trim() }
 }
 
+// Every command the engine runs for minutes (a check, the reviewer) goes through run-child.mjs, which puts it in
+// a process group of its own and kills the whole group on a timeout, on a signal, and when this process dies.
+// A bare spawnSync would only ever reach the first process: the shell, not what the shell started.
+export function runOwned(argv, { cwd, timeoutS }) {
+  const ms = timeoutS * 1000
+  const r = spawnSync(process.execPath, [path.join(HERE, 'run-child.mjs'), String(ms), String(process.pid), '--', ...argv], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: ms + 15000, maxBuffer: 256 * 1024 * 1024 })
+  const timedOut = r.status === 124 || r.error?.code === 'ETIMEDOUT'
+  return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '', timedOut, error: r.error ? r.error.message : r.status === 125 && /\[run-child\]/.test(r.stderr || '') ? (r.stderr.match(/\[run-child\] (.*)/) || [])[1] : null }
+}
+
 function sleep(ms) {
   Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, ms)
 }
@@ -109,54 +119,80 @@ export function locate(cwd) {
   return { root, stateDir: path.join(common.out, 'architecture-pipeline') }
 }
 
-function withLock(stateDir, fn) {
-  const lock = path.join(stateDir, 'lock')
-  const deadline = Date.now() + 30000
-  for (;;) {
-    try {
-      fs.mkdirSync(lock)
-      break
-    } catch (e) {
-      if (e.code !== 'EEXIST') throw e
-      let pid = null
+// One lock primitive for both locks of the pipeline (the state, held per write; the base branch, held for a whole
+// integration or rollback).
+//
+// The lock is a file that appears complete or not at all: its content (who holds it, and a token that names this
+// one acquisition) is written to a private file first and hard-linked into place, which fails if the lock exists.
+// So there is never a lock without a holder written in it.
+//
+// A lock whose holder is dead is taken over under a second, short mutex, and only after reading the lock again
+// inside it: two processes that both saw the same dead holder cannot both remove a lock, and neither can remove
+// the lock the other has just acquired — the token would not match. The mutex is held for a few file calls; if a
+// process dies inside that window the mutex stays, and the engine then refuses with the path to remove rather
+// than guess.
+function readHolder(file) {
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'))
+  } catch {
+    return null
+  }
+}
+function acquire(lock, { waitMs, info = {}, busy }) {
+  const token = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`
+  const mine = `${lock}.new-${token}`
+  fs.writeFileSync(mine, JSON.stringify({ pid: process.pid, token, since: nowIso(), ...info }))
+  const deadline = Date.now() + waitMs
+  try {
+    for (;;) {
       try {
-        pid = Number(fs.readFileSync(path.join(lock, 'pid'), 'utf8'))
-      } catch {}
-      let age = 0
-      try {
-        age = Date.now() - fs.statSync(lock).mtimeMs
-      } catch {
-        continue
+        fs.linkSync(mine, lock)
+        return () => {
+          if (readHolder(lock)?.token === token) fs.rmSync(lock, { force: true })
+        }
+      } catch (e) {
+        if (e.code !== 'EEXIST') throw e
       }
-      // A holder that died, or one that never got to write its pid, does not hold the state for ever.
-      if ((pid && !alive(pid)) || (!pid && age > 10000)) {
-        // Taken away by a rename, which only one process can win: two that both saw the dead holder cannot both
-        // remove a lock, and neither can remove the new one the other has just taken.
-        const grave = `${lock}.dead-${process.pid}-${Date.now()}`
+      const holder = readHolder(lock)
+      if (!holder) {
+        if (!fs.existsSync(lock)) continue // released between the two calls
+        fail(`${lock} is not a lock this engine wrote — look at it and remove it by hand`, 75)
+      }
+      if (!alive(holder.pid)) {
+        const mutex = `${lock}.takeover`
         try {
-          fs.renameSync(lock, grave)
-          let was = null
+          fs.mkdirSync(mutex)
+        } catch (e) {
+          if (e.code !== 'EEXIST') throw e
+          let age = 0
           try {
-            was = Number(fs.readFileSync(path.join(grave, 'pid'), 'utf8'))
+            age = Date.now() - fs.statSync(mutex).mtimeMs
           } catch {}
-          if (was === pid || (!was && !pid)) fs.rmSync(grave, { recursive: true, force: true })
-          else fs.renameSync(grave, lock) // it was a live holder's after all: put it back
-        } catch {}
+          if (age > 30000) fail(`${mutex} was left behind by a process that died while replacing a dead lock — remove that directory by hand`, 75)
+          sleep(20)
+          continue
+        }
+        try {
+          if (readHolder(lock)?.token === holder.token) fs.rmSync(lock, { force: true })
+        } finally {
+          fs.rmdirSync(mutex)
+        }
         continue
       }
-      if (Date.now() > deadline) fail(`pipeline state is locked${pid ? ` by pid ${pid}` : ''}`, 75)
+      if (Date.now() >= deadline) busy(holder)
       sleep(40)
     }
+  } finally {
+    fs.rmSync(mine, { force: true })
   }
+}
+
+function withLock(stateDir, fn) {
+  const release = acquire(path.join(stateDir, 'state.lock'), { waitMs: 30000, busy: (holder) => fail(`pipeline state is locked by pid ${holder.pid}`, 75) })
   try {
-    fs.writeFileSync(path.join(lock, 'pid'), String(process.pid))
     return fn()
   } finally {
-    let mine = false
-    try {
-      mine = Number(fs.readFileSync(path.join(lock, 'pid'), 'utf8')) === process.pid
-    } catch {}
-    if (mine) fs.rmSync(lock, { recursive: true, force: true })
+    release()
   }
 }
 
@@ -214,6 +250,10 @@ export function loadConfig(state) {
   whole(config.budgets.machine_minutes_per_run, 'budgets.machine_minutes_per_run')
   whole(config.review.timeout_s, 'review.timeout_s', 1)
   for (const key of ['weekly_used_percent_max']) if (typeof config.budgets[key] !== 'number') fail(`config budgets.${key} must be a number`, 64)
+  // A switch is true or false. The string "false" is neither, and would switch on what it was written to forbid.
+  for (const [where, key] of [['review', 'allow_stand_in'], ['review', 'allow_same_vendor'], ['approval', 'all_tasks'], ['worktree', 'remove']]) if (typeof config[where][key] !== 'boolean') fail(`config ${where}.${key} must be true or false, not ${JSON.stringify(config[where][key])}`, 64)
+  for (const [where, key] of [['review', 'significant_levels'], ['approval', 'risk_classes'], ['approval', 'levels']]) if (!Array.isArray(config[where][key]) || config[where][key].some((v) => typeof v !== 'string')) fail(`config ${where}.${key} must be a list of strings`, 64)
+  for (const [name, def] of Object.entries(config.checks)) if (def.timeout_s !== undefined) whole(def.timeout_s, `check '${name}' timeout_s`, 1)
   if (typeof config.target_score !== 'number' || config.target_score < 0 || config.target_score > 10) fail('config target_score is a number from 0 to 10', 64)
   if (typeof config.base !== 'string' || !config.base || config.base === 'HEAD') fail('config base must name a branch (not HEAD): it is where verified work is integrated', 64)
   for (const [name, def] of Object.entries(config.checks)) {
@@ -378,13 +418,14 @@ export function parseMetrics(text) {
 export function measure(root, metrics) {
   const out = {}
   for (const m of metrics) {
-    const r = spawnSync(m.argv[0], m.argv.slice(1), { cwd: path.join(root, m.cwd || ''), encoding: 'utf8', timeout: (m.timeout_s || 300) * 1000, maxBuffer: 64 * 1024 * 1024 })
+    const r = runOwned(m.argv, { cwd: path.join(root, m.cwd || ''), timeoutS: m.timeout_s || 300 })
     if (r.status !== 0) {
-      out[m.name] = { error: r.error ? r.error.message : `exit ${r.status}` }
+      out[m.name] = { error: r.timedOut ? 'timed out' : r.error || `exit ${r.status}` }
       continue
     }
-    const values = parseMetrics(r.stdout || '')
-    out[m.name] = { values, higher_is_better: Boolean(m.higher_is_better) }
+    const values = parseMetrics(r.stdout)
+    // A command that exits 0 and prints no number has measured nothing — which is an error, not a metric of zero.
+    out[m.name] = Object.keys(values).length ? { values, higher_is_better: Boolean(m.higher_is_better) } : { error: 'printed no numbers' }
   }
   return out
 }
@@ -448,11 +489,14 @@ export function setFindings(ctx, input) {
       }
     }
     for (const entry of input.digested_sources || []) {
-      const rel = typeof entry === 'string' ? entry : entry?.path
+      // The caller says which version it read. The engine does not fill that in for it: the hash on record may
+      // already be of a later version than the one the findings came from.
+      if (!isObject(entry) || typeof entry.path !== 'string' || typeof entry.hash !== 'string') fail('digested_sources entries are { "path": …, "hash": … } — the hash `audit` gave for that path in source_hashes', 64)
+      const rel = entry.path
       const s = state.sources[rel]
       if (!s) fail(`digested source '${rel}' is not a known source — run audit first`, 64)
       const now = fs.existsSync(path.join(ctx.root, rel)) ? sha256(fs.readFileSync(path.join(ctx.root, rel))) : null
-      const read = typeof entry === 'string' ? s.hash : entry.hash
+      const read = entry.hash
       if (now !== read) fail(`source '${rel}' changed after it was read — run audit and read it again`, 65)
       s.hash = now
       s.digested_hash = s.hash
@@ -507,10 +551,19 @@ export function validateRoadmap(tasks, { config, findings }) {
   for (const t of tasks) visit(t.id, [])
 }
 
+// The same definition is the same whatever order its keys were written in.
+function canonical(value) {
+  if (Array.isArray(value)) return `[${value.map(canonical).join(',')}]`
+  if (isObject(value)) return `{${Object.keys(value).sort().map((k) => `${JSON.stringify(k)}:${canonical(value[k])}`).join(',')}}`
+  return JSON.stringify(value)
+}
+
 const freshRuntime = () => ({ stage: 'pending', plan: null, plan_review: null, plan_rework: 0, approval: null, worktree: null, checks: null, check_failures: 0, review: null, repair_cycles: 0, integration: null, blocked: null, busy: null, note: null })
 
 export function setRoadmap(ctx, input) {
   const tasks = Array.isArray(input.tasks) ? input.tasks : fail('roadmap file needs a "tasks" array', 64)
+  // Every version names who wrote it — never inherited from the version before, which somebody else may have written.
+  if (typeof input.author !== 'string' || !/^[\w.-]+\/[\w.-]+$/.test(input.author)) fail('the roadmap needs "author": "<vendor>/<model>" — who wrote this version (it decides who may review it)', 64)
   validateRoadmap(tasks, { config: ctx.config, findings: ctx.state.findings })
   return mutate(ctx, 'roadmap', (state, log) => {
     const next = new Set(tasks.map((t) => t.id))
@@ -527,12 +580,12 @@ export function setRoadmap(ctx, input) {
     // is fixed: a different task is a different id.
     for (const t of body) {
       const was = state.roadmap.tasks.find((p) => p.id === t.id)
-      if (was && state.tasks[t.id].stage !== 'pending' && JSON.stringify(was) !== JSON.stringify(t)) fail(`task ${t.id} is at stage ${state.tasks[t.id].stage}; its definition is fixed — give the changed work a new id (and defer or finish this one)`, 64)
+      if (was && state.tasks[t.id].stage !== 'pending' && canonical(was) !== canonical(t)) fail(`task ${t.id} is at stage ${state.tasks[t.id].stage}; its definition is fixed — give the changed work a new id (and defer or finish this one)`, 64)
     }
     const hash = sha256(JSON.stringify(body))
     // The roadmap's review belongs to its content: an edited roadmap is an unreviewed one.
     const review = state.roadmap.review && state.roadmap.review.hash === hash ? state.roadmap.review : null
-    state.roadmap = { version: state.roadmap.version + 1, hash, review, author: input.author || state.roadmap.author || null, tasks: body }
+    state.roadmap = { version: state.roadmap.version + 1, hash, review, author: input.author, tasks: body }
     log({ event: 'roadmap', version: state.roadmap.version, tasks: tasks.length })
     return { version: state.roadmap.version, tasks: tasks.length, reviewed: Boolean(review) }
   })
@@ -553,8 +606,10 @@ function holdPath(pattern) {
 export function filesOverlap(a, b) {
   for (const pa of a) {
     for (const pb of b) {
-      const x = holdPath(pa)
-      const y = holdPath(pb)
+      // Lower-cased: on a file system that ignores case `src/A.js` and `src/a.js` are one file, and treating
+      // them as one where they are two only costs a little waiting.
+      const x = holdPath(pa).toLowerCase()
+      const y = holdPath(pb).toLowerCase()
       if (x === '' || y === '' || x === y || x.startsWith(`${y}/`) || y.startsWith(`${x}/`)) return true
     }
   }
@@ -612,6 +667,8 @@ export function nextActions(ctx) {
     const rt = state.tasks[t.id]
     const a = (action, extra = {}) => actions.push({ action, task: t.id, title: t.title, level: t.level, ...extra })
     if (rt.busy && alive(rt.busy.pid)) a('wait', { why: `${rt.busy.op} is running (pid ${rt.busy.pid})` })
+    else if (rt.worktree?.cleanup === 'pending') a('cleanup', { why: 'the finished task\'s worktree or branch is still there — `cleanup`' })
+    else if (rt.worktree && !TERMINAL.has(rt.stage) && !fs.existsSync(rt.worktree.path)) a('restore', { why: `the worktree ${rt.worktree.path} is gone — \`restore\` makes it again from the task's branch` })
     else if (rt.stage === 'planned') a('review_plan')
     else if (rt.stage === 'plan_reviewed') needsApproval(config, t) && !rt.approval ? a('await_approval', { why: 'the owner runs `arch.mjs approve` at a terminal' }) : a('start')
     else if (rt.stage === 'in_progress') a(rt.note ? 'repair' : 'implement', { worktree: rt.worktree?.path, why: rt.note || undefined, then: 'check' })
@@ -648,8 +705,13 @@ export function nextActions(ctx) {
 // budget, a lifted hold and possibly another mode in one move — so that one goes through the owner's gate.
 export function startRun(ctx, { mode, confirmOwner } = {}) {
   if (mode && !['supervised', 'autonomous'].includes(mode)) fail(`mode '${mode}' must be supervised or autonomous`, 64)
-  if (ctx.state.run && !(confirmOwner && confirmOwner(ctx.state.run))) fail(`run ${ctx.state.run.id} is open (reviews used ${ctx.state.run.reviews}); a new run is a new budget — the owner opens it: \`run\` at an interactive terminal`, 77)
+  const refuse = (run) => fail(`run ${run.id} is open (reviews used ${run.reviews}); a new run is a new budget — the owner opens it: \`run\` at an interactive terminal`, 77)
+  const seen = ctx.state.run?.id || null
+  if (ctx.state.run && !(confirmOwner && confirmOwner(ctx.state.run))) refuse(ctx.state.run)
   return mutate(ctx, 'run', (state, log) => {
+    // Decided on the state as it is now, inside the write: a run that another process opened a moment ago is not
+    // replaced on the strength of a look taken before it existed, nor is a different run than the one confirmed.
+    if ((state.run?.id || null) !== seen) refuse(state.run)
     if (!state.roadmap.review) fail('the roadmap has not been reviewed — `review-roadmap` first', 65)
     state.run = { id: `run-${Date.now().toString(36)}`, mode: mode || ctx.config.mode, started_at: nowIso(), reviews: 0, hold: null }
     state.paused = null
@@ -755,9 +817,8 @@ function begin(ctx, id, op, guard) {
     const rt = state.tasks[id] || fail(`no task '${id}'`, 64)
     if (rt.busy && alive(rt.busy.pid) && rt.busy.pid !== process.pid) fail(`task ${id}: ${rt.busy.op} is already running (pid ${rt.busy.pid})`, 75)
     requireRoadmap(state)
-    // The machine-time budget is enforced where time is spent, not only where the next step is suggested.
-    const minutes = Math.round((state.run?.machine_ms || 0) / 60000)
-    if (state.run && !['start', 'rollback'].includes(op) && minutes >= ctx.config.budgets.machine_minutes_per_run) fail(`this run used ${minutes} min of machine time (limit ${ctx.config.budgets.machine_minutes_per_run}) — report to the owner`, 75)
+    if (op !== 'rollback') requireNoHold(state)
+    if (op !== 'rollback' && op !== 'start') requireMachineTime(state, ctx.config)
     guard(state, rt)
     rt.busy = { op, pid: process.pid, since: nowIso(), stage: rt.stage, plan: rt.plan?.sha256 || null }
   })
@@ -788,6 +849,20 @@ function abandon(ctx, id) {
 function spend(state, results) {
   if (state.run) state.run.machine_ms = (state.run.machine_ms || 0) + results.reduce((s, r) => s + (r.ms || 0), 0)
 }
+// The machine-time budget is enforced where time is spent, not only where the next step is suggested. What is
+// running right now counts by the time it has already taken: two long operations started together do not both
+// see a budget that only one of them fits in.
+function requireMachineTime(state, config) {
+  if (!state.run) return
+  const running = Object.values(state.tasks).reduce((ms, rt) => ms + (rt.busy && rt.busy.pid !== process.pid && alive(rt.busy.pid) ? Date.now() - Date.parse(rt.busy.since) : 0), 0)
+  const minutes = Math.round(((state.run.machine_ms || 0) + running) / 60000)
+  if (minutes >= config.budgets.machine_minutes_per_run) fail(`this run used ${minutes} min of machine time (limit ${config.budgets.machine_minutes_per_run}) — report to the owner`, 75)
+}
+// Supervised mode holds after each integrated task. The hold is kept by the commands that do work, not only by
+// the one that suggests it.
+function requireNoHold(state) {
+  if (state.run?.hold) fail(`the run is held after task ${state.run.hold.task} (supervised mode): report it to the owner; \`continue\` when they say so`, 65)
+}
 // Work on a task rests on the roadmap that was reviewed. An edited roadmap stops the work until it is reviewed again.
 function requireRoadmap(state) {
   if (!state.roadmap.review) fail('the roadmap changed or was never reviewed — `review-roadmap` first', 65)
@@ -817,6 +892,7 @@ export function recordPlan(ctx, id, file, { author } = {}) {
     if (rt.stage === 'pending' && !readyTasks(state, ctx.config).some((r) => r.id === id)) fail(`task ${id} is not ready: a dependency is unfinished, its files are held by an active task, or every slot is taken`, 65)
     if (!state.run || state.paused) fail(state.paused ? 'the pipeline is paused' : 'no run is active — `run` first', 65)
     requireRoadmap(state)
+    requireNoHold(state)
     const stale = staleFindings(state, ctx.root).filter((f) => (t.findings || []).includes(f))
     if (stale.length) fail(`task ${id} rests on findings whose code changed since they were verified (${stale.join(', ')}) — verify them again (\`findings\`) before planning`, 65)
     const copy = evidenceFile(ctx, id, 'plan.md')
@@ -841,7 +917,8 @@ export function start(ctx, id, { adopt, author } = {}) {
     if (needsApproval(ctx.config, t) && !(rt.approval && rt.approval.key === approvalKey(state, id))) fail(`task ${id} needs the owner's approval of its current plan (\`approve ${id}\` at a terminal)`, 77)
     if (state.paused) fail('the pipeline is paused', 65)
     // A slot is taken here, where work begins — a task that waited for the owner did not hold one.
-    const working = state.roadmap.tasks.filter((d) => d.id !== id && ['in_progress', 'checked', 'reviewed'].includes(state.tasks[d.id].stage)).length
+    // (A start that another process is in the middle of counts: its task is not `in_progress` yet, and will be.)
+    const working = state.roadmap.tasks.filter((d) => d.id !== id && (['in_progress', 'checked', 'reviewed'].includes(state.tasks[d.id].stage) || (state.tasks[d.id].busy?.op === 'start' && alive(state.tasks[d.id].busy.pid)))).length
     if (working >= ctx.config.concurrency) fail(`every slot is taken (${working} of ${ctx.config.concurrency} tasks are being worked on) — start ${id} when one finishes`, 75)
   }
   const wt = ctx.config.worktree
@@ -875,7 +952,8 @@ export function start(ctx, id, { adopt, author } = {}) {
     const baseSha = git(real, ['merge-base', 'HEAD', base]).out
     return finish(ctx, id, 'start', (state, rt, log) => {
       // One worktree, one branch, one task.
-      const taken = Object.entries(state.tasks).find(([other, o]) => other !== id && o.worktree && !TERMINAL.has(o.stage) && (o.worktree.path === real || o.worktree.branch === actual))
+      // (A finished task still owns its worktree until that is cleaned up: `cleanup` would remove it from under us.)
+      const taken = Object.entries(state.tasks).find(([other, o]) => other !== id && o.worktree && (!TERMINAL.has(o.stage) || o.worktree.cleanup === 'pending') && (o.worktree.path === real || o.worktree.branch === actual))
       if (taken) fail(`${real} (branch ${actual}) is the worktree of task ${taken[0]}`, 65)
       rt.worktree = { path: real, branch: actual, base_sha: baseSha, created_by: adopt ? 'adopted' : 'engine' }
       rt.author = author
@@ -907,16 +985,16 @@ function runChecks(ctx, id, defs, cwd) {
   for (const def of defs) {
     const log = evidenceFile(ctx, id, `check-${def.name.replace(/[^\w.-]/g, '_')}.log`)
     const started = Date.now()
-    const r = spawnSync(def.argv[0], def.argv.slice(1), { cwd: path.join(cwd, def.cwd || ''), encoding: 'utf8', timeout: (def.timeout_s || 1800) * 1000, maxBuffer: 256 * 1024 * 1024 })
-    const printed = `${r.stdout || ''}${r.stderr || ''}`
-    const out = `$ ${def.argv.join(' ')}\n${printed}${r.error ? `\n[engine] ${r.error.message}\n` : ''}`
+    const r = runOwned(def.argv, { cwd: path.join(cwd, def.cwd || ''), timeoutS: def.timeout_s || 1800 })
+    const printed = `${r.stdout}${r.stderr}`
+    const out = `$ ${def.argv.join(' ')}\n${printed}${r.error ? `\n[engine] ${r.error}\n` : ''}`
     fs.writeFileSync(log, out)
     // An exit code alone can be green over nothing: a runner that found no tests, or skipped them all. A check may
     // say what its output must contain (`require_output`) and must not (`forbid_output`) — what the process
     // printed, not the command line the log begins with.
     const missing = def.require_output && !new RegExp(def.require_output, 'm').test(printed) ? `output does not match ${def.require_output}` : null
     const forbidden = def.forbid_output && new RegExp(def.forbid_output, 'm').test(printed) ? `output matches ${def.forbid_output}` : null
-    results.push({ name: def.name, argv: def.argv, code: r.status, ok: r.status === 0 && !missing && !forbidden, why: missing || forbidden || (r.status === 0 ? null : `exit ${r.status}`), timed_out: r.error?.code === 'ETIMEDOUT', ms: Date.now() - started, log, sha256: sha256(out) })
+    results.push({ name: def.name, argv: def.argv, code: r.status, ok: r.status === 0 && !missing && !forbidden, why: r.timedOut ? `timed out after ${def.timeout_s || 1800} s` : missing || forbidden || (r.status === 0 ? null : `exit ${r.status}`), timed_out: r.timedOut, ms: Date.now() - started, log, sha256: sha256(out) })
   }
   return results
 }
@@ -965,7 +1043,9 @@ export function inScope(file, patterns) {
 function scopeCheck(ctx, id, t, dir) {
   const started = Date.now()
   const from = git(dir, ['merge-base', 'HEAD', ctx.config.base]).out
-  const changed = git(dir, ['diff', '--name-only', `${from}..HEAD`]).out.split('\n').filter(Boolean)
+  // Machine form: NUL-separated real paths (no quoting of non-ASCII names), and no rename detection — a file
+  // moved in from outside the task's files is a deletion out there, and is listed as one.
+  const changed = spawnSync('git', ['diff', '--no-renames', '--name-only', '-z', `${from}..HEAD`], { cwd: dir, encoding: 'utf8', maxBuffer: 256 * 1024 * 1024 }).stdout.split('\0').filter(Boolean)
   const outside = changed.filter((f) => !inScope(f, t.files))
   const out = `changed: ${changed.length} file(s)\n${outside.length ? `outside the task's files (${t.files.join(', ')}):\n${outside.join('\n')}` : 'all inside the task\'s files'}\n`
   const log = evidenceFile(ctx, id, 'check-scope.log')
@@ -1094,17 +1174,19 @@ function callReviewer(ctx, id, kind, who, cwd, vars) {
   const logFile = out.replace(/\.json$/, '.log')
   const args = ['exec', '--skip-git-repo-check', '-s', 'read-only', '-C', cwd, '-m', model, '-c', `model_reasoning_effort="${cfg.effort}"`, '-c', 'mcp_servers.collab.enabled=false', '--output-schema', path.join(HERE, 'review.schema.json'), '-o', out, reviewPrompt(kind, vars)]
   const started = Date.now()
-  const r = spawnSync(bin, args, { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: cfg.timeout_s * 1000, maxBuffer: 256 * 1024 * 1024 })
-  fs.writeFileSync(logFile, `${r.stdout || ''}${r.stderr || ''}${r.error ? `\n[engine] ${r.error.message}\n` : ''}`)
+  const r = runOwned([bin, ...args], { cwd, timeoutS: cfg.timeout_s })
+  fs.writeFileSync(logFile, `${r.stdout}${r.stderr}${r.error ? `\n[engine] ${r.error}\n` : ''}`)
   const record = { kind, model, model_ref: ref, reviewer: bin, stand_in: Boolean(process.env.ARCH_REVIEWER_BIN), exit: r.status, ms: Date.now() - started, at: nowIso(), output: out, log: logFile, used_percent_before: used, verdict: 'failed', findings: [], summary: null }
-  if (r.status !== 0 || !fs.existsSync(out)) return { ...record, error: r.error ? r.error.message : `reviewer exited ${r.status}` }
+  if (r.status !== 0 || !fs.existsSync(out)) return { ...record, error: r.timedOut ? `reviewer timed out after ${cfg.timeout_s} s` : r.error || `reviewer exited ${r.status}` }
   let parsed
   try {
     parsed = JSON.parse(fs.readFileSync(out, 'utf8'))
   } catch {
     return { ...record, error: 'reviewer output is not JSON' }
   }
-  if (!['approved', 'changes_requested'].includes(parsed.verdict) || !Array.isArray(parsed.findings)) return { ...record, error: 'reviewer output has no verdict or findings' }
+  if (!isObject(parsed) || !['approved', 'changes_requested'].includes(parsed.verdict) || !Array.isArray(parsed.findings)) return { ...record, error: 'reviewer output has no verdict or findings' }
+  const only = (object, keys) => Object.keys(object).every((k) => keys.includes(k))
+  if (!only(parsed, ['verdict', 'summary', 'findings']) || parsed.findings.some((f) => isObject(f) && !only(f, ['severity', 'title', 'evidence', 'fix']))) return { ...record, error: 'reviewer output does not match the schema (unknown fields)' }
   // The whole answer is held to the schema it was asked for: a finding with an unknown severity or a missing
   // field is not a finding the engine can weigh, so the answer as a whole is not one.
   const text = (v) => typeof v === 'string'
@@ -1124,7 +1206,10 @@ export function reviewRoadmap(ctx) {
   const hash = ctx.state.roadmap.hash
   if (!ctx.state.roadmap.author) fail('the roadmap names no author — record it with "author": "<vendor>/<model>" (it decides who may review it)', 64)
   const who = reviewerFor(ctx, 'roadmap', ctx.state.roadmap.author)
-  mutate(ctx, 'review-roadmap', (state) => reserveReview(state, ctx.config.budgets))
+  mutate(ctx, 'review-roadmap', (state) => {
+    requireMachineTime(state, ctx.config)
+    reserveReview(state, ctx.config.budgets)
+  })
   const file = evidenceFile(ctx, '_roadmap', `roadmap-v${ctx.state.roadmap.version}.json`)
   fs.writeFileSync(file, JSON.stringify({ roadmap: ctx.state.roadmap.tasks.map((t) => ({ ...forReviewer(ctx.config, t), stage_now: ctx.state.tasks[t.id].stage, integrated: ctx.state.tasks[t.id].integration?.post || null })), findings: Object.values(ctx.state.findings), baseline: ctx.state.baseline }, null, 2))
   const record = callReviewer(ctx, '_roadmap', 'roadmap', who, ctx.root, { ROADMAP_FILE: file, ROOT: ctx.root })
@@ -1204,10 +1289,69 @@ export function review(ctx, id, kind) {
 
 // ---------- integration and rollback ----------
 
+// One change of the base branch at a time, whichever tasks they belong to: an integration reads the base, rebases
+// onto it and moves it; a rollback adds commits to it. Two of them interleaved would each be working from a base
+// the other is changing. The state lock is too short for this (it is held per write), so the base has its own,
+// held for the whole operation; a holder that died is replaced.
+function withBaseLock(ctx, id, op, fn) {
+  const release = acquire(path.join(ctx.stateDir, 'base.lock'), {
+    waitMs: 0,
+    info: { task: id, op },
+    busy: (holder) => fail(`the base branch is busy: ${holder.op} of task ${holder.task} is running (pid ${holder.pid}) — one change of the base at a time; try again when it ends`, 75)
+  })
+  try {
+    return fn()
+  } finally {
+    release()
+  }
+}
+
+export const integrate = (ctx, id) => withBaseLock(ctx, id, 'integrate', () => integrateLocked(ctx, id))
+export const rollback = (ctx, id, options) => withBaseLock(ctx, id, 'rollback', () => rollbackLocked(ctx, id, options))
+
+// Removing a finished task's worktree and branch is not part of what makes it `done`, so it must not be able to
+// undo that — but it must not be forgotten either. It is recorded as pending and can be repeated until it holds.
+function removeWorktree(ctx, id) {
+  const wt = ctx.state.tasks[id].worktree
+  if (fs.existsSync(wt.path)) git(ctx.root, ['worktree', 'remove', wt.path], { allowFail: true })
+  git(ctx.root, ['worktree', 'prune'], { allowFail: true })
+  const gone = !fs.existsSync(wt.path)
+  const branch = git(ctx.root, ['branch', '-d', wt.branch], { allowFail: true })
+  const branchGone = git(ctx.root, ['rev-parse', '--verify', '--quiet', `refs/heads/${wt.branch}`], { allowFail: true }).code !== 0
+  const left = [gone ? null : `the worktree ${wt.path} (it may have files git does not know — look, then remove it)`, branchGone ? null : `the branch ${wt.branch} (${branch.err || 'not removed'})`].filter(Boolean)
+  mutate(ctx, 'cleanup', (state, log) => {
+    state.tasks[id].worktree.cleanup = left.length ? 'pending' : 'done'
+    log({ event: 'cleanup', task: id, left })
+  })
+  return left
+}
+export function cleanup(ctx, id) {
+  const rt = ctx.state.tasks[id] || fail(`no task '${id}'`, 64)
+  if (rt.worktree?.cleanup !== 'pending') fail(`task ${id} has nothing left to clean up`, 65)
+  const left = removeWorktree(ctx, id)
+  return { task: id, cleaned: !left.length, left }
+}
+
+// A worktree of an unfinished task that somebody removed is made again from the task's branch: the commits are
+// in the branch, so nothing of the work is lost, and what was checked and reviewed still names those commits.
+export function restore(ctx, id) {
+  const rt = ctx.state.tasks[id] || fail(`no task '${id}'`, 64)
+  if (!rt.worktree || TERMINAL.has(rt.stage)) fail(`task ${id} is ${rt.stage}; there is no worktree to restore`, 65)
+  if (fs.existsSync(rt.worktree.path)) fail(`${rt.worktree.path} is there — nothing to restore`, 65)
+  if (git(ctx.root, ['rev-parse', '--verify', '--quiet', `refs/heads/${rt.worktree.branch}`], { allowFail: true }).code !== 0) fail(`the branch ${rt.worktree.branch} is gone too — the task's commits are lost; block the task and plan it again under a new id`, 66)
+  git(ctx.root, ['worktree', 'prune'])
+  git(ctx.root, ['worktree', 'add', rt.worktree.path, rt.worktree.branch])
+  const head = git(rt.worktree.path, ['rev-parse', 'HEAD']).out
+  return mutate(ctx, 'restore', (state, log) => {
+    log({ event: 'restore', task: id, worktree: rt.worktree.path, head })
+    return { task: id, stage: state.tasks[id].stage, worktree: rt.worktree.path, head }
+  })
+}
+
 // What integration promises: the base receives exactly a commit whose checks passed, carrying exactly the change
 // that was reviewed. Its steps are written so that running it again after an interruption finishes it and never
 // repeats the one irreversible step (the fast-forward of the base).
-export function integrate(ctx, id) {
+function integrateLocked(ctx, id) {
   const t = taskDef(ctx.state, id)
   const base = ctx.config.base
   const significant = isSignificant(ctx.config, t)
@@ -1224,7 +1368,7 @@ export function integrate(ctx, id) {
       finish(ctx, id, 'integrate', (state, rt, log) => {
         rt.stage = stage
         rt.note = stage === 'in_progress' ? why : null
-        change(rt, log)
+        change(rt, log, state)
         log({ event: 'integrate', task: id, result: event, head })
         return { task: id, stage: rt.stage, integrated: false, why }
       })
@@ -1260,8 +1404,9 @@ export function integrate(ctx, id) {
         // Red checks and the stage they send the task to are one write: there is no moment in which a failed
         // result is on record and the task still looks ready to integrate.
         if (!checks.passed) {
-          return sendBack('in_progress', `checks failed after the rebase onto ${base}: ${failedNames(results).join(', ')}`, 'checks_failed_after_rebase', (rt, log) => {
+          return sendBack('in_progress', `checks failed after the rebase onto ${base}: ${failedNames(results).join(', ')}`, 'checks_failed_after_rebase', (rt, log, state) => {
             rt.checks = checks
+            spend(state, results)
             rt.check_failures++
             if (rt.check_failures > ctx.config.limits.check_retries) block(rt, 'checks keep failing after the rebase', log, id)
           })
@@ -1290,34 +1435,49 @@ export function integrate(ctx, id) {
     // stage does not change, so an interruption here is finished by running integrate again, and nothing that
     // depends on this task can start on a base that may yet be reverted.
     const post = git(ctx.root, ['rev-parse', base]).out
-    const postChecks = ctx.config.post_integrate_checks.length ? runChecks(ctx, id, ctx.config.post_integrate_checks.map((name) => ({ name, ...ctx.config.checks[name] })), ctx.root) : []
-    if (postChecks.length && !allPassed(postChecks)) {
+    // A red result is written down before anything acts on it. If the process dies during the revert, the next
+    // run must not check the base again — by then the change may be out of it, the checks green, and the task
+    // would be called done for a change that is no longer there. It finishes the revert instead.
+    let failed = ctx.state.tasks[id].integration?.post_failed || null
+    let postChecks = failed ? failed.checks : []
+    if (!failed && ctx.config.post_integrate_checks.length) {
+      postChecks = runChecks(ctx, id, ctx.config.post_integrate_checks.map((name) => ({ name, ...ctx.config.checks[name] })), ctx.root)
+      if (!allPassed(postChecks)) {
+        failed = { reason: `post-integration checks failed: ${failedNames(postChecks).join(', ')}`, checks: postChecks, at: nowIso() }
+        mutate(ctx, 'integrate', (state) => {
+          state.tasks[id].integration = { ...state.tasks[id].integration, post: head, base_after: post, post_failed: failed }
+          spend(state, postChecks)
+        })
+      }
+    }
+    if (failed) {
       // The base must not stay broken: the change is taken back out, and the owner hears why.
-      const reason = `post-integration checks failed: ${failedNames(postChecks).join(', ')}`
       const commit = revertRange(ctx, id, ctx.state.tasks[id].integration.pre, head)
       return finish(ctx, id, 'integrate', (state, rt, log) => {
-        rt.integration = { ...rt.integration, post: head, base_after: post, at: nowIso(), post_checks: postChecks, rolling_back: null, rolled_back: { at: nowIso(), commit, reason } }
+        rt.integration = { ...rt.integration, post: head, base_after: post, at: nowIso(), post_checks: postChecks, rolling_back: null, rolled_back: { at: nowIso(), commit, reason: failed.reason } }
         rt.stage = 'rolled_back'
-        rt.note = reason
-        spend(state, postChecks)
-        log({ event: 'rollback', task: id, commit, reason })
-        return { task: id, stage: rt.stage, integrated: false, rolled_back: true, commit, why: reason }
+        rt.note = failed.reason
+        log({ event: 'rollback', task: id, commit, reason: failed.reason })
+        return { task: id, stage: rt.stage, integrated: false, rolled_back: true, commit, why: failed.reason }
       })
     }
+    const removes = ctx.config.worktree.remove && rt0.worktree.created_by === 'engine'
     const result = finish(ctx, id, 'integrate', (state, rt, log) => {
       rt.integration = { ...rt.integration, post: head, base_after: post, at: nowIso(), post_checks: postChecks }
       rt.stage = 'done'
       rt.note = null
+      // Recorded as owed in the same write that says `done`: an interruption before the removal leaves a task
+      // that is finished and a removal that `next` still asks for.
+      if (removes) rt.worktree.cleanup = 'pending'
       spend(state, postChecks)
       for (const f of t.findings || []) if (state.findings[f]) Object.assign(state.findings[f], { status: 'fixed', fixed_by: id, updated_at: nowIso() })
       if (state.run?.mode === 'supervised') state.run.hold = { task: id, at: nowIso() }
       log({ event: 'integrate', task: id, result: 'done', pre: rt.integration.pre, post: head })
       return { task: id, stage: 'done', integrated: true, pre: rt.integration.pre, post: head }
     })
-    if (ctx.config.worktree.remove && rt0.worktree.created_by === 'engine') {
-      const removed = git(ctx.root, ['worktree', 'remove', dir], { allowFail: true })
-      git(ctx.root, ['branch', '-d', rt0.worktree.branch], { allowFail: true })
-      if (removed.code !== 0) result.cleanup = `the worktree ${dir} was not removed (${removed.err}) — remove it by hand`
+    if (removes && !result.discarded) {
+      const left = removeWorktree(ctx, id)
+      if (left.length) result.cleanup_pending = left
     }
     return result
   } catch (e) {
@@ -1326,32 +1486,48 @@ export function integrate(ctx, id) {
   }
 }
 
-// Reverts pre..post on the base with new commits. The intent is written first: if the process dies after git
-// made the revert and before the state says so, the next call sees that the base has moved since the intent and
-// does not revert a second time.
+// Takes pre..post back out of the base as ONE new commit that names the task and the commit it undoes. That
+// line is how a later call knows the rollback was made: not "the last commit looks like a revert" (somebody
+// else's revert would look the same, and a commit made on top would hide ours), but this rollback's own mark
+// anywhere in the history since. The intent is written before git is touched; a revert that was interrupted
+// half-way is aborted and made again from the start, so it is all of the range or none of it.
+const rollbackMark = (id, post) => `Architecture-Rollback: ${id} ${post}`
+function findRollback(ctx, id, post) {
+  return git(ctx.root, ['log', '--format=%H', '--fixed-strings', `--grep=${rollbackMark(id, post)}`, `${post}..HEAD`], { allowFail: true }).out.split('\n').filter(Boolean)[0] || null
+}
 function revertRange(ctx, id, pre, post) {
   const base = ctx.config.base
   if (git(ctx.root, ['rev-parse', '--abbrev-ref', 'HEAD']).out !== base) fail(`the main checkout is not on '${base}'`, 65)
-  const before = git(ctx.root, ['rev-parse', 'HEAD']).out
-  const intent = ctx.state.tasks[id].integration?.rolling_back
-  if (intent && intent.base_before !== before && /^Revert /.test(git(ctx.root, ['log', '-1', '--format=%s']).out)) return before
-  mutate(ctx, 'rollback', (state) => {
-    state.tasks[id].integration = { ...state.tasks[id].integration, rolling_back: { base_before: before, at: nowIso() } }
-  })
-  const revert = git(ctx.root, ['revert', '--no-edit', `${pre}..${post}`], { allowFail: true })
-  if (revert.code !== 0) {
+  const made = findRollback(ctx, id, post)
+  if (made) return made
+  const inProgress = git(ctx.root, ['rev-parse', '--verify', '--quiet', 'REVERT_HEAD'], { allowFail: true }).code === 0
+  if (inProgress) {
+    // Ours, left by an interrupted attempt — or somebody's, which is not ours to abort.
+    if (!ctx.state.tasks[id].integration?.rolling_back) fail('a revert is in progress in the main checkout that this pipeline did not start — finish or abort it first', 65)
     git(ctx.root, ['revert', '--abort'], { allowFail: true })
+    git(ctx.root, ['reset', '--merge'], { allowFail: true })
+  }
+  mutate(ctx, 'rollback', (state) => {
+    state.tasks[id].integration = { ...state.tasks[id].integration, rolling_back: { pre, post, at: nowIso() } }
+  })
+  const undo = (why) => {
+    git(ctx.root, ['revert', '--abort'], { allowFail: true })
+    git(ctx.root, ['reset', '--merge'], { allowFail: true })
     mutate(ctx, 'rollback', (state) => {
       state.tasks[id].integration.rolling_back = null
     })
-    fail(`git revert ${pre.slice(0, 10)}..${post.slice(0, 10)} did not apply cleanly (later work touches the same lines) — undo it by hand: ${revert.err}`, 65)
+    fail(`the rollback of ${pre.slice(0, 10)}..${post.slice(0, 10)} could not be made (${why}) — nothing was changed; undo the task by hand`, 65)
   }
+  const revert = git(ctx.root, ['revert', '--no-commit', `${pre}..${post}`], { allowFail: true })
+  if (revert.code !== 0) undo(`later work touches the same lines, or the main checkout has changes in the way: ${revert.err}`)
+  const commit = git(ctx.root, ['commit', '-q', '-m', `Revert task ${id} (${pre.slice(0, 10)}..${post.slice(0, 10)})\n\n${rollbackMark(id, post)}`], { allowFail: true })
+  if (commit.code !== 0) undo(`the commit was refused: ${commit.err || commit.out}`)
   return git(ctx.root, ['rev-parse', 'HEAD']).out
 }
 
 // A rollback is a new commit that undoes the change; history is never rewritten. The task ends as `rolled_back`:
 // doing it again is a new task with a new plan, because its branch is already part of the base's history.
-export function rollback(ctx, id, { reason } = {}) {
+function rollbackLocked(ctx, id, { reason } = {}) {
   if (!reason) fail('a reason is required', 64)
   // Reserved like any long operation, and the check of what stands on this task is made in the same write: from
   // that moment no dependent can be planned (the scheduler does not build on a task that is being rolled back).
@@ -1359,11 +1535,10 @@ export function rollback(ctx, id, { reason } = {}) {
     if (rt.stage !== 'done' || !rt.integration?.post) fail(`task ${id} is ${rt.stage}; only an integrated task is rolled back`, 65)
     const onTop = state.roadmap.tasks.filter((d) => (d.depends_on || []).includes(id) && !['pending', 'deferred', 'rolled_back'].includes(state.tasks[d.id].stage)).map((d) => d.id)
     if (onTop.length) fail(`task ${id} has work built on it (${onTop.join(', ')}) — roll that back or finish and roll it back first`, 65)
-    rt.integration.rolling_back = rt.integration.rolling_back || { base_before: git(ctx.root, ['rev-parse', 'HEAD']).out, at: nowIso(), reserved: true }
+    rt.integration.rolling_back = rt.integration.rolling_back || { pre: rt.integration.pre, post: rt.integration.post, at: nowIso() }
   })
   try {
     const { pre, post } = ctx.state.tasks[id].integration
-    if (ctx.state.tasks[id].integration.rolling_back.reserved) ctx.state.tasks[id].integration.rolling_back = null
     const commit = revertRange(ctx, id, pre, post)
     return finish(ctx, id, 'rollback', (state, rt, log) => {
       rt.integration.rolled_back = { at: nowIso(), commit, reason }
@@ -1379,6 +1554,7 @@ export function rollback(ctx, id, { reason } = {}) {
     throw e
   }
 }
+
 
 // ---------- assessment and reports ----------
 
