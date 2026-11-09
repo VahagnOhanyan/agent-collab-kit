@@ -1,0 +1,759 @@
+// Architecture rehabilitation pipeline — the engine end to end, in a throw-away git repository.
+// Run: node --test tests/test_architecture.mjs
+//
+// Self-contained: every test builds its own repository in a temp dir. No model is called: the reviewer is a
+// STAND-IN script (ARCH_REVIEWER_BIN) that answers from a queue, and the engine marks every review it gave as
+// `stand_in`. arch.mjs is exercised as a CLI — one process per command, so every step is also a resume from
+// what the previous process left on disk.
+
+import assert from 'node:assert/strict'
+import { spawnSync } from 'node:child_process'
+import fs from 'node:fs'
+import os from 'node:os'
+import path from 'node:path'
+import test from 'node:test'
+import { fileURLToPath } from 'node:url'
+import * as arch from '../architecture/arch-lib.mjs'
+
+const here = path.dirname(fileURLToPath(import.meta.url))
+const cli = path.join(here, '..', 'architecture', 'arch.mjs')
+
+const sh = (cwd, cmd, ...args) => {
+  const r = spawnSync(cmd, args, { cwd, encoding: 'utf8' })
+  assert.equal(r.status, 0, `${cmd} ${args.join(' ')}: ${r.stderr}`)
+  return r.stdout.trim()
+}
+
+// The stand-in reviewer: takes the next answer from a queue file and writes it where `-o` says.
+const STAND_IN = `#!/usr/bin/env node
+const fs = require('fs')
+const q = process.env.FAKE_QUEUE
+const lines = fs.readFileSync(q, 'utf8').split('\\n').filter(Boolean)
+const answer = lines.shift() || 'approved'
+fs.writeFileSync(q, lines.join('\\n') + (lines.length ? '\\n' : ''))
+fs.appendFileSync(q + '.calls', process.argv.slice(2).join(' ').slice(0, 400).replace(/\\n/g, ' ') + '\\n')
+const out = process.argv[process.argv.indexOf('-o') + 1]
+if (answer === 'fail') process.exit(1)
+if (answer === 'crash_after_approving') { fs.writeFileSync(out, JSON.stringify({ verdict: 'approved', summary: 'ok', findings: [] })); process.exit(1) }
+if (answer === 'garbage') { fs.writeFileSync(out, 'not json'); process.exit(0) }
+if (answer === 'off_schema') { fs.writeFileSync(out, JSON.stringify({ verdict: 'approved', summary: 'ok', findings: [{ severity: 'MAJOR', title: 't' }] })); process.exit(0) }
+const finding = (severity, evidence) => ({ severity, title: 't', evidence, fix: 'f' })
+const body = {
+  approved: { verdict: 'approved', summary: 'ok', findings: [finding('minor', 'src/a.js:1')] },
+  changes: { verdict: 'changes_requested', summary: 'no', findings: [finding('major', 'src/a.js:1')] },
+  hidden_major: { verdict: 'approved', summary: 'says ok', findings: [finding('major', 'src/a.js:1')] },
+  hypothesis: { verdict: 'approved', summary: 'ok', findings: [finding('major', '')] }
+}[answer]
+fs.writeFileSync(out, JSON.stringify(body))
+`
+
+function repo({ config = {}, files = {} } = {}) {
+  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'arch-test-')))
+  sh(dir, 'git', 'init', '-q', '-b', 'main')
+  sh(dir, 'git', 'config', 'user.email', 't@example.invalid')
+  sh(dir, 'git', 'config', 'user.name', 'T')
+  const all = {
+    'src/a.js': 'export const a = 1\n',
+    'src/b.js': 'export const b = 2\n',
+    // The check: fails while a file named BROKEN exists.
+    'check.js': "process.exit(require('fs').existsSync('BROKEN') ? 1 : 0)\n",
+    'docs/audit/AUDIT_1.md': '# audit one\nF1 duplicated rule\n',
+    '.gitignore': '.worktrees\n',
+    ...files
+  }
+  for (const [rel, text] of Object.entries(all)) {
+    fs.mkdirSync(path.dirname(path.join(dir, rel)), { recursive: true })
+    fs.writeFileSync(path.join(dir, rel), text)
+  }
+  sh(dir, 'git', 'add', '-A')
+  sh(dir, 'git', 'commit', '-q', '-m', 'init')
+  const aux = fs.mkdtempSync(path.join(os.tmpdir(), 'arch-aux-'))
+  const bin = path.join(aux, 'reviewer')
+  fs.writeFileSync(bin, STAND_IN, { mode: 0o755 })
+  fs.writeFileSync(path.join(aux, 'queue'), '')
+  fs.mkdirSync(path.join(aux, 'sessions'))
+  const cfg = path.join(aux, 'architecture.json')
+  fs.writeFileSync(cfg, JSON.stringify({
+    base: 'main', mode: 'autonomous', sources: ['docs/audit/*.md'],
+    metrics: [{ name: 'files', argv: ['sh', '-c', 'git ls-files src | wc -l'] }],
+    checks: { unit: { argv: ['node', 'check.js'] } }, default_checks: ['unit'],
+    // A rehearsal: the stand-in reviewer is allowed here, and only because the config says so.
+    review: { allow_stand_in: true },
+    ...config
+  }))
+  const env = { ...process.env, ARCH_REVIEWER_BIN: bin, FAKE_QUEUE: path.join(aux, 'queue'), ARCH_REVIEWER_SESSIONS: path.join(aux, 'sessions') }
+  const run = (...given) => {
+    // Every start names its author; the tests that care name one themselves.
+    const args = ['start', 'plan'].includes(given[0]) && !given.includes('--author') ? [...given, '--author', 'anthropic/sonnet'] : given
+    const r = spawnSync(process.execPath, [cli, ...args, '--json'], { cwd: dir, encoding: 'utf8', env, stdio: ['ignore', 'pipe', 'pipe'] })
+    let json = null
+    try {
+      json = JSON.parse(r.stdout)
+    } catch {}
+    return { code: r.status, json, out: r.stdout + r.stderr }
+  }
+  const ok = (...args) => {
+    const r = run(...args)
+    assert.equal(r.code, 0, `arch ${args.join(' ')}: ${r.out}`)
+    return r.json
+  }
+  const queue = (...answers) => fs.writeFileSync(path.join(aux, 'queue'), answers.join('\n') + '\n')
+  const put = (name, data) => {
+    const f = path.join(aux, name)
+    fs.writeFileSync(f, typeof data === 'string' ? data : JSON.stringify(data))
+    return f
+  }
+  const r = { dir, aux, env, run, ok, queue, put, state: () => JSON.parse(fs.readFileSync(path.join(dir, '.git', 'architecture-pipeline', 'state.json'), 'utf8')) }
+  r.ok('init', '--config', cfg)
+  return r
+}
+
+const task = (id, over = {}) => ({ id, title: `task ${id}`, kind: 'complexity', level: 'L2', files: [`src/${id}.js`], acceptance: ['behaviour preserved'], ...over })
+const PLAN = '# Plan\n\nMove the duplicated rule into one owner; the old copy is removed; regression test named; mutation named.\n'
+
+// Brings a repository to an open run with the given tasks (roadmap reviewed by the stand-in).
+function running(r, tasks, mode) {
+  r.ok('audit')
+  r.ok('roadmap', '--file', r.put('roadmap.json', { author: 'anthropic/sonnet', tasks }))
+  r.queue('approved')
+  assert.equal(r.ok('review-roadmap').verdict, 'approved')
+  r.ok('run', ...(mode ? ['--mode', mode] : []))
+}
+function planned(r, id) {
+  r.ok('plan', id, '--file', r.put(`plan-${id}.md`, PLAN))
+  r.queue('approved')
+  assert.equal(r.ok('review', id, '--kind', 'plan').stage, 'plan_reviewed')
+}
+function commit(wt, rel, text, msg = 'change') {
+  fs.writeFileSync(path.join(wt, rel), text)
+  sh(wt, 'git', 'add', '-A')
+  sh(wt, 'git', 'commit', '-q', '-m', msg)
+}
+function started(r, id, text = 'export const a = 10\n') {
+  planned(r, id)
+  const wt = r.ok('start', id).worktree
+  commit(wt, `src/${id}.js`, text)
+  return wt
+}
+const actions = (r) => r.ok('next').map((a) => `${a.action}${a.task ? `:${a.task}` : ''}`)
+
+test('the whole cycle: audit → roadmap → reviews → worktree → checks → repair → integrate → next task', () => {
+  const r = repo({ config: { mode: 'supervised' } })
+  assert.deepEqual(actions(r), ['audit'])
+  const a1 = r.ok('audit')
+  assert.deepEqual(a1.to_read, ['docs/audit/AUDIT_1.md'])
+  assert.equal(a1.metrics.files.values.value, 2)
+  r.ok('findings', '--file', r.put('f.json', { findings: [{ id: 'F1', title: 'rule duplicated', status: 'open', kind: 'consolidation', source: 'docs/audit/AUDIT_1.md', evidence: ['src/a.js:1'] }], digested_sources: ['docs/audit/AUDIT_1.md'] }))
+  assert.deepEqual(actions(r), ['plan_roadmap'])
+  r.ok('roadmap', '--file', r.put('roadmap.json', { author: 'anthropic/sonnet', tasks: [task('a', { findings: ['F1'] }), task('b', { depends_on: ['a'] })] }))
+  assert.deepEqual(actions(r), ['review_roadmap'])
+  assert.equal(r.run('run').code, 65, 'no run on an unreviewed roadmap')
+  r.queue('approved')
+  r.ok('review-roadmap')
+  assert.deepEqual(actions(r), ['start_run'])
+  r.ok('run')
+  assert.deepEqual(actions(r), ['write_plan:a'], 'b waits for a')
+  assert.equal(r.run('plan', 'b', '--file', r.put('p.md', PLAN)).code, 65, 'a task with an unfinished dependency takes no plan')
+
+  r.ok('plan', 'a', '--file', r.put('plan-a.md', PLAN))
+  assert.deepEqual(actions(r), ['review_plan:a'])
+  assert.equal(r.run('start', 'a').code, 65, 'no worktree before the plan review')
+  r.queue('approved')
+  r.ok('review', 'a', '--kind', 'plan')
+  assert.deepEqual(actions(r), ['start:a'])
+  const wt = r.ok('start', 'a').worktree
+  assert.ok(fs.existsSync(path.join(wt, 'src/a.js')))
+  assert.equal(r.run('check', 'a').code, 65, 'nothing committed yet')
+  commit(wt, 'src/a.js', 'export const a = 10\n')
+  assert.deepEqual(actions(r), ['implement:a'])
+  assert.equal(r.run('review', 'a', '--kind', 'code').code, 65, 'no review before the checks')
+  assert.equal(r.ok('check', 'a').stage, 'checked')
+  assert.deepEqual(actions(r), ['review_code:a'])
+
+  // The reviewer asks for changes: the task goes back to repair, is fixed, checked and reviewed again.
+  r.queue('changes')
+  const rev = r.ok('review', 'a', '--kind', 'code')
+  assert.equal(rev.verdict, 'changes_requested')
+  assert.equal(rev.stand_in, true)
+  assert.deepEqual(actions(r), ['repair:a'])
+  assert.equal(r.run('integrate', 'a').code, 65)
+  commit(wt, 'src/a.js', 'export const a = 11\n', 'repair')
+  r.ok('check', 'a')
+  r.queue('approved')
+  assert.equal(r.ok('review', 'a', '--kind', 'code').stage, 'reviewed')
+  const done = r.ok('integrate', 'a')
+  assert.equal(done.stage, 'done')
+  assert.equal(fs.readFileSync(path.join(r.dir, 'src/a.js'), 'utf8'), 'export const a = 11\n', 'the base branch has the change')
+  assert.equal(sh(r.dir, 'git', 'rev-parse', 'main'), done.post)
+  assert.equal(r.state().findings.F1.status, 'fixed')
+  assert.ok(!fs.existsSync(wt), 'the engine removes the worktree it made')
+
+  // Supervised: the pipeline holds after each task until the owner has seen the report.
+  assert.deepEqual(actions(r), ['report_to_owner:a'])
+  r.ok('continue')
+  assert.deepEqual(actions(r), ['write_plan:b'], 'the dependent task is now ready')
+  const report = spawnSync(process.execPath, [cli, 'report'], { cwd: r.dir, encoding: 'utf8', env: r.env }).stdout
+  assert.match(report, /\*\*a\*\* — task a/)
+  assert.match(report, /STAND-IN REVIEWER/)
+  const events = fs.readFileSync(path.join(r.dir, '.git/architecture-pipeline/events.jsonl'), 'utf8')
+  assert.match(events, /"event":"integrate","task":"a","result":"done"/)
+})
+
+test('evidence belongs to a commit: a new commit voids the checks and the review', () => {
+  const r = repo()
+  running(r, [task('a')])
+  const wt = started(r, 'a')
+  r.ok('check', 'a')
+  commit(wt, 'src/a.js', 'export const a = 12\n', 'sneaked in after the check')
+  const refused = r.run('review', 'a', '--kind', 'code')
+  assert.equal(refused.code, 65)
+  assert.match(refused.out, /run `check` again/)
+  r.ok('check', 'a')
+  r.queue('approved')
+  r.ok('review', 'a', '--kind', 'code')
+  commit(wt, 'src/a.js', 'export const a = 13\n', 'sneaked in after the review')
+  const late = r.run('integrate', 'a')
+  assert.equal(late.code, 65)
+  assert.equal(fs.readFileSync(path.join(r.dir, 'src/a.js'), 'utf8'), 'export const a = 1\n', 'nothing reached the base')
+  // There is a way forward from here, and it goes through the checks and the reviewer again — not around them.
+  assert.deepEqual(actions(r), ['check:a'])
+  assert.equal(r.ok('check', 'a').stage, 'checked', 'the approval was for another commit')
+  assert.equal(r.run('integrate', 'a').code, 65)
+  assert.deepEqual(actions(r), ['review_code:a'])
+  r.queue('approved')
+  assert.equal(r.ok('review', 'a', '--kind', 'code').stage, 'reviewed')
+  assert.equal(r.ok('check', 'a').stage, 'reviewed', 'checking the reviewed commit again does not lose its review')
+  // Checked again, the change is still not the reviewed one.
+  fs.writeFileSync(path.join(wt, 'BROKEN'), '')
+  assert.equal(r.run('check', 'a').code, 65, 'uncommitted changes are not checked')
+  fs.rmSync(path.join(wt, 'BROKEN'))
+})
+
+test('a reviewer that failed, wrote garbage, or hid a major finding has not approved', () => {
+  const r = repo()
+  r.ok('audit')
+  r.ok('roadmap', '--file', r.put('roadmap.json', { author: 'anthropic/sonnet', tasks: [task('a')] }))
+  r.queue('fail')
+  assert.equal(r.ok('review-roadmap').verdict, 'failed')
+  assert.deepEqual(actions(r), ['review_roadmap'])
+  r.queue('garbage')
+  assert.equal(r.ok('review-roadmap').verdict, 'failed')
+  // An answer that does not follow the schema it was asked for cannot be weighed, so it approves nothing.
+  r.queue('off_schema')
+  const off = r.ok('review-roadmap')
+  assert.equal(off.verdict, 'failed')
+  assert.match(off.error, /does not match the schema/)
+  // A process that died is not an answer, whatever it managed to write first.
+  r.queue('crash_after_approving')
+  assert.equal(r.ok('review-roadmap').verdict, 'failed')
+  assert.equal(r.state().roadmap.review, null)
+  r.queue('hidden_major')
+  assert.equal(r.ok('review-roadmap').verdict, 'changes_requested', 'an "approved" verdict with a proven major finding is not approval')
+  assert.equal(r.state().roadmap.review, null)
+  // The roadmap's repairs are bounded like a task's: past the limit, another round is the owner's to allow.
+  r.queue('changes', 'changes', 'approved')
+  r.ok('review-roadmap')
+  r.ok('review-roadmap')
+  const enough = r.run('review-roadmap')
+  assert.equal(enough.code, 75)
+  assert.match(enough.out, /sent back 3 times/)
+  assert.equal(r.run('unblock', 'roadmap').code, 77)
+  arch.unblock(arch.open(r.dir), 'roadmap', { owner: true })
+  // A major finding without evidence is a hypothesis: recorded, not blocking.
+  r.queue('hypothesis')
+  assert.equal(r.ok('review-roadmap').verdict, 'approved')
+  r.ok('run')
+  r.ok('plan', 'a', '--file', r.put('plan.md', PLAN))
+  r.queue('fail')
+  const failed = r.ok('review', 'a', '--kind', 'plan')
+  assert.equal(failed.verdict, 'failed')
+  assert.equal(failed.stage, 'planned')
+  assert.equal(r.state().tasks.a.plan_rework, 0, 'a reviewer outage is not a rejected plan')
+})
+
+test('an edited roadmap is an unreviewed roadmap; cycles and unknown dependencies are refused', () => {
+  const r = repo()
+  running(r, [task('a')])
+  r.ok('roadmap', '--file', r.put('roadmap.json', { author: 'anthropic/sonnet', tasks: [task('a'), task('b')] }))
+  assert.equal(r.state().roadmap.review, null)
+  assert.deepEqual(actions(r), ['review_roadmap'])
+  const cyc = r.run('roadmap', '--file', r.put('c.json', { author: 'anthropic/sonnet', tasks: [task('a', { depends_on: ['b'] }), task('b', { depends_on: ['a'] })] }))
+  assert.equal(cyc.code, 64)
+  assert.match(cyc.out, /dependency cycle: a → b → a/)
+  assert.equal(r.run('roadmap', '--file', r.put('u.json', { author: 'anthropic/sonnet', tasks: [task('a', { depends_on: ['zz'] })] })).code, 64)
+  assert.equal(r.run('roadmap', '--file', r.put('n.json', { author: 'anthropic/sonnet', tasks: [task('a', { files: [] })] })).code, 64, 'a task must name its files')
+  assert.equal(r.run('roadmap', '--file', r.put('k.json', { author: 'anthropic/sonnet', tasks: [task('a', { checks: ['nope'] })] })).code, 64)
+})
+
+test('the approval gate: only the owner at a terminal opens it, and only for the plan they saw', () => {
+  const r = repo()
+  running(r, [task('a', { risk_class: 'security', value: 5 }), task('b', { level: 'L1', value: 1 })])
+  planned(r, 'a')
+  assert.ok(actions(r).includes('await_approval:a'))
+  assert.ok(actions(r).includes('write_plan:b'), 'a task waiting for the owner does not take a slot')
+  assert.equal(r.run('start', 'a').code, 77)
+  const noTerminal = r.run('approve', 'a')
+  assert.equal(noTerminal.code, 77, 'an agent cannot approve')
+  assert.match(noTerminal.out, /agent's shell|interactive terminal/)
+  // Even a shell that hides what it is still has no terminal to answer from.
+  const hidden = spawnSync(process.execPath, [cli, 'approve', 'a'], { cwd: r.dir, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], env: Object.fromEntries(Object.entries(r.env).filter(([k]) => !/^(COLLAB_AGENT_ID|CLAUDECODE|CLAUDE_CODE_ENTRYPOINT|CODEX_)/.test(k))) })
+  assert.equal(hidden.status, 77)
+  assert.match(hidden.stderr, /interactive terminal/)
+  assert.equal(r.state().tasks.a.approval, null)
+  const ctx = arch.open(r.dir)
+  assert.throws(() => arch.approve(ctx, 'a', { owner: false }), /owner's decision/)
+  arch.approve(ctx, 'a', { owner: true })
+  // A new plan is a new thing to approve.
+  r.ok('plan', 'a', '--file', r.put('plan2.md', PLAN + 'and one more step\n'))
+  r.queue('approved')
+  r.ok('review', 'a', '--kind', 'plan')
+  assert.equal(r.run('start', 'a').code, 77)
+  arch.approve(arch.open(r.dir), 'a', { owner: true })
+  assert.equal(r.ok('start', 'a').stage, 'in_progress')
+})
+
+test('bounded repair: past the limit the task is blocked and the pipeline moves on', () => {
+  const r = repo({ config: { limits: { repair_cycles: 1, check_retries: 1 }, concurrency: 1 } })
+  running(r, [task('a', { value: 5 }), task('b', { value: 1 })])
+  const wt = started(r, 'a')
+  for (let i = 0; i < 2; i++) {
+    r.ok('check', 'a')
+    r.queue('changes')
+    r.ok('review', 'a', '--kind', 'code')
+    if (i === 0) commit(wt, 'src/a.js', `export const a = ${20 + i}\n`, 'repair')
+  }
+  assert.equal(r.state().tasks.a.stage, 'blocked')
+  assert.match(r.state().tasks.a.blocked.reason, /repair cycles/)
+  assert.equal(r.run('check', 'a').code, 65)
+  assert.deepEqual(actions(r), ['write_plan:b'], 'a blocked task frees its slot')
+  assert.equal(r.run('unblock', 'a').code, 77, 'only the owner resets the limits')
+
+  // Failing checks are bounded the same way.
+  const wtB = started(r, 'b', 'export const b = 5\n')
+  commit(wtB, 'BROKEN', '', 'break')
+  assert.equal(r.ok('check', 'b').passed, false)
+  assert.deepEqual(actions(r).filter((a) => a.endsWith(':b')), ['repair:b'])
+  assert.equal(r.ok('check', 'b').stage, 'blocked')
+  assert.deepEqual(actions(r), ['stalled'], 'nothing is left that the pipeline may do on its own')
+  arch.unblock(arch.open(r.dir), 'a', { owner: true })
+  assert.equal(r.state().tasks.a.stage, 'in_progress')
+  assert.equal(r.state().tasks.a.repair_cycles, 0)
+})
+
+test('scheduling: file overlap and concurrency keep parallel work apart', () => {
+  const r = repo({ config: { concurrency: 3 } })
+  running(r, [
+    task('a', { files: ['src/a.js'] }),
+    task('b', { files: ['src/**'], value: 5 }),
+    task('c', { files: ['lib/c.js'] }),
+    task('d', { files: ['lib/d.js'], depends_on: ['c'] }),
+    task('e', { files: ['lib/*.js'], value: 1 })
+  ])
+  // c is a foundation (d depends on it) and goes first; b overlaps nothing picked before it but holds src/**, so a waits.
+  assert.deepEqual(actions(r), ['write_plan:c', 'write_plan:b'])
+  assert.equal(arch.filesOverlap(['src/a.js'], ['src/ab.js']), false)
+  assert.equal(arch.filesOverlap(['src/a*.js'], ['src/ab.js']), true)
+  assert.equal(arch.filesOverlap(['src'], ['src/x/y.js']), true)
+  assert.equal(arch.filesOverlap(['Modules/A/**'], ['Modules/AB/x.swift']), false)
+  planned(r, 'c')
+  planned(r, 'b')
+  assert.equal(r.run('plan', 'a', '--file', r.put('p.md', PLAN)).code, 65, 'a overlaps the active b')
+  assert.equal(r.run('plan', 'e', '--file', r.put('p.md', PLAN)).code, 65, 'e overlaps the active c')
+})
+
+test('budgets: the reviewer is not called past the weekly allowance or the per-run count', () => {
+  const r = repo({ config: { budgets: { reviews_per_run: 2, weekly_used_percent_max: 85 } } })
+  running(r, [task('a')])
+  r.ok('plan', 'a', '--file', r.put('plan.md', PLAN))
+  fs.writeFileSync(path.join(r.aux, 'sessions', 's.jsonl'), '{"rate_limits":{"primary":{"used_percent":91.0}}}\n')
+  const over = r.run('review', 'a', '--kind', 'plan')
+  assert.equal(over.code, 75)
+  assert.match(over.out, /91% spent/)
+  assert.equal(r.state().tasks.a.busy, null, 'a refused call leaves nothing running')
+  fs.rmSync(path.join(r.aux, 'sessions', 's.jsonl'))
+  r.queue('approved')
+  r.ok('review', 'a', '--kind', 'plan')
+  const wt = r.ok('start', 'a').worktree
+  commit(wt, 'src/a.js', 'export const a = 3\n')
+  r.ok('check', 'a')
+  r.queue('changes')
+  r.ok('review', 'a', '--kind', 'code') // the second review of this run
+  assert.deepEqual(actions(r), ['budget_exhausted'])
+  commit(wt, 'src/a.js', 'export const a = 4\n')
+  r.ok('check', 'a')
+  assert.equal(r.run('review', 'a', '--kind', 'code').code, 75)
+  // A new run is a new budget — which is why opening one over an open run is the owner's, not the agent's.
+  assert.equal(r.run('run').code, 77)
+  arch.startRun(arch.open(r.dir), { confirmOwner: () => true })
+  assert.deepEqual(actions(r), ['review_code:a'])
+})
+
+test('pause and resume: nothing new starts while paused, and the stage is where it was left', () => {
+  const r = repo()
+  running(r, [task('a')])
+  planned(r, 'a')
+  r.ok('pause', '--reason', 'owner is away')
+  assert.deepEqual(actions(r), ['paused'])
+  assert.equal(r.run('start', 'a').code, 65)
+  const resumed = r.ok('resume')
+  assert.deepEqual(resumed.next.map((a) => a.action), ['start'])
+  assert.equal(r.state().tasks.a.stage, 'plan_reviewed')
+})
+
+test('the base moved: the branch is rebased, checked again, and integrated only if the change is the reviewed one', () => {
+  const r = repo()
+  running(r, [task('a')])
+  const wt = started(r, 'a')
+  r.ok('check', 'a')
+  r.queue('approved')
+  r.ok('review', 'a', '--kind', 'code')
+  commit(r.dir, 'src/b.js', 'export const b = 99\n', 'someone else on main')
+  const done = r.ok('integrate', 'a')
+  assert.equal(done.stage, 'done')
+  const st = r.state().tasks.a
+  assert.equal(st.checks.after_rebase, true, 'the rebased commit was checked, not assumed')
+  assert.notEqual(st.checks.head, st.review.head)
+  assert.equal(fs.readFileSync(path.join(r.dir, 'src/b.js'), 'utf8'), 'export const b = 99\n')
+  assert.equal(fs.readFileSync(path.join(r.dir, 'src/a.js'), 'utf8'), 'export const a = 10\n')
+  assert.ok(fs.existsSync(wt) === false)
+
+  // A conflicting move of the base sends the task back to repair instead of integrating.
+  const r2 = repo()
+  running(r2, [task('a')])
+  started(r2, 'a')
+  r2.ok('check', 'a')
+  r2.queue('approved')
+  r2.ok('review', 'a', '--kind', 'code')
+  commit(r2.dir, 'src/a.js', 'export const a = 77\n', 'conflicting change on main')
+  const res = r2.ok('integrate', 'a')
+  assert.equal(res.integrated, false)
+  assert.equal(res.stage, 'in_progress')
+  assert.equal(fs.readFileSync(path.join(r2.dir, 'src/a.js'), 'utf8'), 'export const a = 77\n')
+})
+
+test('interrupted integration is finished by running it again', () => {
+  const r = repo()
+  running(r, [task('a')])
+  const wt = started(r, 'a')
+  r.ok('check', 'a')
+  r.queue('approved')
+  r.ok('review', 'a', '--kind', 'code')
+  // The process died after the base moved and before the result was written: the intent is on disk, the stage is not.
+  const file = path.join(r.dir, '.git', 'architecture-pipeline', 'state.json')
+  const state = r.state()
+  const pre = sh(r.dir, 'git', 'rev-parse', 'main')
+  const head = sh(wt, 'git', 'rev-parse', 'HEAD')
+  state.tasks.a.integration = { pre, head }
+  fs.writeFileSync(file, JSON.stringify(state))
+  sh(r.dir, 'git', 'merge', '-q', '--ff-only', 'arch/a')
+  assert.equal(r.state().tasks.a.stage, 'reviewed')
+  const done = r.ok('integrate', 'a')
+  assert.equal(done.stage, 'done')
+  assert.equal(done.pre, pre)
+  assert.equal(sh(r.dir, 'git', 'rev-list', '--count', `${pre}..main`), '1', 'the base moved once, not twice')
+  assert.ok(!fs.existsSync(wt))
+
+  // A branch somebody merged by hand is not something the pipeline will call verified.
+  const r2 = repo()
+  running(r2, [task('a')])
+  started(r2, 'a')
+  r2.ok('check', 'a')
+  r2.queue('approved')
+  r2.ok('review', 'a', '--kind', 'code')
+  sh(r2.dir, 'git', 'merge', '-q', '--ff-only', 'arch/a')
+  const refused = r2.run('integrate', 'a')
+  assert.equal(refused.code, 65)
+  assert.match(refused.out, /not through this pipeline/)
+})
+
+test('rollback is a new commit; post-integration checks that fail take the change back out', () => {
+  const r = repo()
+  running(r, [task('a')])
+  started(r, 'a')
+  r.ok('check', 'a')
+  r.queue('approved')
+  r.ok('review', 'a', '--kind', 'code')
+  const done = r.ok('integrate', 'a')
+  const back = r.ok('rollback', 'a', '--reason', 'owner changed their mind')
+  assert.equal(back.stage, 'rolled_back')
+  assert.equal(fs.readFileSync(path.join(r.dir, 'src/a.js'), 'utf8'), 'export const a = 1\n')
+  assert.equal(sh(r.dir, 'git', 'merge-base', '--is-ancestor', done.post, 'main'), '', 'history is kept')
+
+  const r2 = repo({ config: { checks: { unit: { argv: ['node', 'check.js'] }, post: { argv: ['sh', '-c', '! grep -q 10 src/a.js'] } }, post_integrate_checks: ['post'] } })
+  running(r2, [task('a')])
+  started(r2, 'a')
+  r2.ok('check', 'a')
+  r2.queue('approved')
+  r2.ok('review', 'a', '--kind', 'code')
+  const res = r2.ok('integrate', 'a')
+  assert.equal(res.integrated, false)
+  assert.equal(res.rolled_back, true)
+  assert.equal(fs.readFileSync(path.join(r2.dir, 'src/a.js'), 'utf8'), 'export const a = 1\n')
+  assert.equal(r2.state().tasks.a.stage, 'rolled_back')
+
+  // What other work stands on is not pulled out from under it.
+  const r3 = repo({ config: { concurrency: 2 } })
+  running(r3, [task('a', { level: 'L1' }), task('b', { level: 'L1', depends_on: ['a'] })])
+  for (const id of ['a', 'b']) {
+    r3.ok('plan', id, '--file', r3.put(`p-${id}.md`, PLAN))
+    commit(r3.ok('start', id).worktree, `src/${id}.js`, `export const ${id} = 50\n`)
+    r3.ok('check', id)
+    r3.ok('integrate', id)
+  }
+  const held = r3.run('rollback', 'a', '--reason', 'x')
+  assert.equal(held.code, 65)
+  assert.match(held.out, /work built on it \(b\)/)
+  r3.ok('rollback', 'b', '--reason', 'first the dependent')
+  r3.ok('rollback', 'a', '--reason', 'then the foundation')
+  assert.equal(fs.readFileSync(path.join(r3.dir, 'src/a.js'), 'utf8'), 'export const a = 1\n')
+})
+
+test('the reviewer must be someone else, and a stand-in reviews only where the config calls it a rehearsal', () => {
+  const r = repo({ config: { review: { allow_stand_in: false } } })
+  r.ok('audit')
+  r.ok('roadmap', '--file', r.put('roadmap.json', { author: 'anthropic/sonnet', tasks: [task('a')] }))
+  const refused = r.run('review-roadmap')
+  assert.equal(refused.code, 77)
+  assert.match(refused.out, /stand-in reviewer/)
+  assert.equal(r.state().roadmap.review, null)
+
+  const r2 = repo()
+  running(r2, [task('a')])
+  planned(r2, 'a')
+  assert.equal(r2.run('start', 'a', '--author', 'nobody').code, 64, 'the author is vendor/model')
+  const wt = r2.ok('start', 'a', '--author', 'openai/terra').worktree
+  commit(wt, 'src/a.js', 'export const a = 10\n')
+  r2.ok('check', 'a')
+  const same = r2.run('review', 'a', '--kind', 'code')
+  assert.equal(same.code, 65)
+  assert.match(same.out, /one vendor — not an independent review/)
+  assert.equal(r2.state().run.reviews, 1, 'a refused review is not counted (the plan review of this run was)')
+})
+
+test('a check can be green over nothing: its output contract, a redefined check and an edited roadmap all void it', () => {
+  const r = repo({ config: { checks: { unit: { argv: ['sh', '-c', 'echo "# pass 0"'], require_output: '^# pass [1-9]', forbid_output: '^# skipped [1-9]' } } } })
+  running(r, [task('a', { level: 'L1' })])
+  r.ok('plan', 'a', '--file', r.put('p.md', PLAN))
+  const wt = r.ok('start', 'a').worktree
+  commit(wt, 'src/a.js', 'export const a = 10\n')
+  const res = r.ok('check', 'a')
+  assert.equal(res.passed, false, 'exit 0 with zero tests run is not a pass')
+  assert.match(res.results.find((c) => c.name === 'unit').why, /does not match/)
+  // The contract is held against what the process printed — not against the command line in the log.
+  const echo = repo({ config: { checks: { unit: { argv: ['node', '-e', '// HEALTH_OK'], require_output: 'HEALTH_OK' } } } })
+  running(echo, [task('a', { level: 'L1' })])
+  echo.ok('plan', 'a', '--file', echo.put('p.md', PLAN))
+  commit(echo.ok('start', 'a').worktree, 'src/a.js', 'export const a = 10\n')
+  assert.equal(echo.ok('check', 'a').passed, false)
+
+  const r2 = repo()
+  running(r2, [task('a', { level: 'L1' })])
+  r2.ok('plan', 'a', '--file', r2.put('p.md', PLAN))
+  commit(r2.ok('start', 'a').worktree, 'src/a.js', 'export const a = 10\n')
+  r2.ok('check', 'a')
+  // The roadmap is edited under a task in flight — only its wording, the checks are the same: nothing moves until
+  // the roadmap is reviewed again.
+  // A task in flight is not redefined under its own checks and reviews: changed work is a new id.
+  const redefine = r2.run('roadmap', '--file', r2.put('roadmap.json', { author: 'anthropic/sonnet', tasks: [task('a', { level: 'L1', risk_class: 'security' })] }))
+  assert.equal(redefine.code, 64)
+  assert.match(redefine.out, /definition is fixed/)
+  const dropped = r2.run('roadmap', '--file', r2.put('roadmap.json', { author: 'anthropic/sonnet', tasks: [task('b', { level: 'L1' })] }))
+  assert.equal(dropped.code, 64)
+  assert.match(dropped.out, /stays on it/)
+  // The roadmap grows under a task in flight: nothing moves until the roadmap is reviewed again.
+  r2.ok('roadmap', '--file', r2.put('roadmap.json', { author: 'anthropic/sonnet', tasks: [task('a', { level: 'L1' }), task('b', { level: 'L1' })] }))
+  const unreviewed = r2.run('integrate', 'a')
+  assert.equal(unreviewed.code, 65)
+  assert.match(unreviewed.out, /roadmap changed or was never reviewed/)
+  assert.equal(fs.readFileSync(path.join(r2.dir, 'src/a.js'), 'utf8'), 'export const a = 1\n')
+  r2.queue('approved')
+  r2.ok('review-roadmap')
+  // And when the checks themselves are redefined (the config is the owner's to change), the old green is not theirs.
+  const cfgFile = r2.state().config_path
+  const cfg = JSON.parse(fs.readFileSync(cfgFile, 'utf8'))
+  cfg.checks.unit.argv = ['node', 'check.js', '--strict']
+  fs.writeFileSync(cfgFile, JSON.stringify(cfg))
+  const redefined = r2.run('integrate', 'a')
+  assert.equal(redefined.code, 65)
+  assert.match(redefined.out, /checks were redefined/)
+  r2.ok('check', 'a')
+  assert.equal(r2.ok('integrate', 'a').stage, 'done')
+})
+
+test('consolidation: one owner, and the engine itself looks for the copies that were to go', () => {
+  const dup = (name) => `export function ${name}(steps) {\n  return steps.filter((s) => s.kind !== 'draft').length\n}\n`
+  // The audit document names the old copy too — that is history, and must not keep the task from passing.
+  const r = repo({ files: { 'src/a.js': dup('countStepsA'), 'src/b.js': dup('countStepsB'), 'src/use.js': "import { countStepsB } from './b.js'\nexport const n = countStepsB([])\n", 'docs/audit/AUDIT_1.md': '# audit\ncountStepsB duplicates countStepsA\n' } })
+  r.ok('audit')
+  const bare = r.run('roadmap', '--file', r.put('bad.json', { author: 'anthropic/sonnet', tasks: [task('a', { kind: 'consolidation', files: ['src/**'] })] }))
+  assert.equal(bare.code, 64)
+  assert.match(bare.out, /names its "consolidation"/)
+  r.ok('roadmap', '--file', r.put('roadmap.json', { author: 'anthropic/sonnet', tasks: [task('a', { kind: 'consolidation', level: 'L1', files: ['src/**'], consolidation: { owner: 'src/a.js', removed: ['countStepsB'], consumers: ['src/use.js'] } })] }))
+  r.queue('approved')
+  r.ok('review-roadmap')
+  r.ok('run')
+  r.ok('plan', 'a', '--file', r.put('p.md', PLAN))
+  const wt = r.ok('start', 'a').worktree
+  // Half a consolidation: the consumer moved to the owner, the old copy left in place.
+  commit(wt, 'src/use.js', "import { countStepsA } from './a.js'\nexport const n = countStepsA([])\n")
+  const half = r.ok('check', 'a')
+  assert.equal(half.passed, false)
+  assert.deepEqual(half.results.filter((c) => !c.ok).map((c) => c.name), ['consolidation'])
+  assert.match(fs.readFileSync(half.results.find((c) => c.name === 'consolidation').log, 'utf8'), /src\/b\.js:1:/)
+  sh(wt, 'git', 'rm', '-q', 'src/b.js')
+  sh(wt, 'git', 'commit', '-q', '-m', 'the old copy is removed')
+  assert.equal(r.ok('check', 'a').passed, true)
+  assert.equal(r.ok('integrate', 'a').stage, 'done')
+})
+
+test('a task is not planned on a finding whose code has changed since it was verified', () => {
+  const r = repo()
+  r.ok('audit')
+  r.ok('findings', '--file', r.put('f.json', { findings: [{ id: 'F1', title: 't', status: 'open', evidence: ['src/a.js:1'] }] }))
+  r.ok('roadmap', '--file', r.put('roadmap.json', { author: 'anthropic/sonnet', tasks: [task('a', { findings: ['F1'] })] }))
+  r.queue('approved')
+  r.ok('review-roadmap')
+  r.ok('run')
+  commit(r.dir, 'src/a.js', 'export const a = 5\n', 'the code moved on')
+  const stale = r.run('plan', 'a', '--file', r.put('p.md', PLAN))
+  assert.equal(stale.code, 65)
+  assert.match(stale.out, /verify them again/)
+  r.ok('findings', '--file', r.put('f.json', { findings: [{ id: 'F1', title: 't', status: 'open', evidence: ['src/a.js:1'] }] }))
+  assert.equal(r.ok('plan', 'a', '--file', r.put('p.md', PLAN)).stage, 'planned')
+})
+
+test('a task changes only what it said it would, on findings that are open, with one worktree of its own', () => {
+  const r = repo({ config: { concurrency: 2 } })
+  r.ok('audit')
+  r.ok('findings', '--file', r.put('f.json', { findings: [{ id: 'F1', title: 'not looked at yet', status: 'unverified' }] }))
+  assert.equal(r.run('roadmap', '--file', r.put('bad.json', { author: 'anthropic/sonnet', tasks: [task('a', { files: ['./src/a.js'] })] })).code, 64, 'one spelling per path')
+  r.ok('roadmap', '--file', r.put('roadmap.json', { author: 'anthropic/sonnet', tasks: [task('a', { level: 'L1', findings: ['F1'] }), task('b', { level: 'L1' })] }))
+  r.queue('approved')
+  r.ok('review-roadmap')
+  r.ok('run')
+  const unverified = r.run('plan', 'a', '--file', r.put('p.md', PLAN))
+  assert.equal(unverified.code, 65)
+  assert.match(unverified.out, /not open \(F1: unverified\)/)
+  r.ok('findings', '--file', r.put('f.json', { findings: [{ id: 'F1', title: 'seen in the code', status: 'open', evidence: ['src/a.js:1'] }] }))
+  assert.equal(r.run('plan', 'a', '--file', r.put('p.md', PLAN), '--author', 'nobody').code, 64)
+  r.ok('plan', 'a', '--file', r.put('p.md', PLAN))
+  r.ok('plan', 'b', '--file', r.put('p.md', PLAN))
+  const wt = r.ok('start', 'a').worktree
+  // Task a reaches into task b's file: the tests pass, the scope does not.
+  fs.writeFileSync(path.join(wt, 'src/b.js'), 'export const b = 3\n')
+  commit(wt, 'src/a.js', 'export const a = 10\n')
+  const out = r.ok('check', 'a')
+  assert.equal(out.passed, false)
+  assert.deepEqual(out.results.filter((c) => !c.ok).map((c) => c.name), ['scope'])
+  assert.match(out.results.find((c) => c.name === 'scope').why, /src\/b\.js/)
+  // Another task cannot take the same worktree, nor one the pipeline did not make.
+  const shared = r.run('start', 'b', '--adopt', wt)
+  assert.equal(shared.code, 65)
+  assert.match(shared.out, /is the worktree of task a/)
+  fs.mkdirSync(path.join(r.dir, '.worktrees', 'arch-b'), { recursive: true })
+  const foreign = r.run('start', 'b')
+  assert.equal(foreign.code, 65)
+  assert.match(foreign.out, /this pipeline did not create it/)
+  assert.equal(arch.inScope('src/a.js', ['src/a.js']), true)
+  assert.equal(arch.inScope('src/ab.js', ['src/a']), false)
+  assert.equal(arch.inScope('src/x/y.js', ['src/**']), true)
+})
+
+test('a slot is taken where work begins: a task that waited for the owner does not start past the limit', () => {
+  const r = repo()
+  running(r, [task('a', { risk_class: 'security', value: 5 }), task('b', { level: 'L1', value: 1 })])
+  planned(r, 'a')
+  r.ok('plan', 'b', '--file', r.put('p.md', PLAN))
+  r.ok('start', 'b')
+  arch.approve(arch.open(r.dir), 'a', { owner: true })
+  const full = r.run('start', 'a')
+  assert.equal(full.code, 75)
+  assert.match(full.out, /every slot is taken/)
+})
+
+test('machine time is a budget of the run', () => {
+  const r = repo({ config: { budgets: { machine_minutes_per_run: 0 } } })
+  running(r, [task('a')])
+  assert.deepEqual(actions(r), ['budget_exhausted'])
+})
+
+test('the config is the owner\'s: a live pipeline is not pointed at another one by an agent', () => {
+  const r = repo({ config: { review: { allow_stand_in: false } } })
+  const lax = r.put('lax.json', { base: 'main', checks: { unit: { argv: ['true'] } }, default_checks: ['unit'], review: { allow_stand_in: true } })
+  const swapped = r.run('init', '--config', lax)
+  assert.equal(swapped.code, 77)
+  assert.match(swapped.out, /agent's shell|interactive terminal/)
+  assert.notEqual(r.state().config_path, lax)
+  assert.equal(r.ok('init', '--config', r.state().config_path).created, false, 'the same config is not a change')
+})
+
+test('a task below the review threshold needs no reviewer, but still needs its checks', () => {
+  const r = repo()
+  running(r, [task('a', { level: 'L1' })])
+  r.ok('plan', 'a', '--file', r.put('plan.md', PLAN))
+  assert.equal(r.state().tasks.a.stage, 'plan_reviewed')
+  const wt = r.ok('start', 'a').worktree
+  commit(wt, 'src/a.js', 'export const a = 2\n')
+  assert.equal(r.run('integrate', 'a').code, 65, 'not without checks')
+  r.ok('check', 'a')
+  assert.deepEqual(actions(r), ['integrate:a'])
+  assert.equal(r.ok('integrate', 'a').stage, 'done')
+  assert.equal(r.state().run.reviews, 0)
+  // Every task finished: the final audit and an assessment at the current commit close the run.
+  assert.deepEqual(actions(r), ['final_audit'])
+  r.ok('audit')
+  assert.equal(r.run('assess', '--file', r.put('as.json', { assessor: 'x', dimensions: [{ name: 'modularity', score: 9 }] })).code, 64, 'a score without evidence is refused')
+  r.ok('assess', '--file', r.put('as.json', { assessor: 'test', dimensions: [{ name: 'modularity', score: 9, evidence: ['src/a.js'] }, { name: 'ownership', score: 8, evidence: ['src/b.js'], weight: 1 }] }))
+  // An assessment does not close the pipeline over a source nobody read.
+  assert.deepEqual(actions(r), ['final_audit'])
+  assert.deepEqual(r.ok('next')[0].sources, ['docs/audit/AUDIT_1.md'])
+  r.ok('findings', '--file', r.put('none.json', { findings: [], digested_sources: ['docs/audit/AUDIT_1.md'] }))
+  assert.deepEqual(actions(r), ['replan'], '8.5 is below the target of 9')
+  r.ok('assess', '--file', r.put('as.json', { assessor: 'test', dimensions: [{ name: 'modularity', score: 9.2, evidence: ['src/a.js'] }] }))
+  assert.deepEqual(actions(r), ['complete'])
+})
+
+test('audit is incremental: a digested source is not read again until it changes', () => {
+  const r = repo()
+  assert.deepEqual(r.ok('audit').to_read, ['docs/audit/AUDIT_1.md'])
+  assert.deepEqual(r.ok('audit').to_read, ['docs/audit/AUDIT_1.md'], 'not digested yet — still to read')
+  r.ok('findings', '--file', r.put('f.json', { findings: [{ id: 'F1', title: 't', status: 'open', evidence: ['src/a.js:1'] }, { id: 'F2', title: 'old', status: 'outdated' }], digested_sources: ['docs/audit/AUDIT_1.md'] }))
+  const again = r.ok('audit')
+  assert.deepEqual(again.to_read, [])
+  assert.equal(again.unchanged, 1)
+  fs.appendFileSync(path.join(r.dir, 'docs/audit/AUDIT_1.md'), 'F3 new finding\n')
+  fs.writeFileSync(path.join(r.dir, 'docs/audit/AUDIT_2.md'), '# second\n')
+  const third = r.ok('audit')
+  assert.deepEqual(third.changed, ['docs/audit/AUDIT_1.md'])
+  assert.deepEqual(third.new, ['docs/audit/AUDIT_2.md'])
+  // A finding whose file changed since it was verified has to be looked at again.
+  assert.deepEqual(third.stale_findings, [])
+  commit(r.dir, 'src/a.js', 'export const a = 5\n')
+  assert.deepEqual(r.ok('audit').stale_findings, ['F1'])
+  assert.equal(r.run('findings', '--file', r.put('bad.json', { findings: [{ id: 'F9', title: 't', status: 'open' }] })).code, 64, 'open needs evidence')
+  assert.equal(r.run('findings', '--file', r.put('bad.json', { findings: [{ id: 'F9', title: 't', status: 'open', evidence: ['src/nope.js:1'] }] })).code, 64)
+})
+
+test('consolidation candidates: the same logic under different names is found, different logic is not', () => {
+  const body = (x, y, z) => `{
+    let ${x} = 0
+    for (const ${y} of ${z}) {
+      if (${y}.kind === 'flight' && ${y}.end > ${y}.start) { ${x} += ${y}.end - ${y}.start } else if (${y}.kind === 'train') { ${x} += 1 }
+    }
+    if (${x} > 100) { return 100 }
+    return ${x}
+  }`
+  const r = repo({
+    files: {
+      'src/one.js': `export function totalDuration(steps) ${body('sum', 's', 'steps')}\n`,
+      'src/two.js': `export const tripLength = (legs) => ${body('acc', 'leg', 'legs')}\n`,
+      'src/three.swift': `func other(_ v: [Int]) -> Int { var r = 1; for x in v { r = r * x + 2; if r > 5 { r -= 1 } }; while r > 100 { r /= 2 }; switch r { case 1: return 2; default: return r } }\n`
+    }
+  })
+  const res = arch.findDuplicates(r.dir, ['src/**'], { minTokens: 30 })
+  assert.equal(res.pairs.length, 1)
+  assert.match(res.pairs[0].a + res.pairs[0].b, /totalDuration/)
+  assert.match(res.pairs[0].a + res.pairs[0].b, /tripLength/)
+  assert.equal(res.pairs[0].same_name, false)
+  assert.equal(res.pairs[0].similarity, 1)
+})

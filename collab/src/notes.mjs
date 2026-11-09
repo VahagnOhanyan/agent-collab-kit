@@ -15,15 +15,65 @@ import { assertNoSecret } from './policy.mjs'
 
 // The skills that read project notes. A name outside this list is refused: the registry is not a place to put
 // arbitrary files, and a typo must not create one.
-export const NOTE_SKILLS = Object.freeze(['verify', 'ui-shot', 'device-run', 'db-migration', 'api-change', 'analytics-plan'])
-// What can be installed and under what name in the registry. The five notes are prose; `ui-review.json` is DATA the
-// kit's scripts turn into build and simulator commands, so it gets a stricter check (below) instead of a size check.
+export const NOTE_SKILLS = Object.freeze(['verify', 'ui-shot', 'device-run', 'db-migration', 'api-change', 'analytics-plan', 'architecture'])
+// What can be installed and under what name in the registry. The notes are prose; `ui-review.json` is DATA the
+// kit's scripts turn into build and simulator commands, and `architecture.json` is DATA the architecture pipeline
+// turns into the checks it runs — so each gets a stricter check (below) instead of a size check.
 export const NOTE_TARGETS = Object.freeze({
   ...Object.fromEntries(NOTE_SKILLS.map((skill) => [skill, `${skill}.md`])),
-  'ui-review.json': 'ui-review.json'
+  'ui-review.json': 'ui-review.json',
+  'architecture.json': 'architecture.json'
 })
 export const NOTE_MAX_BYTES = 65_536
 export const UI_REVIEW_MAX_BYTES = 4_096
+export const ARCHITECTURE_MAX_BYTES = 16_384
+const DATA_CHECKS = Object.freeze({
+  'ui-review.json': { limit: UI_REVIEW_MAX_BYTES, check: (text) => checkUiReviewJson(text), what: 'a ui-review.json is a few lines' },
+  'architecture.json': { limit: ARCHITECTURE_MAX_BYTES, check: (text) => checkArchitectureJson(text), what: 'an architecture.json is one page of settings' }
+})
+
+// The settings of the architecture pipeline (architecture/arch-lib.mjs, DEFAULT_CONFIG). Its `checks` and `metrics`
+// are commands the pipeline runs with the owner's rights on every task, which is why the file is installed here, by
+// the owner, and why every command must be a plain argv — a list of strings, never a shell line to be interpreted.
+const ARCHITECTURE_KEYS = Object.freeze(['base', 'mode', 'concurrency', 'target_score', 'sources', 'metrics', 'checks', 'default_checks', 'post_integrate_checks', 'worktree', 'review', 'budgets', 'limits', 'approval'])
+
+export function checkArchitectureJson(text) {
+  let data
+  try {
+    data = JSON.parse(text)
+  } catch (error) {
+    refuse(`the draft is not valid JSON: ${error.message}`)
+  }
+  if (!data || typeof data !== 'object' || Array.isArray(data)) refuse('architecture.json is one JSON object')
+  for (const key of Object.keys(data)) {
+    if (!ARCHITECTURE_KEYS.includes(key)) refuse(`architecture.json has no field "${key}" — the fields are ${ARCHITECTURE_KEYS.join(', ')}`, { field: key, known: ARCHITECTURE_KEYS })
+  }
+  if (typeof data.base !== 'string' || !/^[A-Za-z0-9._/-]{1,100}$/.test(data.base)) refuse('architecture.json needs "base": the branch verified work is integrated into')
+  if (data.mode !== undefined && !['supervised', 'autonomous'].includes(data.mode)) refuse('architecture.json "mode" is supervised or autonomous')
+  const argv = (value, where) => {
+    if (!Array.isArray(value) || value.length === 0 || value.some((part) => typeof part !== 'string' || part.includes('\0'))) {
+      refuse(`architecture.json ${where}: "argv" is a non-empty list of strings — the command and its arguments, not a shell line`, { field: where })
+    }
+  }
+  const checks = data.checks === undefined ? {} : data.checks
+  if (!checks || typeof checks !== 'object' || Array.isArray(checks)) refuse('architecture.json "checks" is an object: name → { argv, cwd?, timeout_s?, require_output?, forbid_output? }')
+  for (const [name, def] of Object.entries(checks)) {
+    if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(name)) refuse(`architecture.json check name "${name}" is lower-case letters, digits and dashes`, { field: name })
+    argv(def?.argv, `check "${name}"`)
+    if (def.cwd !== undefined && (typeof def.cwd !== 'string' || def.cwd.startsWith('/') || def.cwd.split('/').includes('..'))) refuse(`architecture.json check "${name}": "cwd" is a folder inside the repository`, { field: name })
+  }
+  for (const list of ['default_checks', 'post_integrate_checks']) {
+    for (const name of data[list] || []) if (!Object.hasOwn(checks, name)) refuse(`architecture.json "${list}" names the check "${name}", which "checks" does not define`, { field: list })
+  }
+  if (data.metrics !== undefined && !Array.isArray(data.metrics)) refuse('architecture.json "metrics" is a list of { name, argv }')
+  for (const metric of data.metrics || []) {
+    if (typeof metric?.name !== 'string' || !metric.name) refuse('architecture.json: every metric has a "name"')
+    argv(metric.argv, `metric "${metric.name}"`)
+  }
+  if (data.sources !== undefined && (!Array.isArray(data.sources) || data.sources.some((glob) => typeof glob !== 'string' || glob.startsWith('/') || glob.split('/').includes('..')))) {
+    refuse('architecture.json "sources" is a list of globs inside the repository')
+  }
+}
 
 // The fields ui-review/capture.sh reads (all non-empty strings when the platform is the simulator) and what each may
 // contain. The values reach `xcodebuild` and `simctl` and a path under DerivedData, so a name is letters, digits and a
@@ -93,12 +143,13 @@ export function lineChanges(before, after) {
 // (INVALID_INPUT, or SECRET_IN_CONTENT from the secret check) with the reason; nothing is written.
 export function planNoteInstall({ projectDir, skill, file }) {
   if (!Object.hasOwn(NOTE_TARGETS, skill)) {
-    refuse(`"${skill}" is not something that can be installed here — the skills with project notes are ${NOTE_SKILLS.join(', ')}, and the build parameters are ui-review.json`, {
+    refuse(`"${skill}" is not something that can be installed here — the skills with project notes are ${NOTE_SKILLS.join(', ')}, and the settings files are ${Object.keys(DATA_CHECKS).join(', ')}`, {
       skill,
       known: Object.keys(NOTE_TARGETS)
     })
   }
-  const isData = skill === 'ui-review.json'
+  const data = DATA_CHECKS[skill]
+  const isData = Boolean(data)
   if (!file) refuse('name the draft file: collab notes install <skill> <file>')
   let stat
   try {
@@ -109,12 +160,12 @@ export function planNoteInstall({ projectDir, skill, file }) {
   // A link could point anywhere, and what is installed is what it points to at that moment, not what was read here.
   if (stat.isSymbolicLink() || !stat.isFile()) refuse(`the draft ${file} must be a regular file, not a link or a directory`, { file })
   if (stat.size === 0) refuse(`the draft ${file} is empty`, { file })
-  const limit = isData ? UI_REVIEW_MAX_BYTES : NOTE_MAX_BYTES
-  if (stat.size > limit) refuse(`the draft ${file} is ${stat.size} bytes; ${isData ? 'a ui-review.json is a few lines' : 'notes are read whole by an agent'}, keep it under ${limit}`, { file, bytes: stat.size })
+  const limit = isData ? data.limit : NOTE_MAX_BYTES
+  if (stat.size > limit) refuse(`the draft ${file} is ${stat.size} bytes; ${isData ? data.what : 'notes are read whole by an agent'}, keep it under ${limit}`, { file, bytes: stat.size })
   const text = readFileSync(file, 'utf8')
   if (text.includes('\0')) refuse(`the draft ${file} is not text`, { file })
   assertNoSecret(text, `the draft ${file}`)
-  if (isData) checkUiReviewJson(text)
+  if (isData) data.check(text)
 
   const target = join(projectDir, NOTE_TARGETS[skill])
   let existing = null

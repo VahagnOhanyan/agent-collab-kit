@@ -1,0 +1,169 @@
+#!/usr/bin/env node
+// Architecture rehabilitation pipeline — command line of the engine (arch-lib.mjs, skills/architecture/SKILL.md).
+//
+//   node arch.mjs <command> [args] [--json]
+//
+// Run from anywhere inside the repository (the main checkout or any of its worktrees). Exit codes: 0 ok,
+// 64 bad input, 65 refused by a gate, 66 something is missing, 75 busy or out of budget, 77 owner only.
+
+import fs from 'node:fs'
+import path from 'node:path'
+import * as arch from './arch-lib.mjs'
+
+const HELP = `architecture pipeline — node arch.mjs <command>
+
+  init [--config <file>] [--base <branch>]   create the pipeline state for this repository (or re-point its config)
+  audit                                      scan sources (only new/changed need reading) and measure the metrics
+  findings --file <json>                     record findings {findings:[…], digested_sources:[…]}
+  roadmap --file <json>                      record the roadmap {tasks:[…]} (validated; an edit voids its review)
+  review-roadmap                             independent review of the roadmap (runs the reviewer)
+  run [--mode supervised|autonomous]         open a run: from here \`next\` hands out work (a second run over an open one: OWNER)
+  next                                       what to do now (the loop: next → do it → next)
+  plan <task> --file <plan.md> --author <vendor>/<model>   record a task's plan and who wrote it
+  review <task> --kind plan|code             independent review (runs the reviewer; bound to the plan / the commit)
+  approve <task> [--deny --reason <text>]    OWNER, at a terminal: approve the task's current plan
+  start <task> --author <vendor>/<model> [--adopt <worktree>]   create (or adopt) the task's worktree; who writes it
+  check <task>                               run the task's checks on the worktree's HEAD
+  integrate <task>                           rebase, re-check if the base moved, fast-forward the base
+  rollback <task> --reason <text>            revert an integrated task with a new commit
+  block <task> --reason <text>               stop a task; the pipeline goes on with the others
+  defer <task> --reason <text>               take a task out of this roadmap's work
+  unblock <task>                             OWNER, at a terminal: return a blocked task, retry limits reset
+  continue                                   supervised mode: the owner has seen the report, go on
+  pause [--reason <text>] | resume           stop handing out work | hand it out again
+  status                                     stages, active work, what waits on the owner
+  report                                     verified improvements, remaining work, metrics, assessment (markdown)
+  assess --file <json>                       record an assessment {assessor, dimensions:[{name,score,evidence}]}
+  dupes <glob>… [--min-tokens N] [--threshold 0.8]   candidate duplicated functions (names erased) — for judgement
+  events [--tail N]                          the log of transitions
+`
+
+// Flags are declared: a switch never swallows the argument after it, a flag that takes a value must have one,
+// and a flag nobody knows is an error rather than something silently ignored.
+const SWITCHES = new Set(['json', 'deny', 'help'])
+const VALUED = new Set(['config', 'base', 'file', 'kind', 'mode', 'author', 'adopt', 'reason', 'min-tokens', 'threshold', 'tail'])
+function parse(argv) {
+  const pos = []
+  const flags = {}
+  for (let i = 0; i < argv.length; i++) {
+    const a = argv[i]
+    if (!a.startsWith('--')) {
+      pos.push(a)
+      continue
+    }
+    const key = a.slice(2)
+    if (SWITCHES.has(key)) flags[key] = true
+    else if (VALUED.has(key)) {
+      if (argv[i + 1] === undefined || argv[i + 1].startsWith('--')) throw new arch.ArchError(`--${key} needs a value`, 64)
+      flags[key] = argv[++i]
+    } else throw new arch.ArchError(`unknown flag --${key}`, 64)
+  }
+  return { pos, flags }
+}
+
+const need = (value, what) => (value && value !== true ? value : (() => { throw new arch.ArchError(`${what} is required`, 64) })())
+const readFileJson = (file) => {
+  if (!fs.existsSync(file)) throw new arch.ArchError(`${file} does not exist`, 66)
+  try {
+    return JSON.parse(fs.readFileSync(file, 'utf8'))
+  } catch (e) {
+    throw new arch.ArchError(`${file} is not valid JSON: ${e.message}`, 64)
+  }
+}
+
+function printStatus(s) {
+  const out = [`${s.root}`, `mode ${s.mode}${s.paused ? ` · PAUSED since ${s.paused.at}${s.paused.reason ? ` (${s.paused.reason})` : ''}` : ''} · ${s.run ? `run ${s.run.id}, reviews used ${s.run.reviews}` : 'no run open'}`]
+  out.push(`roadmap v${s.roadmap.version}: ${s.roadmap.tasks} tasks, ${s.roadmap.reviewed ? 'reviewed' : 'NOT reviewed'} · sources ${s.sources} · findings ${Object.entries(s.findings).filter(([, n]) => n).map(([k, n]) => `${k} ${n}`).join(', ') || 'none'}`)
+  out.push(`stages: ${Object.entries(s.stages).map(([k, n]) => `${k} ${n}`).join(', ') || '—'}${s.assessment ? ` · assessed ${s.assessment.score}/10 (target ${s.assessment.target})` : ''}`)
+  for (const t of s.tasks) {
+    const marks = [t.busy ? `running ${t.busy.op}` : null, t.awaiting_approval ? 'WAITS FOR OWNER APPROVAL' : null, t.blocked, t.note, t.repair_cycles ? `repairs ${t.repair_cycles}` : null].filter(Boolean)
+    out.push(`  ${t.stage.padEnd(13)} ${t.id.padEnd(28)} ${t.level} ${t.title}${marks.length ? ` — ${marks.join('; ')}` : ''}`)
+  }
+  if (s.run?.hold) out.push(`held after ${s.run.hold.task}: report to the owner, then \`continue\``)
+  return out.join('\n')
+}
+
+function main() {
+  const [command, ...rest] = process.argv.slice(2)
+  const { pos, flags } = parse(rest)
+  const cwd = process.cwd()
+  const emit = (data, text) => console.log(flags.json || text === undefined ? JSON.stringify(data, null, 2) : text)
+  if (!command || command === 'help' || flags.help) return console.log(HELP)
+  // The owner's gate, the same three barriers the journal's approvals have: not an agent's shell, a real
+  // terminal, and a word typed back after reading what is being decided.
+  const ownerGate = (what, token, shown) => {
+    const agent = ['COLLAB_AGENT_ID', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_THREAD_ID'].find((k) => process.env[k])
+    if (agent) throw new arch.ArchError(`refusing: ${agent} is set, so this is an agent's shell. ${what} is answered by the owner, at their own terminal.`, 77)
+    if (!process.stdin.isTTY || !process.stdout.isTTY) throw new arch.ArchError(`refusing: ${what} needs an interactive terminal — it is the owner's decision, not a script's.`, 77)
+    console.log(`\n${what}\n${shown}\n`)
+    process.stdout.write(`Type "${token}" to confirm: `)
+    const buf = Buffer.alloc(256)
+    if (buf.toString('utf8', 0, fs.readSync(0, buf, 0, 256)).trim() !== token) throw new arch.ArchError('not confirmed: what was typed does not match', 77)
+    return true
+  }
+  if (command === 'init') {
+    const confirmOwner = (from, to) => ownerGate('Pointing the pipeline at another config', 'config', `  now  ${from}\n  new  ${to}\n  The config decides which checks run, who reviews and what needs your approval.`)
+    return emit(arch.init(cwd, { configPath: flags.config === true ? undefined : flags.config, base: flags.base === true ? undefined : flags.base, confirmOwner }))
+  }
+  if (command === 'dupes') {
+    const where = arch.locate(cwd)
+    return emit(arch.findDuplicates(where.root, pos.length ? pos : ['**/*'], { minTokens: Number(flags['min-tokens']) || 40, threshold: Number(flags.threshold) || 0.8 }))
+  }
+  const ctx = arch.open(cwd)
+  const owner = (what, id) => {
+    if (id === 'roadmap') return ownerGate(`${what}: the roadmap, sent back ${ctx.state.roadmap_rejections || 0} times`, 'roadmap', `  last review: ${ctx.state.roadmap.last_review?.output || '—'}`)
+    const t = arch.taskDef(ctx.state, id)
+    const rt = ctx.state.tasks[id]
+    return ownerGate(`${what}: ${t.id} — ${t.title}`, id, `  kind ${t.kind} · level ${t.level} · risk ${t.risk_class}\n  files ${t.files.join(', ')}\n  plan  ${rt.plan ? `${rt.plan.copy} (sha256 ${rt.plan.sha256.slice(0, 12)})` : '—'}${rt.blocked ? `\n  blocked: ${rt.blocked.reason}` : ''}`)
+  }
+  switch (command) {
+    case 'audit': return emit(arch.audit(ctx))
+    case 'findings': return emit(arch.setFindings(ctx, readFileJson(need(flags.file, '--file'))))
+    case 'roadmap': return emit(arch.setRoadmap(ctx, readFileJson(need(flags.file, '--file'))))
+    case 'review-roadmap': return emit(arch.reviewRoadmap(ctx))
+    case 'run': return emit(arch.startRun(ctx, { mode: flags.mode, confirmOwner: (run) => ownerGate('Opening a new run: a new budget of reviews and machine time; any hold or pause is lifted', 'run', `  open now  ${run.id} (${run.mode}), reviews used ${run.reviews}, machine time ${Math.round((run.machine_ms || 0) / 60000)} min\n  new mode  ${flags.mode || ctx.config.mode}`) }))
+    case 'next': return emit(arch.nextActions(ctx))
+    case 'plan': return emit(arch.recordPlan(ctx, need(pos[0], 'task'), path.resolve(need(flags.file, '--file')), { author: flags.author }))
+    case 'review': return emit(arch.review(ctx, need(pos[0], 'task'), need(flags.kind, '--kind')))
+    case 'approve': {
+      const id = need(pos[0], 'task')
+      arch.taskDef(ctx.state, id)
+      // What was on the screen when the owner typed the id is what gets approved — or nothing does.
+      const shown = arch.approvalKey(ctx.state, id)
+      return emit(arch.approve(ctx, id, { owner: owner(flags.deny ? 'Denial' : 'Approval of the plan', id), shown, deny: Boolean(flags.deny), reason: flags.reason || null }))
+    }
+    case 'start': return emit(arch.start(ctx, need(pos[0], 'task'), { adopt: flags.adopt === true ? undefined : flags.adopt, author: flags.author === true ? undefined : flags.author }))
+    case 'check': return emit(arch.check(ctx, need(pos[0], 'task')))
+    case 'integrate': return emit(arch.integrate(ctx, need(pos[0], 'task')))
+    case 'rollback': return emit(arch.rollback(ctx, need(pos[0], 'task'), { reason: need(flags.reason, '--reason') }))
+    case 'block': return emit(arch.setBlocked(ctx, need(pos[0], 'task'), { reason: need(flags.reason, '--reason') }))
+    case 'defer': return emit(arch.setBlocked(ctx, need(pos[0], 'task'), { reason: need(flags.reason, '--reason'), defer: true }))
+    case 'unblock': return emit(arch.unblock(ctx, need(pos[0], 'task'), { owner: owner('Unblocking (the retry limits start again)', need(pos[0], 'task')) }))
+    case 'continue': return emit(arch.releaseHold(ctx))
+    case 'pause': return emit(arch.setPaused(ctx, true, flags.reason === true ? null : flags.reason))
+    case 'resume': return emit({ ...arch.setPaused(ctx, false), next: arch.nextActions(ctx) })
+    case 'status': {
+      const s = arch.summary(ctx)
+      return emit({ ...s, next: arch.nextActions(ctx) }, `${printStatus(s)}\nnext: ${arch.nextActions(ctx).map((a) => `${a.action}${a.task ? ` ${a.task}` : ''}`).join(', ')}`)
+    }
+    case 'report': return flags.json ? emit({ summary: arch.summary(ctx), metrics: arch.metricDeltas(ctx.state), assessment: ctx.state.assessment }) : process.stdout.write(arch.report(ctx))
+    case 'assess': return emit(arch.assess(ctx, readFileJson(need(flags.file, '--file'))))
+    case 'events': {
+      const file = path.join(ctx.stateDir, 'events.jsonl')
+      const lines = fs.existsSync(file) ? fs.readFileSync(file, 'utf8').trim().split('\n') : []
+      return console.log(lines.slice(-(Number(flags.tail) || 40)).join('\n'))
+    }
+    default:
+      throw new arch.ArchError(`unknown command '${command}'\n\n${HELP}`, 64)
+  }
+}
+
+try {
+  main()
+} catch (e) {
+  if (e instanceof arch.ArchError) {
+    console.error(`arch: ${e.message}`)
+    process.exit(e.code)
+  }
+  throw e
+}

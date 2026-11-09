@@ -174,6 +174,37 @@ test('ui-review.json is installed the same way, after a check of every value tha
   }
 })
 
+test('architecture.json is installed by the owner only, and every command in it is a plain argv', () => {
+  const w = world()
+  try {
+    const run = (value, opts = { options: w.human }) => runCli(['notes', 'install', 'architecture.json', w.draft('arch.json', typeof value === 'string' ? value : JSON.stringify(value))], { cwd: w.root, ...opts })
+    const good = { base: 'main', mode: 'supervised', sources: ['docs/audit/*.md'], checks: { unit: { argv: ['npm', 'test'], cwd: 'backend' } }, default_checks: ['unit'], metrics: [{ name: 'debt', argv: ['cat', 'debt.txt'] }] }
+    const ok = run(good)
+    assert.equal(ok.status, 0, ok.stdout + ok.stderr)
+    assert.match(ok.stdout, /runs the commands in "checks" and "metrics"/)
+    assert.deepEqual(JSON.parse(readFileSync(join(w.registryDir, 'my-app', 'architecture.json'), 'utf8')), good)
+    for (const [label, bad, why] of [
+      ['a shell line instead of an argv', { ...good, checks: { unit: { argv: 'npm test' } } }, /not a shell line/],
+      ['a check that is named and not defined', { ...good, default_checks: ['nope'] }, /does not define/],
+      ['a folder outside the repository', { ...good, checks: { unit: { argv: ['x'], cwd: '../elsewhere' } } }, /inside the repository/],
+      ['an unknown field', { ...good, integrate: { command: ['sh'] } }, /has no field "integrate"/],
+      ['no base branch', { mode: 'supervised' }, /needs "base"/],
+      ['a metric without a command', { ...good, metrics: [{ name: 'm' }] }, /metric "m"/]
+    ]) {
+      const r = run(bad)
+      assert.notEqual(r.status, 0, label)
+      assert.match(r.stderr, why, label)
+      assert.deepEqual(JSON.parse(readFileSync(join(w.registryDir, 'my-app', 'architecture.json'), 'utf8')), good, `${label}: the installed file is untouched`)
+    }
+    const agent = run({ ...good, mode: 'autonomous' }, { env: { COLLAB_AGENT_ID: 'claude' }, options: { registryDir: w.registryDir } })
+    assert.equal(agent.status, 3, 'an agent cannot install the commands it will be checked by')
+    const note = runCli(['notes', 'install', 'architecture', w.draft('architecture.md', '# architecture notes\n\nwhere the audits are\n')], { cwd: w.root, options: w.human })
+    assert.equal(note.status, 0, note.stdout + note.stderr)
+  } finally {
+    w.cleanup()
+  }
+})
+
 test('another platform needs only its name, and a real project file passes', () => {
   const w = world()
   try {

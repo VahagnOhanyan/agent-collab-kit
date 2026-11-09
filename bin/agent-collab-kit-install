@@ -94,6 +94,9 @@ const REQUIRED_PATHS = Object.freeze([
   'skills/device-run/SKILL.md',
   'skills/db-migration/SKILL.md',
   'skills/api-change/SKILL.md',
+  'skills/architecture/SKILL.md',
+  'architecture/arch.mjs',
+  'architecture/arch-lib.mjs',
   'rules/vendor-codex.md',
   'rules/vendor-claude.md',
   'hooks/codex-guard.mjs',
@@ -1302,6 +1305,10 @@ function linkSpecs(ctx) {
     { dest: path.join(dir, 'skills', 'device-run'), rel: 'skills/device-run', kind: 'dir', posixCopy: true },
     { dest: path.join(dir, 'skills', 'db-migration'), rel: 'skills/db-migration', kind: 'dir', posixCopy: true },
     { dest: path.join(dir, 'skills', 'api-change'), rel: 'skills/api-change', kind: 'dir', posixCopy: true },
+    // The architecture rehabilitation pipeline (09.11.2026): audit → roadmap → small verified improvements, with
+    // the state, the checks, the reviewer call and the integration held by architecture/arch.mjs in the release,
+    // not by the skill's text. Project-neutral; a project's settings are its registry entry (architecture.json, .md).
+    { dest: path.join(dir, 'skills', 'architecture'), rel: 'skills/architecture', kind: 'dir', posixCopy: true },
     { dest: path.join(dir, 'agents', 'implementer.md'), rel: 'agents/implementer.md', kind: 'file', posixCopy: true },
     { dest: path.join(dir, 'agents', 'verifier.md'), rel: 'agents/verifier.md', kind: 'file', posixCopy: true },
     { dest: path.join(dir, 'rules', 'orchestration.md'), rel: 'rules/orchestration.md', kind: 'file', posixCopy: true },
@@ -2077,7 +2084,7 @@ function applyCodex(ctx, plan, journal, changes) {
 const CODEX_RULES_BEGIN = '<!-- agent-collab-kit: begin — managed by agent-collab-kit-install; edit ~/agent-collab-kit, not this block -->'
 const CODEX_RULES_END = '<!-- agent-collab-kit: end -->'
 const CODEX_RULES_SOURCES = ['rules/orchestration.md', 'rules/modules.md', 'rules/terminology.md', 'rules/apple-toolchain.md']
-const CODEX_TEAM_SKILLS = ['ux-guidance', 'ux-critic-review', 'claude-review', 'vendor-probe', 'verify']
+const CODEX_TEAM_SKILLS = ['ux-guidance', 'ux-critic-review', 'claude-review', 'vendor-probe', 'verify', 'architecture']
 
 function skillDescription(file) {
   const text = fs.readFileSync(file, 'utf8')
