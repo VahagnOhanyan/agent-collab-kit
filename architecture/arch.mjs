@@ -7,6 +7,7 @@
 // 64 bad input, 65 refused by a gate, 66 something is missing, 75 busy or out of budget, 77 owner only.
 
 import fs from 'node:fs'
+import tty from 'node:tty'
 import path from 'node:path'
 import * as arch from './arch-lib.mjs'
 import * as spec from './arch-spec.mjs'
@@ -96,6 +97,31 @@ function printStatus(s) {
   return out.join('\n')
 }
 
+// One line typed at the terminal, read synchronously. The terminal is opened afresh (its own blocking descriptor)
+// rather than read through fd 0, which another part of the process may have switched to non-blocking; EAGAIN is
+// waited out instead of being taken for an answer.
+function readTerminalLine() {
+  let fd = 0
+  let own = false
+  try {
+    fd = fs.openSync('/dev/tty', 'r')
+    own = true
+  } catch { /* no controlling terminal to open: fall back to standard input */ }
+  const buf = Buffer.alloc(256)
+  try {
+    for (;;) {
+      try {
+        return buf.toString('utf8', 0, fs.readSync(fd, buf, 0, 256)).trim()
+      } catch (e) {
+        if (e.code !== 'EAGAIN') throw e
+        Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 50)
+      }
+    }
+  } finally {
+    if (own) fs.closeSync(fd)
+  }
+}
+
 function main() {
   const [command, ...rest] = process.argv.slice(2)
   const { pos, flags } = parse(rest)
@@ -111,11 +137,11 @@ function main() {
   const ownerGate = (what, token, shown) => {
     const agent = ['COLLAB_AGENT_ID', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_THREAD_ID'].find((k) => process.env[k])
     if (agent) throw new arch.ArchError(`refusing: ${agent} is set, so this is an agent's shell. ${what} is answered by the owner, at their own terminal.`, 77)
-    if (!process.stdin.isTTY || !process.stdout.isTTY) throw new arch.ArchError(`refusing: ${what} needs an interactive terminal — it is the owner's decision, not a script's.`, 77)
-    console.log(`\n${what}\n${shown}\n`)
-    process.stdout.write(`Type "${token}" to confirm: `)
-    const buf = Buffer.alloc(256)
-    if (buf.toString('utf8', 0, fs.readSync(0, buf, 0, 256)).trim() !== token) throw new arch.ArchError('not confirmed: what was typed does not match', 77)
+    // `tty.isatty`, not `process.stdin.isTTY`: touching `process.stdin` makes Node open the terminal non-blocking,
+    // and the synchronous read below then fails with EAGAIN before a key is pressed (seen on macOS, 09.11.2026).
+    if (!tty.isatty(0) || !tty.isatty(1)) throw new arch.ArchError(`refusing: ${what} needs an interactive terminal — it is the owner's decision, not a script's.`, 77)
+    fs.writeSync(1, `\n${what}\n${shown}\n\nType "${token}" to confirm: `)
+    if (readTerminalLine() !== token) throw new arch.ArchError('not confirmed: what was typed does not match', 77)
     return true
   }
   if (command === 'init') {

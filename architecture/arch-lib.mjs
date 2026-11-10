@@ -675,7 +675,12 @@ function movedSinceChecks(rt) {
 export function nextActions(ctx) {
   const { state, config } = ctx
   if (!state.last_audit) return [{ action: 'audit', why: 'no audit has been run yet' }]
-  if (!state.roadmap.tasks.length) return [{ action: 'plan_roadmap', why: 'there is no roadmap yet' }]
+  if (!state.roadmap.tasks.length) {
+    // A roadmap is built from findings, and findings come from reading the sources — not from the scan alone.
+    const unread = Object.entries(state.sources).filter(([, s]) => s.status === 'new' || s.status === 'changed').map(([rel]) => rel)
+    if (unread.length) return [{ action: 'digest_sources', sources: unread, why: `${unread.length} sources are new or changed and were not read — record their findings (\`findings\` with digested_sources) before the roadmap` }]
+    return [{ action: 'plan_roadmap', why: 'there is no roadmap yet' }]
+  }
   if (!state.roadmap.review) return [{ action: 'review_roadmap', why: `roadmap v${state.roadmap.version} has not been reviewed` }]
   if (!state.run) return [{ action: 'start_run', why: 'the roadmap is ready; nothing runs until `run` is given' }]
   if (state.paused) return [{ action: 'paused', why: state.paused.reason || 'paused', since: state.paused.at }]

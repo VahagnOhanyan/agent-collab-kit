@@ -147,6 +147,8 @@ test('the whole cycle: audit → roadmap → reviews → worktree → checks →
   const a1 = r.ok('audit')
   assert.deepEqual(a1.to_read, ['docs/audit/AUDIT_1.md'])
   assert.equal(a1.metrics.files.values.value, 2)
+  assert.deepEqual(actions(r), ['digest_sources'], 'a scan is not a reading: no roadmap before the sources are digested')
+  assert.deepEqual(r.ok('next')[0].sources, ['docs/audit/AUDIT_1.md'])
   r.ok('findings', '--file', r.put('f.json', { findings: [{ id: 'F1', title: 'rule duplicated', status: 'open', kind: 'consolidation', source: 'docs/audit/AUDIT_1.md', evidence: ['src/a.js:1'] }], digested_sources: [r.digest('docs/audit/AUDIT_1.md')] }))
   assert.deepEqual(actions(r), ['plan_roadmap'])
   r.ok('roadmap', '--file', r.put('roadmap.json', { author: 'anthropic/sonnet', tasks: [task('a', { findings: ['F1'] }), task('b', { depends_on: ['a'] })] }))

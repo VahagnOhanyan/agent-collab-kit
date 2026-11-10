@@ -1459,7 +1459,7 @@ async function connectHint() {
 const ARCH_STAGE_RU = { pending: 'в очереди', planned: 'план написан', plan_reviewed: 'план одобрен ревью', in_progress: 'в работе', checked: 'проверки пройдены', reviewed: 'код одобрен ревью', done: 'влит', blocked: 'заблокирован', deferred: 'отложен', rolled_back: 'откачен' }
 const ARCH_STAGE_TONE = { done: 'ok', reviewed: 'ok', checked: 'info', plan_reviewed: 'info', planned: 'info', in_progress: 'warn', blocked: 'bad', rolled_back: 'bad' }
 const ARCH_ACTION_RU = {
-  audit: 'нужен аудит', plan_roadmap: 'нужна дорожная карта', review_roadmap: 'карта ждёт ревью', start_run: 'карта готова — прогон не открыт', paused: 'на паузе',
+  audit: 'нужен аудит', digest_sources: 'разобрать источники аудита', plan_roadmap: 'нужна дорожная карта', review_roadmap: 'карта ждёт ревью', start_run: 'карта готова — прогон не открыт', paused: 'на паузе',
   report_to_owner: 'ждёт вашего «продолжай» после пункта', budget_exhausted: 'бюджет прогона исчерпан — нужен новый прогон', write_plan: 'писать план', review_plan: 'ревью плана',
   await_approval: 'ждёт вашего одобрения плана', start: 'создать рабочую копию', implement: 'реализация', repair: 'ремонт по находкам', check: 'запустить проверки', review_code: 'ревью кода',
   integrate: 'влить в базовую ветку', wait: 'идёт операция', restore: 'восстановить рабочую копию', cleanup: 'убрать рабочую копию', stalled: 'остановка: оставшиеся пункты заблокированы',
