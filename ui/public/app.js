@@ -1573,7 +1573,93 @@ async function architecture() {
     el('p', { class: 'muted small', text: `Состояние записано ${when(data.updated_at, { seconds: true })}. Страница сама перерисовывается, когда конвейер записывает новый шаг (проверка раз в 5 секунд).` }))
 }
 
-const ROUTES = { overview, tasks, waiting, roster, kit, backlog, setup, architecture }
+// ── use cases: what the product does, feature by feature, and what of it is verified ───────────────────────
+const UC_STATUS_RU = { tested: 'покрыт тестом', manual: 'проверен вручную', recheck: 'перепроверить', none: 'не проверен' }
+const UC_STATUS_TONE = { tested: 'ok', manual: 'info', recheck: 'warn', none: '' }
+let ucTimer = null
+let ucStamp = null
+
+async function usecases() {
+  const data = await api('/api/architecture/spec')
+  ucStamp = data.stamp || null
+  clearInterval(ucTimer)
+  ucTimer = setInterval(async () => {
+    if (!location.hash.startsWith('#/usecases')) return clearInterval(ucTimer)
+    // An opened feature is being read: do not fold it shut under the reader by redrawing.
+    if (document.hidden || main.querySelector('details.group[open]')) return
+    try {
+      const fresh = await api('/api/architecture/spec')
+      if ((fresh.stamp || null) !== ucStamp) route()
+    } catch { /* the next tick tries again */ }
+  }, 5000)
+
+  if (!data.initialised) {
+    return page('Сценарии', data.root,
+      data.missing
+        ? empty('Спецификации функционалов появляются по мере разбора архитектуры: конвейер ещё не запускался в этом проекте («/architecture init»).')
+        : el('div', { class: 'note bad' }, el('strong', { text: 'Состояние конвейера не читается' }), el('div', { text: data.reason })))
+  }
+  const t = data.totals
+  const d = data.documents
+  const featureCard = (f) => {
+    if (f.error) return el('div', { class: 'note bad' }, el('strong', { text: `Спецификация ${f.feature} не проходит проверку` }), el('div', { text: f.error }))
+    const verified = f.counts.tested + f.counts.manual
+    const fill = el('span', {})
+    fill.style.width = `${f.counts.total ? Math.round((verified / f.counts.total) * 100) : 0}%`
+    return el('details', { class: 'card group' },
+      el('summary', {},
+        el('span', { class: 'name', text: f.title }),
+        el('span', { class: 'muted small mono', text: f.feature }),
+        el('span', { class: 'grow' }),
+        f.counts.recheck ? archPill(`перепроверить: ${f.counts.recheck}`, 'warn') : null,
+        archPill(`проверено ${verified} из ${f.counts.total}`, f.counts.total && verified === f.counts.total ? 'ok' : '')),
+      el('div', { class: 'rec' },
+        el('div', { class: 'muted small', text: `Правил: ${f.rules.total} · по коду ${f.rules.code}, по тесту ${f.rules.test}, не подтверждено ${f.rules.none}` }),
+        el('div', {}, el('div', { class: 'meter' }, fill), el('div', { class: 'muted small mono', text: `${data.spec_dir}/${f.feature}.md · код: ${f.paths.join(', ')}` }))),
+      f.usecases.length
+        ? dataTable(['Статус', 'Сценарий', 'Чем проверяется'], f.usecases.map((u) => el('tr', {},
+          td(archPill(UC_STATUS_RU[u.status], UC_STATUS_TONE[u.status], u.why || (u.at ? `${when(u.at)}${u.head ? `, на коммите ${u.head.slice(0, 10)}` : ''}` : '')), 'nw'),
+          td([
+            el('strong', { text: u.title }), el('span', { class: 'muted small mono', text: ` ${u.id}` }),
+            el('ol', { class: 'small' }, u.steps.map((s) => el('li', { text: s }))),
+            el('div', { class: 'small', text: `Ожидается: ${u.expected}` }),
+            u.why ? el('div', { class: 'muted small', text: u.why }) : null,
+            u.last_failure ? el('div', { class: 'muted small', text: `Последний запуск теста ${when(u.last_failure.at)} не прошёл: ${u.last_failure.why}` }) : null,
+            u.status === 'tested' && u.dirty_elsewhere ? el('div', { class: 'muted small', text: `При проверке в дереве были незакоммиченные правки вне функционала: ${u.dirty_elsewhere} файл(ов)` }) : null,
+            u.status === 'manual' && u.note ? el('div', { class: 'muted small', text: `Проверено: ${u.note}` }) : null]),
+          td(u.test ? el('code', { class: 'small', text: u.test }) : el('span', { class: 'muted small', text: 'теста нет — только вручную' })))))
+        : el('div', { class: 'rec' }, el('div', { class: 'muted', text: 'Сценарии ещё не записаны.' })),
+      f.documents.length
+        ? el('div', { class: 'rec' }, el('div', { class: 'muted small', text: 'Документы об этом функционале' }),
+          el('div', { class: 'small' }, f.documents.map((doc) => el('div', {}, el('span', { class: 'mono', text: doc.path }), ' ', doc.verdict ? archPill(DOC_VERDICT_RU[doc.verdict], DOC_VERDICT_TONE[doc.verdict]) : null))))
+        : null)
+  }
+  return page(
+    'Сценарии',
+    `${data.root} · спецификации в ${data.spec_dir}/ · галочку ставит движок по улике: тест, который он сам запустил, или ваше подтверждение в терминале`,
+    el('div', { class: 'grid' },
+      archTile(t.features, 'функционалов описано', false),
+      archTile(t.usecases, 'сценариев', false),
+      archTile(t.tested, 'покрыто тестом', false),
+      archTile(t.manual, 'проверено вручную', false),
+      archTile(t.recheck, 'нужно перепроверить', t.recheck > 0),
+      archTile(t.none, 'не проверено', false)),
+    el('h2', { text: 'Функционалы' }),
+    data.features.length ? data.features.map(featureCard) : empty('Спецификаций ещё нет: они пишутся при аудите, функционал за функционалом.'),
+    el('h2', { text: 'Документы проекта' }),
+    el('div', { class: 'card' },
+      el('div', { text: `Всего ${d.total}: актуальных ${d.current}, заменённых ${d.superseded}, устаревших ${d.obsolete}, без вердикта ${d.undecided}${d.archived ? ` · уже в архиве ${d.archived}` : ''}` }),
+      data.archive.ready
+        ? [el('div', { class: 'muted small', text: `Готово к переносу в ${data.archive.dir}/: ${data.archive.ready}${data.archive.held ? ` (ещё ${data.archive.held} изменились после вердикта и остаются)` : ''}. Ничего не удаляется; команда покажет список с причинами и попросит набрать archive:` }),
+            command(`${ARCH_BIN} sources archive`, 'команду переноса в архив')]
+        : el('div', { class: 'muted small', text: 'К переносу в архив сейчас ничего не готово.' })),
+    el('p', { class: 'muted small', text: 'Отметить сценарий вручную (в терминале, в папке проекта; попросит набрать id сценария):' }),
+    command(`${ARCH_BIN} usecase verify <id> --manual --note "что и на чём проверено"`, 'команду ручной отметки'))
+}
+const DOC_VERDICT_RU = { current: 'актуален', superseded: 'заменён', obsolete: 'устарел' }
+const DOC_VERDICT_TONE = { current: 'ok', superseded: 'warn', obsolete: 'bad' }
+
+const ROUTES = { overview, tasks, waiting, roster, kit, backlog, setup, architecture, usecases }
 
 let badgeSeq = 0 // an older answer that arrives late must not overwrite a newer count
 
@@ -1593,7 +1679,7 @@ async function refreshBadge() {
   } catch { /* the badge is a convenience; the screens report real errors */ }
 }
 
-const TITLES = { overview: 'Обзор', tasks: 'Задачи', waiting: 'Ждёт вас', roster: 'Состав', kit: 'Скиллы и агенты', backlog: 'Бэклог мелочей', setup: 'Мастер настройки', architecture: 'Архитектура' }
+const TITLES = { overview: 'Обзор', tasks: 'Задачи', waiting: 'Ждёт вас', roster: 'Состав', kit: 'Скиллы и агенты', backlog: 'Бэклог мелочей', setup: 'Мастер настройки', architecture: 'Архитектура', usecases: 'Сценарии' }
 
 async function route() {
   const seq = ++routeSeq

@@ -9,6 +9,7 @@
 import fs from 'node:fs'
 import path from 'node:path'
 import * as arch from './arch-lib.mjs'
+import * as spec from './arch-spec.mjs'
 
 const HELP = `architecture pipeline — node arch.mjs <command>
 
@@ -38,12 +39,22 @@ const HELP = `architecture pipeline — node arch.mjs <command>
   assess --file <json>                       record an assessment {assessor, dimensions:[{name,score,evidence}]}
   dupes <glob>… [--min-tokens N] [--threshold 0.8]   candidate duplicated functions (names erased) — for judgement
   events [--tail N]                          the log of transitions
+
+ what the product does (docs/spec/<feature>.json — rules and use cases, written while its architecture is read)
+  spec check [<feature>]                     validate the specifications and render the readable .md beside each
+  spec status                                features, their use cases and which are verified
+  usecase verify <id>                        run the use case's test; a pass on committed code ticks it
+  usecase verify <id> --manual --note <text> OWNER, at a terminal: ticked by hand (what was checked, on what)
+  sources --file <json>                      record verdicts on documents {verdicts:[{path, hash, verdict, reason, features}]}
+  sources archive --list                     what an archive run would move, and why
+  sources archive                            OWNER, at a terminal: move obsolete and superseded documents to the archive
+  sources unarchive                          OWNER, at a terminal: move the last archive run back
 `
 
 // Flags are declared: a switch never swallows the argument after it, a flag that takes a value must have one,
 // and a flag nobody knows is an error rather than something silently ignored.
-const SWITCHES = new Set(['json', 'deny', 'help'])
-const VALUED = new Set(['config', 'base', 'file', 'kind', 'mode', 'author', 'adopt', 'reason', 'min-tokens', 'threshold', 'tail'])
+const SWITCHES = new Set(['json', 'deny', 'help', 'manual', 'list'])
+const VALUED = new Set(['config', 'base', 'file', 'kind', 'mode', 'author', 'adopt', 'reason', 'min-tokens', 'threshold', 'tail', 'note'])
 function parse(argv) {
   const pos = []
   const flags = {}
@@ -143,6 +154,28 @@ function main() {
     case 'integrate': return emit(arch.integrate(ctx, need(pos[0], 'task')))
     case 'rollback': return emit(arch.rollback(ctx, need(pos[0], 'task'), { reason: need(flags.reason, '--reason') }))
     case 'cleanup': return emit(arch.cleanup(ctx, need(pos[0], 'task')))
+    case 'spec': {
+      if (pos[0] === 'check' && pos.length <= 2) return emit(spec.specCheck(ctx, pos[1]))
+      if (pos[0] === 'status' && pos.length === 1) return emit(spec.specStatus(ctx))
+      throw new arch.ArchError('usage: spec check [<feature>] | spec status', 64)
+    }
+    case 'usecase': {
+      if (pos[0] !== 'verify' || pos.length !== 2) throw new arch.ArchError('usage: usecase verify <id> [--manual --note <text>]', 64)
+      const id = pos[1]
+      if (!flags.manual) return emit(spec.verifyUsecase(ctx, id))
+      const note = need(flags.note, '--note')
+      return emit(spec.verifyUsecase(ctx, id, { manual: true, note, owner: ownerGate(`Use case ${id} — verified by hand`, id, `  what was checked: ${note}`) }))
+    }
+    case 'sources': {
+      if (!pos.length) return emit(spec.setSourceVerdicts(ctx, readFileJson(need(flags.file, '--file'))))
+      if (pos[0] === 'unarchive' && pos.length === 1) return emit(spec.unarchiveSources(ctx, { owner: ownerGate('Moving the documents of the last archive run back to where they were', 'unarchive', `  archive: ${ctx.config.spec.archive_dir}/`) }))
+      if (pos[0] !== 'archive' || pos.length !== 1) throw new arch.ArchError('usage: sources --file <json> | sources archive [--list] | sources unarchive', 64)
+      const plan = spec.archiveCandidates(ctx)
+      if (flags.list) return emit(plan)
+      if (!plan.move.length) return emit({ moved: [], kept: plan.keep })
+      const shown = plan.move.map((d) => `  ${d.verdict.padEnd(10)} ${d.path}\n             ${d.reason}${d.replaced_by ? ` → ${d.replaced_by}` : ''}`).join('\n')
+      return emit(spec.archiveSources(ctx, { owner: ownerGate(`Moving ${plan.move.length} document(s) to ${plan.archive_dir}/ (nothing is deleted; a manifest there says where each came from)`, 'archive', shown) }))
+    }
     case 'restore': return emit(arch.restore(ctx, need(pos[0], 'task')))
     case 'block': return emit(arch.setBlocked(ctx, need(pos[0], 'task'), { reason: need(flags.reason, '--reason') }))
     case 'defer': return emit(arch.setBlocked(ctx, need(pos[0], 'task'), { reason: need(flags.reason, '--reason'), defer: true }))

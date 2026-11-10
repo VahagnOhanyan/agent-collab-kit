@@ -23,6 +23,9 @@ Honest boundary: the engine is a process with the owner's rights, like the journ
 | `pause [reason]` | `node $ARCH pause --reason "…"` — nothing new is handed out; work in flight stays at its stage |
 | `resume` | `node $ARCH resume` → continue §3 at whatever `next` says. Done stages are not repeated |
 | `report` | `node $ARCH report` — verified improvements (with their evidence), remaining work, metrics, assessment |
+| `spec [<feature>]` / "что проверено", "сценарии" | `node $ARCH spec status` — features, use cases and their ticks (`references/spec.md`). The owner sees the same in the panel: `collab ui` → «Сценарии»; progress of the run → «Архитектура» |
+| "проверь сценарий <id>" | `node $ARCH usecase verify <id>` (runs its test). By hand it is the owner's: give them `node $ARCH usecase verify <id> --manual --note "…"` (asks to type the id) |
+| "убери устаревшие документы" | `node $ARCH sources archive --list`, show it; the move is the owner's: `node $ARCH sources archive` (asks to type `archive`; nothing is deleted, `sources unarchive` brings it back) |
 
 Owner-only, at their own terminal (the engine refuses an agent's shell and asks for a word typed back): `node $ARCH approve <task>`, `node $ARCH unblock <task>` (or `unblock roadmap`), **a second `run` while one is open** (it is a new budget and lifts any hold), and `init --config <other file>` on a live pipeline. Give the owner the complete command line and say what it will ask them to type (the task id; `roadmap`; `run`; `config`); never work around it.
 
@@ -41,7 +44,8 @@ Read `references/audit.md` first. In short:
 3. **Every finding is checked against the code as it is now** before it is recorded `open`: a strong model (this is judgement), or the `adversarial-audit` skill for a batch — one agent per finding, tasked with refuting it. A finding the code no longer supports is `fixed` or `outdated`, not dropped: the roadmap must show what earlier work already closed.
 4. What no document names: `node $ARCH dupes '<glob>'…` for consolidation candidates (`references/consolidation.md`), and the project's own gates and ratchets for the rest. New findings get the same check as old ones.
 5. `node $ARCH findings --file <json>` — `{ findings: [{ id, title, kind, severity, status, source, source_ref, evidence: ["file:line"], note }], digested_sources: [{ path, hash }] }` with the `hash` that `audit` gave for that path in `source_hashes` — a document that changed after it was read is refused, not marked read. `open` without `evidence` is refused; use `unverified` (a task cannot be planned on it).
-6. Report to the owner: what earlier audits found, what is already done, what is outdated, what is new, and the baseline numbers. No code was changed.
+6. **Write down what you learned, in the same pass** — read `references/spec.md`. For each feature whose code you read: its specification (`docs/spec/<feature>.json`: rules of how it works now, each with its place in the code; use cases with their steps and expected result), validated and rendered with `node $ARCH spec check`; and a verdict on every document you read (`current` / `superseded` / `obsolete`, with the features it is about) with `node $ARCH sources --file <json>`. What is still true in an obsolete document goes into the spec before the verdict.
+7. Report to the owner: what earlier audits found, what is already done, what is outdated, what is new, the baseline numbers, which features now have a specification and how many of their use cases are verified, and which documents are ready for the archive (`node $ARCH sources archive --list`). No code was changed.
 
 ## §2 plan — the roadmap
 
@@ -57,7 +61,7 @@ Read `references/audit.md` first. In short:
 
 | `next` says | Do |
 |---|---|
-| `write_plan <task>` | Look at the whole area first (existing code, the audits and decisions behind the task's findings). Write the plan file: what moves where, what is removed, behaviour that must not change, the regression tests (existing or to add first), one deliberate break (mutation) for the riskiest invariant, what is out of scope. `node $ARCH plan <task> --file <plan.md> --author <vendor>/<model>` (who wrote the plan; a reviewer of the same vendor is refused) |
+| `write_plan <task>` | Read `read_first` if the action carries it (the feature's specification and the documents about it that are still worth reading) — then look at the whole area (existing code, the audits and decisions behind the task's findings). The plan names the rules and use cases of the specification the task touches; if behaviour or structure changes, the specification is updated in the task's own diff. Write the plan file: what moves where, what is removed, behaviour that must not change, the regression tests (existing or to add first), one deliberate break (mutation) for the riskiest invariant, what is out of scope. `node $ARCH plan <task> --file <plan.md> --author <vendor>/<model>` (who wrote the plan; a reviewer of the same vendor is refused) |
 | `review_plan <task>` | `node $ARCH review <task> --kind plan`. `changes_requested` → rewrite the plan for all findings, record, review again (bounded; then `blocked`) |
 | `await_approval <task>` | Tell the owner what waits and the command: `node $ARCH approve <task>`. Go on with other tasks; do not wait in a loop |
 | `start <task>` | `node $ARCH start <task> --author <vendor>/<model>` → the worktree. Project rules about worktrees (who may create them, clone hooks) come from `architecture.md`; if the project makes its own, create it that way and `--adopt <path>` |

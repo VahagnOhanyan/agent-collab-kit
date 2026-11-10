@@ -14,6 +14,7 @@ import path from 'node:path'
 import test from 'node:test'
 import { fileURLToPath } from 'node:url'
 import * as arch from '../architecture/arch-lib.mjs'
+import * as spec from '../architecture/arch-spec.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 const cli = path.join(here, '..', 'architecture', 'arch.mjs')
@@ -79,6 +80,7 @@ function repo({ config = {}, files = {} } = {}) {
     checks: { unit: { argv: ['node', 'check.js'] } }, default_checks: ['unit'],
     // A rehearsal: the stand-in reviewer is allowed here, and only because the config says so.
     review: { allow_stand_in: true },
+    spec: { runners: { unit: { argv: ['node', 'check.js'] } } },
     ...config
   }))
   const env = { ...process.env, ARCH_REVIEWER_BIN: bin, FAKE_QUEUE: path.join(aux, 'queue'), ARCH_REVIEWER_SESSIONS: path.join(aux, 'sessions') }
@@ -875,6 +877,132 @@ test('second-round fixes: the hold binds the commands that work, inputs are name
   const strict = r.put('strict.json', { base: 'main', checks: { unit: { argv: ['true'] } }, default_checks: ['unit'], review: { allow_same_vendor: 'false' } })
   assert.throws(() => arch.loadConfig({ config_path: strict }), /review\.allow_same_vendor must be true or false/)
   assert.equal(arch.filesOverlap(['src/A.js'], ['src/a.js']), true, 'one file on a file system that ignores case')
+})
+
+const SPEC = (over = {}) => ({
+  feature: 'alpha', title: 'Alpha feature', paths: ['src/a.js'],
+  rules: [{ id: 'alpha-R1', text: 'a is exported as a number', confirmed_by: 'code', evidence: ['src/a.js:1'] }, { id: 'alpha-R2', text: 'a is never negative', confirmed_by: 'none' }],
+  usecases: [
+    { id: 'alpha-UC1', title: 'reads a', steps: ['import a'], expected: 'a number', rules: ['alpha-R1'], test: { runner: 'unit', args: ['alpha'] } },
+    { id: 'alpha-UC2', title: 'sees a on the screen', steps: ['open the screen'], expected: 'the number is shown', rules: ['alpha-R1'] }
+  ],
+  ...over
+})
+
+test('a use case is ticked on evidence, and the tick goes stale with the code and with the use case', () => {
+  const r = repo()
+  const specFile = path.join(r.dir, 'docs/spec/alpha.json')
+  const write = (data) => {
+    fs.mkdirSync(path.dirname(specFile), { recursive: true })
+    fs.writeFileSync(specFile, JSON.stringify(data, null, 2))
+  }
+  const status = (id) => spec.specStatus(arch.open(r.dir)).features[0].usecases.find((u) => u.id === id)
+  write(SPEC({ usecases: [{ ...SPEC().usecases[0], rules: ['alpha-R9'] }] }))
+  assert.match(r.run('spec', 'check').out, /refers to rule 'alpha-R9'/)
+  write(SPEC({ rules: [{ id: 'alpha-R1', text: 't', confirmed_by: 'code', evidence: ['src/nope.js:1'] }], usecases: [] }))
+  assert.match(r.run('spec', 'check').out, /names a file that does not exist/)
+  write(SPEC({ rules: [SPEC().rules[0], SPEC().rules[0]] }))
+  assert.equal(r.run('spec', 'check').code, 64, 'a rule id is there once')
+  // A use case does not bring its own command: only a runner the owner configured, with plain arguments.
+  write(SPEC({ usecases: [{ ...SPEC().usecases[0], test: { argv: ['sh', '-c', 'echo ok'] } }] }))
+  assert.match(r.run('spec', 'check').out, /test\.runner must be one of the configured runners \(unit\)/)
+  write(SPEC({ usecases: [{ ...SPEC().usecases[0], test: { runner: 'unit', args: ['--anything; rm'] } }] }))
+  assert.match(r.run('spec', 'check').out, /plain names/)
+  // A requirement is not an observation: it says who decided it.
+  write(SPEC({ rules: [{ ...SPEC().rules[0], kind: 'required' }], usecases: [] }))
+  assert.match(r.run('spec', 'check').out, /is a requirement — name its source/)
+  write(SPEC())
+  assert.deepEqual(r.ok('spec', 'check'), [{ feature: 'alpha', rules: 2, usecases: 2, md: 'docs/spec/alpha.md' }])
+  const md = () => fs.readFileSync(path.join(r.dir, 'docs/spec/alpha.md'), 'utf8')
+  assert.match(md(), /\*\*alpha-R2\*\* — a is never negative\n {2}- не подтверждено/)
+  assert.match(md(), /\*\*Тест:\*\* `node check\.js alpha`/)
+  assert.match(md(), /\*\*Тест:\*\* нет — проверяется вручную/)
+
+  // The test passes on committed code: ticked. With the feature's code uncommitted: not a commit, not a tick.
+  assert.equal(status('alpha-UC1').status, 'none')
+  assert.equal(r.ok('usecase', 'verify', 'alpha-UC1').verified, true)
+  assert.equal(status('alpha-UC1').status, 'tested')
+  const rendered = md()
+  r.ok('spec', 'check')
+  assert.equal(md(), rendered, 'the document under git does not change because a tick did')
+  fs.writeFileSync(path.join(r.dir, 'src/a.js'), 'export const a = 2\n')
+  assert.equal(status('alpha-UC1').status, 'recheck', 'not committed yet is changed all the same')
+  const dirty = r.run('usecase', 'verify', 'alpha-UC1')
+  assert.equal(dirty.code, 65)
+  assert.match(dirty.out, /uncommitted changes/)
+  // The feature's code moves on: the tick says "check again" until the test is run on the new commit.
+  commit(r.dir, 'src/a.js', 'export const a = 2\n', 'alpha changes')
+  assert.equal(status('alpha-UC1').status, 'recheck')
+  assert.match(status('alpha-UC1').why, /code changed since: src\/a\.js/)
+  commit(r.dir, 'src/b.js', 'export const b = 9\n', 'another feature changes')
+  r.ok('usecase', 'verify', 'alpha-UC1')
+  assert.equal(status('alpha-UC1').status, 'tested')
+  commit(r.dir, 'src/b.js', 'export const b = 10\n', 'another feature changes again')
+  assert.equal(status('alpha-UC1').status, 'tested', 'code outside the feature does not untick it')
+  // The use case itself is rewritten: what was verified was the old one.
+  write(SPEC({ usecases: [{ ...SPEC().usecases[0], expected: 'a positive number' }, SPEC().usecases[1]] }))
+  assert.equal(status('alpha-UC1').status, 'recheck')
+  r.ok('usecase', 'verify', 'alpha-UC1')
+  // A red test takes the tick away.
+  fs.writeFileSync(path.join(r.dir, 'BROKEN'), '')
+  const red = r.ok('usecase', 'verify', 'alpha-UC1')
+  assert.equal(red.verified, false)
+  assert.equal(status('alpha-UC1').status, 'none')
+  assert.equal(status('alpha-UC1').last_failure.why, 'exit 1')
+  fs.rmSync(path.join(r.dir, 'BROKEN'))
+
+  // No test: only the owner can tick it, by hand, and it shows as such.
+  assert.equal(r.run('usecase', 'verify', 'alpha-UC2').code, 65)
+  assert.equal(r.run('usecase', 'verify', 'alpha-UC2', '--manual', '--note', 'looked').code, 77)
+  assert.throws(() => spec.verifyUsecase(arch.open(r.dir), 'alpha-UC2', { manual: true, note: 'x' }), /only by the owner/)
+  spec.verifyUsecase(arch.open(r.dir), 'alpha-UC2', { manual: true, note: 'iPhone, build 412', owner: true })
+  assert.equal(status('alpha-UC2').status, 'manual')
+  const totals = spec.specStatus(arch.open(r.dir)).totals
+  assert.deepEqual([totals.usecases, totals.tested, totals.manual, totals.none], [2, 0, 1, 1])
+})
+
+test('documents get a verdict for the version that was read; obsolete ones are moved by the owner, never deleted', () => {
+  const r = repo({ files: { 'docs/audit/AUDIT_2.md': '# second\n', 'docs/audit/AUDIT_3.md': '# third, still true\n' } })
+  const hashes = r.ok('audit').source_hashes
+  const v = (n, verdict, extra = {}) => ({ path: `docs/audit/AUDIT_${n}.md`, hash: hashes[`docs/audit/AUDIT_${n}.md`], verdict, ...extra })
+  assert.equal(r.run('sources', '--file', r.put('v.json', { verdicts: [v(1, 'obsolete')] })).code, 64, 'obsolete needs a reason')
+  assert.equal(r.run('sources', '--file', r.put('v.json', { verdicts: [{ ...v(1, 'obsolete', { reason: 'x' }), hash: 'older' }] })).code, 65)
+  r.ok('sources', '--file', r.put('v.json', { verdicts: [
+    v(1, 'obsolete', { reason: 'the router it describes was removed', features: ['alpha'] }),
+    v(2, 'superseded', { reason: 'rewritten', replaced_by: 'docs/audit/AUDIT_3.md' }),
+    v(3, 'current', { features: ['alpha'] })
+  ] }))
+  // One of them is edited after its verdict: that is a document nobody judged, and it stays.
+  fs.appendFileSync(path.join(r.dir, 'docs/audit/AUDIT_2.md'), 'a new paragraph\n')
+  const plan = r.ok('sources', 'archive', '--list')
+  assert.deepEqual(plan.move.map((d) => d.path), ['docs/audit/AUDIT_1.md'])
+  assert.deepEqual(plan.keep.map((d) => d.path), ['docs/audit/AUDIT_2.md'])
+  assert.equal(r.run('sources', 'archive').code, 77, 'an agent moves nothing')
+  assert.throws(() => spec.archiveSources(arch.open(r.dir), {}), /owner's decision/, 'and the function itself moves nothing without the owner')
+  assert.throws(() => spec.unarchiveSources(arch.open(r.dir), {}), /owner's decision/)
+  assert.ok(fs.existsSync(path.join(r.dir, 'docs/audit/AUDIT_1.md')))
+  const done = spec.archiveSources(arch.open(r.dir), { owner: true })
+  assert.deepEqual(done.moved.map((d) => d.to), ['docs-archive/docs/audit/AUDIT_1.md'])
+  assert.ok(!fs.existsSync(path.join(r.dir, 'docs/audit/AUDIT_1.md')))
+  assert.equal(fs.readFileSync(path.join(r.dir, 'docs-archive/docs/audit/AUDIT_1.md'), 'utf8'), '# audit one\nF1 duplicated rule\n', 'moved whole, not deleted')
+  assert.ok(fs.readdirSync(path.join(r.dir, 'docs-archive')).some((n) => n.startsWith('MANIFEST-')), 'and the archive says where it came from')
+  assert.ok(fs.existsSync(path.join(r.dir, 'docs/audit/AUDIT_2.md')))
+  assert.deepEqual(spec.archiveCandidates(arch.open(r.dir)).move, [], 'nothing is moved twice')
+  // And there is a way back, also the owner's.
+  assert.equal(r.run('sources', 'unarchive').code, 77)
+  assert.deepEqual(spec.unarchiveSources(arch.open(r.dir), { owner: true }).restored, ['docs/audit/AUDIT_1.md'])
+  assert.ok(fs.existsSync(path.join(r.dir, 'docs/audit/AUDIT_1.md')))
+  assert.deepEqual(spec.archiveCandidates(arch.open(r.dir)).move.map((d) => d.path), ['docs/audit/AUDIT_1.md'], 'back, and still judged obsolete')
+  // A verdict survives the next audit, and a task of the feature is pointed at what is still worth reading.
+  r.ok('audit')
+  assert.equal(r.state().sources['docs/audit/AUDIT_3.md'].verdict, 'current')
+  fs.mkdirSync(path.join(r.dir, 'docs/spec'), { recursive: true })
+  fs.writeFileSync(path.join(r.dir, 'docs/spec/alpha.json'), JSON.stringify(SPEC()))
+  r.ok('roadmap', '--file', r.put('roadmap.json', { author: 'anthropic/sonnet', tasks: [task('a', { feature: 'alpha' })] }))
+  r.queue('approved')
+  r.ok('review-roadmap')
+  r.ok('run')
+  assert.deepEqual(r.ok('next')[0].read_first, ['docs/spec/alpha.json', 'docs/audit/AUDIT_3.md'])
 })
 
 test('machine time is a budget of the run', () => {

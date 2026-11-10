@@ -13,7 +13,7 @@ import { listProjects } from '../collab/src/projects.mjs'
 import { unadaptedVendors } from '../collab/src/vendors.mjs'
 import { readKitFiles } from './kit-files.mjs'
 import { applySetup, detectSetup, previewSetup, revertSetup } from './setup-wizard.mjs'
-import { architectureView, eventsView, overviewView, rosterView, setupCheckView, tasksView, taskView, waitingView } from './views.mjs'
+import { architectureView, eventsView, overviewView, rosterView, setupCheckView, specView, tasksView, taskView, waitingView } from './views.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PUBLIC_ROOT = realpathSync(join(HERE, 'public'))
@@ -501,6 +501,7 @@ export async function startPanel({
 
       // The architecture pipeline keeps its own state beside the repository's git data, not in the journal: the
       // screen works for a project whose journal is not initialised, so it is answered before the journal is opened.
+      if (url.pathname === '/api/architecture/spec') return sendJson(res, 200, specView(cwdOf(where)), { ...options, headers: authHeaders })
       if (url.pathname === '/api/architecture') return sendJson(res, 200, architectureView(cwdOf(where)), { ...options, headers: authHeaders })
 
       let api

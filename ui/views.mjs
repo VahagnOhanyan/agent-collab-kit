@@ -5,6 +5,7 @@ import { existsSync, readFileSync } from 'node:fs'
 import { join } from 'node:path'
 
 import * as arch from '../architecture/arch-lib.mjs'
+import * as spec from '../architecture/arch-spec.mjs'
 import { standstillOf } from './standstill.mjs'
 import { classifyAction } from '../collab/src/policy.mjs'
 
@@ -168,6 +169,29 @@ export function rosterView(api) {
 export const eventsView = (api, limit) => api.events({ limit })
 
 export const setupCheckView = (api) => api.doctor()
+
+// What the product does, as far as it has been written down (architecture/arch-spec.mjs): features, their rules
+// and use cases, which use cases are verified and how, and what was decided about the project's documents.
+// Read-only like the screen below it; the tick of a use case is worked out here, on every read, from the record.
+export function specView(root) {
+  let ctx
+  try {
+    ctx = arch.open(root)
+  } catch (error) {
+    if (!(error instanceof arch.ArchError)) throw error
+    return { initialised: false, missing: error.code === 66, reason: error.message, root }
+  }
+  const status = spec.specStatus(ctx)
+  const archive = spec.archiveCandidates(ctx)
+  return {
+    initialised: true,
+    root: ctx.root,
+    // The spec files are not the pipeline's state: their own change must redraw the screen too.
+    stamp: `${ctx.state.updated_at}|${status.features.map((f) => `${f.feature}:${f.error ? 'x' : f.usecases.map((u) => u.status[0]).join('')}`).join('|')}`,
+    ...status,
+    archive: { dir: archive.archive_dir, ready: archive.move.length, held: archive.keep.length }
+  }
+}
 
 // The architecture pipeline of the project (architecture/arch-lib.mjs), as the owner follows it: where each task
 // stands, what waits for them, the measured numbers against the baseline, what the run has spent, the last

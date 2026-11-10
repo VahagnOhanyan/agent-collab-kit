@@ -55,6 +55,11 @@ export const DEFAULT_CONFIG = Object.freeze({
   sources: ['docs/**/*audit*.md', 'docs/**/*AUDIT*.md', 'docs/decisions/*.md', 'docs/adr/*.md'],
   // Numbers that say where the architecture stands: `argv` prints `name value` lines (or a single number).
   metrics: [],
+  // Where the specifications of the product's features are kept (arch-spec.mjs), and where documents judged
+  // obsolete are moved to when the owner says so.
+  // `runners` are the only commands a use case's test can be: the use case names one and gives it arguments (a
+  // test class, a file). The specification is written by an agent; what may be run to tick it is the owner's.
+  spec: { dir: 'docs/spec', archive_dir: 'docs-archive', runners: {} },
   checks: {},
   default_checks: [],
   post_integrate_checks: [],
@@ -255,6 +260,22 @@ export function loadConfig(state) {
   for (const [where, key] of [['review', 'significant_levels'], ['approval', 'risk_classes'], ['approval', 'levels']]) if (!Array.isArray(config[where][key]) || config[where][key].some((v) => typeof v !== 'string')) fail(`config ${where}.${key} must be a list of strings`, 64)
   for (const [name, def] of Object.entries(config.checks)) if (def.timeout_s !== undefined) whole(def.timeout_s, `check '${name}' timeout_s`, 1)
   if (typeof config.target_score !== 'number' || config.target_score < 0 || config.target_score > 10) fail('config target_score is a number from 0 to 10', 64)
+  for (const key of ['dir', 'archive_dir']) {
+    const p = config.spec[key]
+    if (typeof p !== 'string' || !p || p.startsWith('/') || p.split('/').some((part) => part === '..' || part === '.' || part === '')) fail(`config spec.${key} is a folder inside the repository, not ${JSON.stringify(p)}`, 64)
+  }
+  if (!isObject(config.spec.runners)) fail('config spec.runners is an object: name → { argv, cwd?, timeout_s?, require_output?, forbid_output? }', 64)
+  for (const [name, def] of Object.entries(config.spec.runners)) {
+    validateArgv(def?.argv, `spec runner '${name}'`)
+    for (const key of ['require_output', 'forbid_output']) {
+      if (def[key] === undefined) continue
+      try {
+        new RegExp(def[key], 'm')
+      } catch (e) {
+        fail(`config spec runner '${name}': ${key} is not a regular expression (${e.message})`, 64)
+      }
+    }
+  }
   if (typeof config.base !== 'string' || !config.base || config.base === 'HEAD') fail('config base must name a branch (not HEAD): it is where verified work is integrated', 64)
   for (const [name, def] of Object.entries(config.checks)) {
     for (const key of ['require_output', 'forbid_output']) {
@@ -398,7 +419,8 @@ export function scanSources(root, globs, known) {
     const hash = sha256(fs.readFileSync(path.join(root, rel)))
     const prev = known[rel]
     const status = !prev ? 'new' : prev.digested_hash === hash ? 'unchanged' : prev.digested_hash ? 'changed' : 'new'
-    seen[rel] = { hash, mtime: stat.mtime.toISOString(), bytes: stat.size, digested_hash: prev?.digested_hash || null, digested_at: prev?.digested_at || null, status }
+    // What was decided about the document (its verdict, the features it is about) stays with it across audits.
+    seen[rel] = { ...(prev || {}), hash, mtime: stat.mtime.toISOString(), bytes: stat.size, digested_hash: prev?.digested_hash || null, digested_at: prev?.digested_at || null, status }
   }
   for (const rel of Object.keys(known)) if (!seen[rel]) seen[rel] = { ...known[rel], status: 'removed' }
   return seen
@@ -521,6 +543,7 @@ export function validateRoadmap(tasks, { config, findings }) {
     if (!KINDS.includes(t.kind)) fail(`${at}: kind '${t.kind}' is not one of ${KINDS.join(', ')}`, 64)
     if (!LEVELS.includes(t.level)) fail(`${at}: level must be one of ${LEVELS.join(', ')}`, 64)
     if (!RISK_CLASSES.includes(t.risk_class || 'none')) fail(`${at}: risk_class must be one of ${RISK_CLASSES.join(', ')}`, 64)
+    if (t.feature !== undefined && !/^[a-z0-9][a-z0-9-]{0,47}$/.test(t.feature)) fail(`${at}: feature is the id of a specification (lower-case letters, digits and dashes)`, 64)
     // The files are what keeps two tasks from being changed at once, so a task without them cannot be scheduled.
     if (!Array.isArray(t.files) || !t.files.length) fail(`${at}: files (paths or globs the task may change) are required`, 64)
     // One spelling per path, or `src/a.js` and `./src/a.js` would be two files to the scheduler.
@@ -676,7 +699,13 @@ export function nextActions(ctx) {
     else if (rt.stage === 'checked') a(isSignificant(config, t) ? 'review_code' : 'integrate')
     else if (rt.stage === 'reviewed') a('integrate')
   }
-  for (const t of readyTasks(state, config)) actions.push({ action: 'write_plan', task: t.id, title: t.title, level: t.level, significant: isSignificant(config, t) })
+  for (const t of readyTasks(state, config)) {
+    // What was already written about this feature is read before anything is planned: its specification, and the
+    // documents that are about it and were not judged obsolete. Cheaper than finding it all out again.
+    const spec = t.feature && fs.existsSync(path.join(ctx.root, config.spec.dir, `${t.feature}.json`)) ? path.join(config.spec.dir, `${t.feature}.json`) : null
+    const documents = t.feature ? Object.entries(state.sources).filter(([, s]) => (s.features || []).includes(t.feature) && s.verdict !== 'obsolete' && s.status !== 'removed').map(([rel]) => rel) : []
+    actions.push({ action: 'write_plan', task: t.id, title: t.title, level: t.level, significant: isSignificant(config, t), ...(t.feature ? { feature: t.feature, read_first: [...(spec ? [spec] : []), ...documents] } : {}) })
+  }
   if (actions.length) return actions
   const stages = state.roadmap.tasks.map((t) => state.tasks[t.id].stage)
   if (!stages.every((s) => TERMINAL.has(s))) {

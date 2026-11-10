@@ -16,7 +16,8 @@ import { fileURLToPath } from 'node:url'
 import * as arch from '../../architecture/arch-lib.mjs'
 import { startPanel } from '../server.mjs'
 import { get, inertApi } from '../test-helpers.mjs'
-import { architectureView } from '../views.mjs'
+import * as spec from '../../architecture/arch-spec.mjs'
+import { architectureView, specView } from '../views.mjs'
 
 const TOKEN = '0123456789abcdef0123456789abcdef0123456789abcdef'
 const PUBLIC = join(dirname(fileURLToPath(import.meta.url)), '..', 'public')
@@ -39,7 +40,7 @@ function pipeline() {
   sh(dir, 'git', 'add', '-A')
   sh(dir, 'git', 'commit', '-q', '-m', 'init')
   const config = join(mkdtempSync(join(tmpdir(), 'arch-panel-cfg-')), 'architecture.json')
-  writeFileSync(config, JSON.stringify({ base: 'main', sources: [], metrics: [{ name: 'debt', argv: ['cat', 'debt.txt'] }], checks: { unit: { argv: ['true'] } }, default_checks: ['unit'] }))
+  writeFileSync(config, JSON.stringify({ base: 'main', sources: [], metrics: [{ name: 'debt', argv: ['cat', 'debt.txt'] }], checks: { unit: { argv: ['true'] } }, default_checks: ['unit'], spec: { runners: { unit: { argv: ['true'] } } } }))
   arch.init(dir, { configPath: config })
   arch.audit(arch.open(dir))
   arch.setFindings(arch.open(dir), { findings: [{ id: 'F1', title: '<img src=x onerror=alert(1)>', status: 'open', evidence: ['src/a.js:1'] }] })
@@ -109,6 +110,54 @@ test('the panel serves the progress read-only, behind the same token as everythi
   assert.notEqual((await get(panel, '/api/architecture')).status, 200, 'no token, no data')
   const post = await get(panel, '/api/architecture', { token: TOKEN, method: 'POST' })
   assert.equal(post.status, 405, 'the screen cannot change the pipeline')
+})
+
+test('the use-case screen: features, ticks worked out from the record, documents by verdict — read-only', async (t) => {
+  const dir = pipeline()
+  mkdirSync(join(dir, 'docs', 'spec'), { recursive: true })
+  writeFileSync(join(dir, 'docs', 'spec', 'alpha.json'), JSON.stringify({
+    feature: 'alpha', title: 'Alpha <script>', paths: ['src/a.js'],
+    rules: [{ id: 'alpha-R1', text: 'a is a number', confirmed_by: 'code', evidence: ['src/a.js:1'] }],
+    usecases: [
+      { id: 'alpha-UC1', title: 'reads a', steps: ['import a'], expected: 'a number', rules: ['alpha-R1'], test: { runner: 'unit', args: ['alpha'] } },
+      { id: 'alpha-UC2', title: 'sees a', steps: ['open the screen'], expected: 'shown' }
+    ]
+  }))
+  const before = specView(dir)
+  assert.deepEqual([before.totals.features, before.totals.usecases, before.totals.none], [1, 2, 2])
+  assert.equal(before.features[0].usecases[0].test, 'true alpha', 'the command shown is the owner\'s runner with the use case\'s arguments')
+  spec.verifyUsecase(arch.open(dir), 'alpha-UC1')
+  const stateDir = join(dir, '.git', 'architecture-pipeline')
+  const digestBefore = digest(stateDir)
+  const after = specView(dir)
+  assert.equal(digest(stateDir), digestBefore, 'reading the ticks writes nothing')
+  assert.notEqual(after.stamp, before.stamp, 'a new tick redraws the screen')
+  assert.deepEqual(after.features[0].usecases.map((u) => u.status), ['tested', 'none'])
+  assert.deepEqual(after.features[0].counts, { total: 2, tested: 1, manual: 0, recheck: 0, none: 1 })
+  // The code of the feature moves on: the same record now reads "check again", with nothing written.
+  writeFileSync(join(dir, 'src', 'a.js'), 'export const a = 2\n')
+  assert.equal(specView(dir).features[0].usecases[0].status, 'recheck')
+  // A specification that does not validate is shown as such, not dropped.
+  writeFileSync(join(dir, 'docs', 'spec', 'beta.json'), '{"feature":"beta"}')
+  assert.match(specView(dir).features.find((f) => f.feature === 'beta').error, /"title" is required/)
+
+  let panel
+  try {
+    panel = await startPanel({ token: TOKEN, apiFactory: inertApi, cwd: dir })
+  } catch (error) {
+    if (error?.code !== 'EPERM') throw error
+    return t.skip(`sandbox refused 127.0.0.1 listen: ${error.message}`)
+  }
+  t.after(() => panel.close())
+  const ok = await get(panel, '/api/architecture/spec', { token: TOKEN })
+  assert.equal(ok.status, 200, ok.text)
+  assert.equal(ok.json().features[0].title, 'Alpha <script>')
+  assert.notEqual((await get(panel, '/api/architecture/spec')).status, 200)
+  assert.equal((await get(panel, '/api/architecture/spec', { token: TOKEN, method: 'POST' })).status, 405, 'a tick is not set from the browser')
+  const html = readFileSync(join(PUBLIC, 'index.html'), 'utf8')
+  const script = readFileSync(join(PUBLIC, 'app.js'), 'utf8')
+  assert.match(html, /href="#\/usecases" data-route="usecases"/)
+  assert.match(script, /const ROUTES = \{[^}]*\busecases\b[^}]*\}/)
 })
 
 test('the screen is reachable: a menu entry, a route and a title', () => {

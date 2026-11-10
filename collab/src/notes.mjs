@@ -35,7 +35,7 @@ const DATA_CHECKS = Object.freeze({
 // The settings of the architecture pipeline (architecture/arch-lib.mjs, DEFAULT_CONFIG). Its `checks` and `metrics`
 // are commands the pipeline runs with the owner's rights on every task, which is why the file is installed here, by
 // the owner, and why every command must be a plain argv — a list of strings, never a shell line to be interpreted.
-const ARCHITECTURE_KEYS = Object.freeze(['base', 'mode', 'concurrency', 'target_score', 'sources', 'metrics', 'checks', 'default_checks', 'post_integrate_checks', 'worktree', 'review', 'budgets', 'limits', 'approval'])
+const ARCHITECTURE_KEYS = Object.freeze(['base', 'mode', 'concurrency', 'target_score', 'sources', 'metrics', 'spec', 'checks', 'default_checks', 'post_integrate_checks', 'worktree', 'review', 'budgets', 'limits', 'approval'])
 
 export function checkArchitectureJson(text) {
   let data
@@ -73,6 +73,17 @@ export function checkArchitectureJson(text) {
   }
   for (const list of ['default_checks', 'post_integrate_checks']) {
     for (const name of data[list] || []) if (!Object.hasOwn(checks, name)) refuse(`architecture.json "${list}" names the check "${name}", which "checks" does not define`, { field: list })
+  }
+  // The runners are what a use case's test may be run with: commands again, so argv again.
+  const runners = data.spec?.runners === undefined ? {} : data.spec.runners
+  if (!runners || typeof runners !== 'object' || Array.isArray(runners)) refuse('architecture.json "spec.runners" is an object: name → { argv, cwd?, timeout_s?, require_output?, forbid_output? }')
+  for (const [name, def] of Object.entries(runners)) {
+    if (!/^[a-z0-9][a-z0-9-]{0,40}$/.test(name)) refuse(`architecture.json runner name "${name}" is lower-case letters, digits and dashes`, { field: name })
+    argv(def?.argv, `spec runner "${name}"`)
+  }
+  for (const key of ['dir', 'archive_dir']) {
+    const value = data.spec?.[key]
+    if (value !== undefined && (typeof value !== 'string' || !value || value.startsWith('/') || value.split('/').includes('..'))) refuse(`architecture.json "spec.${key}" is a folder inside the repository`, { field: `spec.${key}` })
   }
   if (data.metrics !== undefined && !Array.isArray(data.metrics)) refuse('architecture.json "metrics" is a list of { name, argv }')
   for (const metric of data.metrics || []) {
