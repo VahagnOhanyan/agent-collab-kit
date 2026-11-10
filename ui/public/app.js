@@ -1455,7 +1455,125 @@ async function connectHint() {
 // ── routing ───────────────────────────────────────────────────────────────
 // The raw event feed is gone from the panel (01.10.2026): it repeated what the task pages say, with ids instead of
 // names. The events stay in the journal; `collab log` reads them in a terminal. An old #/events link opens the overview.
-const ROUTES = { overview, tasks, waiting, roster, kit, backlog, setup }
+// ── architecture pipeline: progress of the rehabilitation, redrawn as it moves ──────────────────────────────
+const ARCH_STAGE_RU = { pending: 'в очереди', planned: 'план написан', plan_reviewed: 'план одобрен ревью', in_progress: 'в работе', checked: 'проверки пройдены', reviewed: 'код одобрен ревью', done: 'влит', blocked: 'заблокирован', deferred: 'отложен', rolled_back: 'откачен' }
+const ARCH_STAGE_TONE = { done: 'ok', reviewed: 'ok', checked: 'info', plan_reviewed: 'info', planned: 'info', in_progress: 'warn', blocked: 'bad', rolled_back: 'bad' }
+const ARCH_ACTION_RU = {
+  audit: 'нужен аудит', plan_roadmap: 'нужна дорожная карта', review_roadmap: 'карта ждёт ревью', start_run: 'карта готова — прогон не открыт', paused: 'на паузе',
+  report_to_owner: 'ждёт вашего «продолжай» после пункта', budget_exhausted: 'бюджет прогона исчерпан — нужен новый прогон', write_plan: 'писать план', review_plan: 'ревью плана',
+  await_approval: 'ждёт вашего одобрения плана', start: 'создать рабочую копию', implement: 'реализация', repair: 'ремонт по находкам', check: 'запустить проверки', review_code: 'ревью кода',
+  integrate: 'влить в базовую ветку', wait: 'идёт операция', restore: 'восстановить рабочую копию', cleanup: 'убрать рабочую копию', stalled: 'остановка: оставшиеся пункты заблокированы',
+  final_audit: 'финальный аудит', replan: 'ниже цели — дополнить карту', complete: 'цель достигнута', unknown: 'не удалось определить'
+}
+const ARCH_EVENT_RU = { audit: 'аудит', findings: 'находки записаны', roadmap: 'карта записана', review: 'ревью', run: 'прогон открыт', plan: 'план записан', start: 'рабочая копия', check: 'проверки', integrate: 'интеграция', rollback: 'откат', blocked: 'блокировка', approved: 'одобрено владельцем', denied: 'отклонено владельцем', pause: 'пауза', resume: 'снята пауза', continue: 'продолжение', assess: 'оценка', cleanup: 'уборка', restore: 'восстановление', unblocked: 'разблокировано', discarded: 'результат отброшен', deferred: 'отложен', config: 'смена настроек' }
+const ARCH_RESULT_RU = { approved: 'одобрено', changes_requested: 'нужны правки', failed: 'сбой', passed: 'пройдены', done: 'влит', conflict: 'конфликт', checks_failed_after_rebase: 'проверки упали после rebase', change_differs_from_reviewed: 'изменение не то, что ревьюили' }
+const ARCH_RESULT_TONE = { approved: 'ok', passed: 'ok', done: 'ok', changes_requested: 'warn', failed: 'bad', conflict: 'bad', checks_failed_after_rebase: 'bad', change_differs_from_reviewed: 'warn' }
+const ARCH_REVIEW_OF_RU = { roadmap: 'карты', plan: 'плана', code: 'кода' }
+const archPill = (text, tone, title) => el('span', { class: `pill ${tone || ''}`, title: title || '', text })
+const archTile = (n, label, hot) => el('div', { class: `tile${hot ? ' hot' : ''}` }, el('div', { class: 'n', text: String(n) }), el('div', { class: 'l', text: label }))
+// The owner's commands are shown whole: what to run, where, and what it will ask to be typed back.
+const ARCH_BIN = 'node ~/.agent-collab-kit/current/architecture/arch.mjs'
+let archTimer = null
+let archStamp = null
+
+async function architecture() {
+  const data = await api('/api/architecture')
+  // Redrawn when the pipeline records something, not on a clock: the page asks every few seconds whether the
+  // state moved, and only then draws again — so reading a table is not interrupted by a redraw that changes nothing.
+  archStamp = data.stamp || null
+  clearInterval(archTimer)
+  archTimer = setInterval(async () => {
+    if (!location.hash.startsWith('#/architecture')) return clearInterval(archTimer)
+    if (document.hidden) return
+    try {
+      const fresh = await api('/api/architecture')
+      if ((fresh.stamp || null) !== archStamp) route()
+    } catch { /* the next tick tries again; a real failure shows on the next navigation */ }
+  }, 5000)
+
+  if (!data.initialised) {
+    return page('Архитектура', data.root,
+      data.missing
+        ? empty('Конвейер оздоровления архитектуры в этом проекте ещё не запускался. Он начинается с команды /architecture init в сессии ведущего агента.')
+        : el('div', { class: 'note bad' }, el('strong', { text: 'Состояние конвейера не читается' }), el('div', { text: data.reason })))
+  }
+
+  const tasks = data.tasks || []
+  const awaiting = tasks.filter((t) => t.awaiting_approval)
+  const blocked = tasks.filter((t) => t.stage === 'blocked')
+  const open = (data.findings.open || 0) + (data.findings.unverified || 0)
+  const worse = (data.metrics || []).filter((m) => m.better === false).length
+  const better = (data.metrics || []).filter((m) => m.better === true).length
+  const run = data.run
+
+  const fill = el('span', {})
+  fill.style.width = `${data.progress.total ? Math.round((data.progress.done / data.progress.total) * 100) : 0}%`
+
+  const waits = []
+  for (const t of awaiting) waits.push(el('div', {}, el('div', { text: `План пункта «${t.title}» ждёт вашего одобрения. В терминале, в папке проекта; команда попросит набрать ${t.id}:` }), command(`${ARCH_BIN} approve ${t.id}`, `команду одобрения ${t.id}`)))
+  for (const t of blocked) waits.push(el('div', {}, el('div', { text: `Пункт «${t.title}» заблокирован: ${t.blocked || 'причина не записана'}. Вернуть его в работу (попросит набрать ${t.id}):` }), command(`${ARCH_BIN} unblock ${t.id}`, `команду разблокировки ${t.id}`)))
+  if (run?.hold) waits.push(el('div', { text: `Прогон остановлен после пункта ${run.hold}: агент ждёт вашего «продолжай» в сессии.` }))
+  if (data.paused) waits.push(el('div', { text: `Конвейер на паузе${data.paused.reason ? `: ${data.paused.reason}` : ''}. Снять — «/architecture resume» в сессии.` }))
+  if ((data.next || []).some((a) => a.action === 'budget_exhausted')) waits.push(el('div', {}, el('div', { text: 'Бюджет прогона исчерпан. Новый прогон — новый бюджет; открыть его (попросит набрать run):' }), command(`${ARCH_BIN} run`, 'команду нового прогона')))
+
+  return page(
+    'Архитектура',
+    `${data.root} · режим ${data.mode === 'autonomous' ? 'автономный' : 'с остановками'}${run ? ` · прогон ${run.id}` : ' · прогон не открыт'}`,
+    waits.length ? el('div', { class: 'note warn' }, el('strong', { text: 'Ждёт вас' }), ...waits) : null,
+    el('div', { class: 'grid' },
+      archTile(`${data.progress.done} / ${data.progress.total}`, 'пунктов карты влито', false),
+      archTile(open, 'находок открыто или не проверено', false),
+      archTile(data.findings.fixed || 0, 'находок закрыто', false),
+      archTile(data.assessment.score === null ? '—' : data.assessment.score, `оценка из 10, цель ${data.assessment.target} (суждение, не измерение)`, false),
+      archTile(worse, 'метрик хуже базовой линии', worse > 0),
+      archTile(better, 'метрик лучше базовой линии', false)),
+    el('div', { class: 'card' },
+      el('strong', { text: `Карта v${data.roadmap.version}` }),
+      el('span', { class: 'muted', text: ` · ${data.roadmap.reviewed ? 'одобрена ревью' : 'НЕ одобрена ревью'}${data.roadmap.sent_back ? ` · возвращалась ${data.roadmap.sent_back} раз` : ''} · источников ${data.sources.total}${data.sources.unread ? `, не разобрано ${data.sources.unread}` : ''}` }),
+      el('div', { class: 'meter' }, fill),
+      el('div', { class: 'muted small', text: run
+        ? `Бюджет прогона: ревью ${run.reviews} из ${run.reviews_limit}, машинное время ${run.machine_minutes} из ${run.machine_minutes_limit} мин`
+        : 'Прогон не открыт: работа по пунктам начинается только по вашей команде.' })),
+
+    el('h2', { text: 'Что сейчас' }),
+    (data.next || []).length
+      ? dataTable(['Действие', 'Пункт', 'Пояснение'], data.next.map((a) => el('tr', {},
+        // The engine's own explanation is English and written for the agent; the owner gets the action in their
+        // language and the task's title, with the engine's words one hover away.
+        td(el('strong', { title: a.why || '', text: ARCH_ACTION_RU[a.action] || a.action }), 'nw'), td(el('span', { class: 'mono', text: a.task || '—' }), 'nw'), td(el('span', { class: 'muted', text: a.title || (a.blocked || a.findings || a.sources || a.metrics || []).join(', ') })))))
+      : empty('Нет действий.'),
+
+    el('h2', { text: 'Пункты дорожной карты' }),
+    tasks.length
+      ? dataTable(['Стадия', 'Пункт', 'Уровень', 'Проверки', 'Ревью', 'Заметка'], tasks.map((t) => el('tr', {},
+        td(archPill(t.rolled_back ? ARCH_STAGE_RU.rolled_back : ARCH_STAGE_RU[t.stage] || t.stage, ARCH_STAGE_TONE[t.stage], t.stage), 'nw'),
+        td([el('strong', { text: t.title }), el('div', { class: 'muted small mono', text: `${t.id} · ${t.kind}${(t.depends_on || []).length ? ` · после ${t.depends_on.join(', ')}` : ''}${t.integrated ? ` · влит ${t.integrated}` : ''}` })]),
+        td(el('span', { text: t.level }), 'nw'),
+        td(t.checks ? archPill(t.checks.passed ? 'пройдены' : `упали: ${t.checks.failed.join(', ')}`, t.checks.passed ? 'ok' : 'bad', `на коммите ${t.checks.head}, ${when(t.checks.at)}`) : el('span', { class: 'muted', text: '—' }), 'nw'),
+        td(t.review ? archPill(`${t.review.of === 'plan' ? 'план: ' : ''}${ARCH_RESULT_RU[t.review.verdict] || t.review.verdict}${t.review.stand_in ? ' (двойник)' : ''}`, ARCH_RESULT_TONE[t.review.verdict], `${t.review.model}, ${when(t.review.at)}`) : el('span', { class: 'muted', text: '—' }), 'nw'),
+        td(el('span', { class: 'muted small', text: [t.busy ? `идёт ${t.busy.op} с ${when(t.busy.since)}` : null, t.awaiting_approval ? 'ждёт вашего одобрения' : null, t.blocked, t.note, t.repair_cycles ? `кругов ремонта: ${t.repair_cycles}` : null].filter(Boolean).join(' · ') })))))
+      : empty('Дорожной карты ещё нет: она строится после аудита («/architecture plan»).'),
+
+    el('h2', { text: 'Метрики против базовой линии' }),
+    (data.metrics || []).length
+      ? [el('p', { class: 'muted small', text: `Базовая линия снята ${when(data.baseline_at)}, последнее измерение ${when(data.measured_at)}. Это измерения, а не оценка.` }),
+          dataTable(['Метрика', 'Было', 'Сейчас', 'Изменение'], data.metrics.map((m) => el('tr', {},
+            td(el('span', { class: 'mono', text: m.metric })), td(el('span', { text: m.before === null ? '—' : String(m.before) }), 'nw'), td(el('strong', { text: String(m.now) }), 'nw'),
+            td(m.delta === null || m.delta === 0 ? el('span', { class: 'muted', text: m.delta === 0 ? 'без изменений' : '—' }) : archPill(`${m.delta > 0 ? '+' : ''}${m.delta}${m.better ? ' лучше' : ' хуже'}`, m.better ? 'ok' : 'bad'), 'nw'))))]
+      : empty('Метрики появятся после первого аудита.'),
+
+    el('h2', { text: 'Последние события' }),
+    (data.events || []).length
+      ? dataTable(['Когда', 'Событие', 'Пункт', 'Итог'], data.events.map((e) => el('tr', {},
+        td(el('span', { class: 'muted', text: when(e.at, { seconds: true }) }), 'nw'),
+        td(el('span', { text: `${ARCH_EVENT_RU[e.event || e.command] || e.event || e.command}${e.event === 'review' && e.kind ? ` ${ARCH_REVIEW_OF_RU[e.kind] || e.kind}` : ''}` }), 'nw'),
+        td(el('span', { class: 'mono', text: e.task || '—' }), 'nw'),
+        td(e.result ? [archPill(`${e.event === 'check' && e.result === 'failed' ? 'упали' : ARCH_RESULT_RU[e.result] || e.result}${e.stand_in ? ' (двойник)' : ''}`, ARCH_RESULT_TONE[e.result]), e.model ? el('span', { class: 'muted small', text: ` ${e.model}` }) : null] : el('span', { class: 'muted small', text: e.reason || '' })))))
+      : empty('Событий пока нет.'),
+    el('p', { class: 'muted small', text: `Состояние записано ${when(data.updated_at, { seconds: true })}. Страница сама перерисовывается, когда конвейер записывает новый шаг (проверка раз в 5 секунд).` }))
+}
+
+const ROUTES = { overview, tasks, waiting, roster, kit, backlog, setup, architecture }
 
 let badgeSeq = 0 // an older answer that arrives late must not overwrite a newer count
 
@@ -1475,7 +1593,7 @@ async function refreshBadge() {
   } catch { /* the badge is a convenience; the screens report real errors */ }
 }
 
-const TITLES = { overview: 'Обзор', tasks: 'Задачи', waiting: 'Ждёт вас', roster: 'Состав', kit: 'Скиллы и агенты', backlog: 'Бэклог мелочей', setup: 'Мастер настройки' }
+const TITLES = { overview: 'Обзор', tasks: 'Задачи', waiting: 'Ждёт вас', roster: 'Состав', kit: 'Скиллы и агенты', backlog: 'Бэклог мелочей', setup: 'Мастер настройки', architecture: 'Архитектура' }
 
 async function route() {
   const seq = ++routeSeq

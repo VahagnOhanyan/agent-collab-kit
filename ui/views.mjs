@@ -1,6 +1,10 @@
 // Screen-shaped projections stay separate from HTTP so the same contract can
 // be tested without a listening socket.
 
+import { existsSync, readFileSync } from 'node:fs'
+import { join } from 'node:path'
+
+import * as arch from '../architecture/arch-lib.mjs'
 import { standstillOf } from './standstill.mjs'
 import { classifyAction } from '../collab/src/policy.mjs'
 
@@ -164,3 +168,72 @@ export function rosterView(api) {
 export const eventsView = (api, limit) => api.events({ limit })
 
 export const setupCheckView = (api) => api.doctor()
+
+// The architecture pipeline of the project (architecture/arch-lib.mjs), as the owner follows it: where each task
+// stands, what waits for them, the measured numbers against the baseline, what the run has spent, the last
+// transitions. Read from the pipeline's own state — which is not the journal, so this view takes a folder, not
+// the journal api — and only read: nothing here takes the pipeline's lock or writes a byte. `stamp` changes with
+// every recorded transition; the page polls for it and redraws when it moves.
+export function architectureView(root) {
+  let ctx
+  try {
+    ctx = arch.open(root)
+  } catch (error) {
+    if (!(error instanceof arch.ArchError)) throw error
+    // 66 is "not there" (no repository, no pipeline, no config, no base branch). Anything else is a pipeline
+    // that exists and cannot be read, and the owner should see why.
+    return { initialised: false, missing: error.code === 66, reason: error.message, root }
+  }
+  const { state, config } = ctx
+  const summary = arch.summary(ctx)
+  const eventsFile = join(ctx.stateDir, 'events.jsonl')
+  const lines = existsSync(eventsFile) ? readFileSync(eventsFile, 'utf8').split('\n').filter(Boolean) : []
+  const events = lines.slice(-30).reverse().map((line) => {
+    try {
+      const e = JSON.parse(line)
+      return { at: e.at, command: e.command, event: e.event || null, kind: e.kind || null, task: e.task || null, result: e.result || e.verdict || (e.passed === undefined ? null : e.passed ? 'passed' : 'failed'), model: e.model || null, stand_in: Boolean(e.stand_in), reason: e.reason || e.error || null }
+    } catch {
+      return null
+    }
+  }).filter(Boolean)
+  let next
+  try {
+    next = arch.nextActions(ctx)
+  } catch (error) {
+    next = [{ action: 'unknown', why: error.message }]
+  }
+  const done = summary.tasks.filter((t) => t.stage === 'done').length
+  return {
+    initialised: true,
+    root: ctx.root,
+    stamp: `${state.updated_at}|${lines.length}`,
+    updated_at: state.updated_at,
+    mode: summary.mode,
+    paused: state.paused,
+    run: state.run
+      ? { id: state.run.id, mode: state.run.mode, started_at: state.run.started_at, hold: state.run.hold?.task || null, reviews: state.run.reviews, reviews_limit: config.budgets.reviews_per_run, machine_minutes: Math.round((state.run.machine_ms || 0) / 60000), machine_minutes_limit: config.budgets.machine_minutes_per_run }
+      : null,
+    roadmap: { ...summary.roadmap, sent_back: state.roadmap_rejections || 0 },
+    progress: { done, total: summary.tasks.length },
+    stages: summary.stages,
+    tasks: summary.tasks.map((t) => {
+      const rt = state.tasks[t.id]
+      return {
+        ...t,
+        busy: t.busy ? { op: t.busy.op, since: t.busy.since } : null,
+        checks: rt.checks ? { passed: rt.checks.passed, at: rt.checks.at, head: rt.checks.head.slice(0, 10), failed: rt.checks.results.filter((r) => !r.ok).map((r) => r.name) } : null,
+        review: rt.review ? { verdict: rt.review.verdict, model: rt.review.model, stand_in: Boolean(rt.review.stand_in), at: rt.review.at } : rt.plan_review ? { verdict: rt.plan_review.verdict, model: rt.plan_review.model, stand_in: Boolean(rt.plan_review.stand_in), at: rt.plan_review.at, of: 'plan' } : null,
+        integrated: rt.integration?.post ? rt.integration.post.slice(0, 10) : null,
+        rolled_back: Boolean(rt.integration?.rolled_back)
+      }
+    }),
+    findings: summary.findings,
+    sources: { total: summary.sources, unread: Object.values(state.sources).filter((s) => s.status === 'new' || s.status === 'changed').length },
+    metrics: arch.metricDeltas(state),
+    baseline_at: state.baseline?.at || null,
+    measured_at: state.metrics?.at || null,
+    assessment: state.assessment ? { score: state.assessment.score, target: config.target_score, at: state.assessment.at, assessor: state.assessment.assessor } : { score: null, target: config.target_score },
+    next,
+    events
+  }
+}
