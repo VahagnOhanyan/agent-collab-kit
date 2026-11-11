@@ -732,6 +732,33 @@ test('a command does not outlive the engine that started it', async () => {
   assert.ok(await until(() => dead(pid)), 'the grandchild was killed once its engine was gone')
 })
 
+test('a blocked task given up — its worktree removed — is deferred, and its replacement over the same files becomes ready', () => {
+  const r = repo()
+  running(r, [task('a', { level: 'L1' }), task('b', { level: 'L1', files: ['src/a.js'] })])
+  r.ok('plan', 'a', '--file', r.put('p.md', PLAN))
+  const wt = r.ok('start', 'a').worktree
+  commit(wt, 'src/a.js', 'export const a = 10\n')
+  r.ok('block', 'a', '--reason', 'the shape is wrong')
+  assert.ok(!actions(r).includes('write_plan:b'), 'a blocked task with a worktree holds its files')
+  assert.equal(r.run('defer', 'a', '--reason', 'split').code, 65, 'not while the worktree is there')
+  sh(r.dir, 'git', 'worktree', 'remove', '--force', wt)
+  assert.equal(r.ok('defer', 'a', '--reason', 'split into b').stage, 'deferred')
+  const rt = r.state().tasks.a
+  assert.ok(rt.worktree.abandoned, 'the record of the worktree stays, marked abandoned')
+  assert.equal(rt.blocked.from, 'in_progress')
+  assert.deepEqual(actions(r), ['write_plan:b'], 'the files are released; nothing asks to restore the abandoned worktree')
+})
+
+test('a task in work whose worktree is gone is not deferred: it is restored or blocked first', () => {
+  const r = repo()
+  running(r, [task('a', { level: 'L1' })])
+  r.ok('plan', 'a', '--file', r.put('p.md', PLAN))
+  const wt = r.ok('start', 'a').worktree
+  fs.rmSync(wt, { recursive: true, force: true })
+  assert.equal(r.run('defer', 'a', '--reason', 'no').code, 65)
+  assert.equal(r.state().tasks.a.stage, 'in_progress')
+})
+
 test('a worktree somebody removed is made again from the branch, with what was checked still standing', () => {
   const r = repo()
   running(r, [task('a', { level: 'L1' })])

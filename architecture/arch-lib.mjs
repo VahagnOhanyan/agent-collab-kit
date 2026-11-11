@@ -812,10 +812,15 @@ export function setBlocked(ctx, id, { reason, defer = false }) {
     const rt = state.tasks[id]
     requireIdle(rt, id)
     if (TERMINAL.has(rt.stage)) fail(`task ${id} is already ${rt.stage}`, 65)
-    if (defer && rt.worktree) fail(`task ${id} has a worktree — block it instead, or finish it`, 65)
+    // A task with a worktree holds its files, so it cannot simply be set aside — except the one that is given up:
+    // blocked, and its worktree already removed by hand. Deferring that one releases its files to a replacement;
+    // the record of the worktree and its branch stays, marked abandoned.
+    const abandoning = defer && rt.worktree && rt.stage === 'blocked' && !fs.existsSync(rt.worktree.path)
+    if (defer && rt.worktree && !abandoning) fail(`task ${id} has a worktree — block it instead, or finish it (a blocked task whose worktree has been removed can be deferred)`, 65)
+    if (abandoning) rt.worktree.abandoned = nowIso()
     rt.blocked = { from: rt.stage === 'blocked' ? rt.blocked.from : rt.stage, reason, at: nowIso() }
     rt.stage = defer ? 'deferred' : 'blocked'
-    log({ event: rt.stage, task: id, reason })
+    log({ event: rt.stage, task: id, reason, ...(abandoning ? { abandoned: { worktree: rt.worktree.path, branch: rt.worktree.branch } } : {}) })
     return { task: id, stage: rt.stage }
   })
 }
