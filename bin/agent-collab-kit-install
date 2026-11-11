@@ -112,6 +112,7 @@ const REQUIRED_PATHS = Object.freeze([
   'hooks/post-edit.mjs',
   'hooks/session-start.mjs',
   'hooks/context-watch.mjs',
+  'hooks/idle-watch.mjs',
   'hooks/lib/paths.mjs',
   'hooks/lib/plan-gate.mjs',
   'hooks/lib/project.mjs',
@@ -2265,7 +2266,11 @@ const CLAUDE_HOOKS = Object.freeze([
   // Context watch: once the model's context window passes a threshold, the model is asked to offer the owner
   // a handoff. Two events — a chat turn and a long autonomous run of tools — one module.
   { name: 'context-watch', event: 'UserPromptSubmit', timeout: 10 },
-  { name: 'context-watch', event: 'PostToolUse', matcher: '.*', timeout: 10 }
+  { name: 'context-watch', event: 'PostToolUse', matcher: '.*', timeout: 10 },
+  // Idle watch: after a background launch the lead is reminded to put the free agents to work; a turn with a
+  // launch and no "occupancy" section in its last answer is not let to end (once). One module, two events.
+  { name: 'idle-watch', event: 'PostToolUse', matcher: 'Bash|Agent|Task', timeout: 10 },
+  { name: 'idle-watch', event: 'Stop', timeout: 10 }
 ])
 
 const claudeHookCommand = (nodePath, currentPath, name = 'model-guard') => hookCommand(nodePath, currentPath, name)
@@ -2337,14 +2342,14 @@ function planClaudeHooks(ctx, available, { cleanOnly = false } = {}) {
 function applyClaudeHooks(ctx, plan, journal, changes) {
   if (plan.skipped) return
   for (const file of plan.files) {
-    if (applyJsonHooks(file, journal)) changes.push(`claude: model-guard, plan-gate, claim-guard, stash-guard, push-gate, post-edit, session-start and context-watch hooks in ${file.file} — a new session picks them up`)
+    if (applyJsonHooks(file, journal)) changes.push(`claude: model-guard, plan-gate, claim-guard, stash-guard, push-gate, post-edit, session-start, context-watch and idle-watch hooks in ${file.file} — a new session picks them up`)
   }
 }
 
 function summarizeClaudeHooks(ctx, plan) {
   if (plan.skipped) return null
   const changed = plan.files.filter((f) => f.changed).map((f) => f.file)
-  return changed.length ? `claude: add the model-guard, plan-gate, claim-guard, stash-guard, push-gate, post-edit, session-start and context-watch hooks to ${changed.join(', ')}` : null
+  return changed.length ? `claude: add the model-guard, plan-gate, claim-guard, stash-guard, push-gate, post-edit, session-start, context-watch and idle-watch hooks to ${changed.join(', ')}` : null
 }
 
 function planCodexHooks(ctx) {
