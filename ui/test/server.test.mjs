@@ -218,6 +218,21 @@ test('M8 GET routes leave the journal byte-for-byte unchanged', async (t) => {
   assert.equal(digest(sbx.stateDir), before)
 })
 
+test('/api/tasks narrows to one stream, "none" is the tasks outside every stream, and each task carries its stream', async (t) => {
+  const sbx = sandbox()
+  t.after(sbx.cleanup)
+  const writer = createApi({ agentId: 'claude', roots: sbx.roots, configDir: sbx.configDir })
+  await writer.createTask({ title: 'Old work', action: 'edit a file' })
+  await writer.createTask({ title: 'New app work', action: 'edit a file', stream: 'new-app' })
+  const factory = () => createApi({ agentId: 'claude', roots: sbx.roots, configDir: sbx.configDir, readOnly: true })
+  const started = await panel(t, { apiFactory: factory, cwd: sbx.root, registryDir: sbx.options.registryDir })
+  if (!started) return
+  const list = async (query) => JSON.parse((await get(started, `/api/tasks${query}`, { token: TOKEN })).text).map((task) => [task.title, task.stream]).sort()
+  assert.deepEqual(await list(''), [['New app work', 'new-app'], ['Old work', null]], 'the panel filters on the page, so the plain list carries the stream')
+  assert.deepEqual(await list('?stream=new-app'), [['New app work', 'new-app']])
+  assert.deepEqual(await list('?stream=none'), [['Old work', null]])
+})
+
 test('missing, empty, corrupt and half-written journals return structured responses', async (t) => {
   const missing = await panel(t, { apiFactory: () => { throw new CollabError('NOT_INITIALIZED', 'no journal') }, cwd: '/tmp/my-app' })
   if (!missing) return

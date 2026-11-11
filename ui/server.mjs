@@ -521,7 +521,8 @@ export async function startPanel({
         const filters = {
           ...(open === '1' ? { open: true } : open === '0' ? { open: false } : {}),
           ...(url.searchParams.get('status') ? { status: url.searchParams.get('status') } : {}),
-          ...(url.searchParams.get('owner') ? { owner: url.searchParams.get('owner') } : {})
+          ...(url.searchParams.get('owner') ? { owner: url.searchParams.get('owner') } : {}),
+          ...(url.searchParams.get('stream') ? { stream: url.searchParams.get('stream') } : {})
         }
         return sendJson(res, 200, await tasksView(api, filters), { ...options, headers: authHeaders })
       }

@@ -106,11 +106,32 @@ export function getTask(ctx, id) {
   return project(ctx, task)
 }
 
-export function listTasks(ctx, { status = null, owner = null, role = null, open = null, limit = 0 } = {}) {
+// A stream is a short label that says which line of work a task belongs to, so one journal can be read one line at
+// a time (a rewrite beside the code it replaces, say). It is a free label — the kit knows no project's streams — but a
+// narrow one: it becomes a URL parameter, a CLI argument and a chip in the panel. `none` is the filter's word for "no
+// stream", so it cannot be a stream's name.
+const STREAM = /^[a-z0-9][a-z0-9-]{0,31}$/
+export const NO_STREAM = 'none'
+function streamOf(value) {
+  if (value === null || value === undefined || value === '') return null
+  if (typeof value !== 'string' || !STREAM.test(value) || value === NO_STREAM) {
+    throw new CollabError(
+      CODES.INVALID_INPUT,
+      `a stream is a short label of lowercase latin letters, digits and hyphens (at most 32, not "${NO_STREAM}"); got ${JSON.stringify(value)}`,
+      { stream: value }
+    )
+  }
+  return value
+}
+
+export function listTasks(ctx, { status = null, owner = null, role = null, open = null, stream = null, limit = 0 } = {}) {
   const statuses = status ? (Array.isArray(status) ? status : [status]) : null
+  const wanted = stream === NO_STREAM ? NO_STREAM : streamOf(stream)
   return ctx.store
     .list('tasks', {
       filter: (t) => {
+        if (wanted === NO_STREAM && t.stream) return false
+        if (wanted && wanted !== NO_STREAM && t.stream !== wanted) return false
         if (statuses && !statuses.includes(t.status)) return false
         if (owner && t.owner !== owner) return false
         if (role && t.role !== role) return false
@@ -140,10 +161,11 @@ function parentTaskOf(tx, ctx, named) {
 }
 
 export function createTask(ctx, input) {
-  const { title, description = '', role = null, priority = 'p2', needs_review = true, action = null, action_kind = null, files = [], depends_on = [], spec = null, parent_task = null } = input
+  const { title, description = '', role = null, priority = 'p2', needs_review = true, action = null, action_kind = null, files = [], depends_on = [], spec = null, parent_task = null, stream = null } = input
   if (!title || title.length < 3) {
     throw new CollabError(CODES.INVALID_INPUT, 'a task needs a title that says what is to be done')
   }
+  const namedStream = streamOf(stream)
   assertFilesOnly(ctx, normalisePaths(files), 'create_task files')
   if (role) {
     ctx.registry.role(role)
@@ -179,10 +201,14 @@ export function createTask(ctx, input) {
   }
 
   return ctx.store.transact(async (tx) => {
+    const parent = parentTaskOf(tx, ctx, parent_task)
     const task = tx.create('tasks', {
       title,
       description,
-      parent_task: parentTaskOf(tx, ctx, parent_task),
+      parent_task: parent,
+      // A task created within another belongs to the same line of work unless it says otherwise: a child that had
+      // to repeat the label would be the one that forgets it and drops out of the filtered list.
+      stream: namedStream ?? (parent ? tx.get('tasks', parent)?.stream ?? null : null),
       status: TASK_STATUS.CREATED,
       priority,
       role,
@@ -407,6 +433,8 @@ export function updateTask(ctx, { task_id, status = null, expected_version, note
     // that reason — and because a field the MCP layer does not validate must be
     // normalised before it reaches the disk, or it silently stores nonsense.
     if (patch.spec !== undefined) fields.spec = normaliseSpec(ctx.config, patch.spec, task.spec)
+    // An empty string takes the task out of its stream; a malformed label is refused, not stored.
+    if (patch.stream !== undefined) fields.stream = streamOf(patch.stream)
     let admission = null
     if (status && status !== task.status) {
       const pendingApproval =

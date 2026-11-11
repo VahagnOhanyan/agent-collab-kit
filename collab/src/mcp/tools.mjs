@@ -43,6 +43,8 @@ const TASK_STATUSES = [
 ]
 
 const LEVELS = ['L0', 'L1', 'L2', 'L3']
+const STREAM_HELP =
+  'The line of work this task belongs to, as a short label (lowercase latin letters, digits, hyphens), so the journal can be listed one line of work at a time.'
 
 // Mirror domain/spec.mjs UX_IMPACT and UX_DOMAINS; kept identical by
 // test/ux-guard.test.mjs, not by an import.
@@ -244,6 +246,7 @@ export const TOOLS = [
         files: arr('Files this work will touch — files, not directories: a directory is refused, it would lock every file under it for every other agent. A file that does not exist yet can be named.', { type: 'string' }),
         depends_on: arr('Task ids this one waits for.', { type: 'string' }),
         parent_task: str('The task this one is created within. Omit it and, if you hold exactly one task right now, that one becomes the parent; with several held there is no guess.'),
+        stream: str(STREAM_HELP + ' Omit it and the task takes its parent task\'s stream, if it has a parent.'),
         spec: SPEC
       },
       ['title']
@@ -267,6 +270,7 @@ export const TOOLS = [
       status: str('One status to filter by.', { enum: TASK_STATUSES }),
       owner: str('Only tasks held by this agent.'),
       role: str('Only tasks requiring this role.'),
+      stream: str('Only tasks of this stream; "none" for tasks that belong to no stream.'),
       open: bool('True for unfinished work only, false for finished only.'),
       limit: int('Maximum returned.')
     }),
@@ -330,6 +334,7 @@ export const TOOLS = [
           worktree: str('Absolute path of the working copy this task is bound to (normally set by `collab worktree add`).'),
           git_base: str('The commit this task starts fixing from.'),
           audit_base: str('The commit its audit findings were made against. When it differs from git_base, claim_files needs spec.delta_checked_at first.'),
+          stream: str(STREAM_HELP + ' An empty string takes the task out of its stream.'),
           spec: SPEC
         })
       },

@@ -333,7 +333,19 @@ async function tasks(param) {
   const status = params.get('status') || ''
   // Every task is read once; the filter — open, all, or one status (the same chips as on the overview) — is applied
   // here, so each chip can say how many it holds.
-  const everything = await api('/api/tasks')
+  // A stream is the line of work a task belongs to. It narrows the list BEFORE the status chips count, so the chips
+  // describe the line of work on the screen; `none` is the tasks that belong to no stream.
+  const stream = params.get('stream') || ''
+  const journal = await api('/api/tasks')
+  const streams = [...new Set(journal.map((t) => t.stream).filter(Boolean))].sort()
+  const everything = stream === 'none' ? journal.filter((t) => !t.stream) : stream ? journal.filter((t) => t.stream === stream) : journal
+  // Every link on this screen keeps the other filter: choosing a status does not drop the stream, and back.
+  const tasksHref = (next) => {
+    const query = new URLSearchParams()
+    const merged = { stream, status, all: all ? '1' : '', ...next }
+    for (const key of ['stream', 'status', 'all']) if (merged[key]) query.set(key, merged[key])
+    return `#/tasks${query.size ? `?${query}` : ''}`
+  }
   const isOpen = (t) => !TERMINAL.has(t.status)
   const shown = status ? everything.filter((t) => t.status === status) : all ? everything : everything.filter(isOpen)
   // A task created within another sits under it, indented, when both are on the screen; one whose parent is filtered
@@ -357,9 +369,17 @@ async function tasks(param) {
   for (const t of everything) counts[t.status] = (counts[t.status] || 0) + 1
   const chip = (href, text, on, tone = '') => el('a', { class: `pill ${tone}${on ? ' on' : ''}`, href, 'aria-current': on ? 'true' : undefined, text })
   const toggle = el('div', { class: 'chips filters', role: 'navigation', 'aria-label': 'Фильтр задач по статусу' },
-    chip('#/tasks', `открытые ${everything.filter(isOpen).length}`, !all && !status),
-    chip('#/tasks?all=1', `все ${everything.length}`, all && !status),
-    ...Object.entries(counts).map(([k, v]) => chip(`#/tasks?status=${encodeURIComponent(k)}`, `${statusText(k)} ${v}`, status === k, STATUS_TONE[k] || '')))
+    chip(tasksHref({ status: '', all: '' }), `открытые ${everything.filter(isOpen).length}`, !all && !status),
+    chip(tasksHref({ status: '', all: '1' }), `все ${everything.length}`, all && !status),
+    ...Object.entries(counts).map(([k, v]) => chip(tasksHref({ status: k, all: '' }), `${statusText(k)} ${v}`, status === k, STATUS_TONE[k] || '')))
+  // Shown only when the journal has a stream at all: a filter with one choice is noise.
+  const streamToggle = streams.length
+    ? el('div', { class: 'chips filters', role: 'navigation', 'aria-label': 'Фильтр задач по потоку' },
+      el('span', { class: 'muted', text: 'Поток' }),
+      chip(tasksHref({ stream: '' }), `все ${journal.length}`, !stream),
+      ...streams.map((name) => chip(tasksHref({ stream: name }), `${name} ${journal.filter((t) => t.stream === name).length}`, stream === name)),
+      chip(tasksHref({ stream: 'none' }), `без потока ${journal.filter((t) => !t.stream).length}`, stream === 'none'))
+    : null
   // A long list is searched, not scrolled: id, title, owner and the status word
   // (raw or Russian) are all matched.
   // "Not started" and "in work" only repeat the status and the owner beside them; the line under the title is kept
@@ -385,11 +405,11 @@ async function tasks(param) {
       owner: t.owner || '',
       titleKey: t.title || '',
       changed: Number.isNaN(changed) ? null : changed,
-      text: `${t.id} ${t.title} ${t.owner || ''} ${t.working_model?.model || ''} ${t.status} ${statusText(t.status)} ${t.standstill ? `${STANDSTILL_RU[t.standstill.code] || ''} ${t.standstill.detail}` : ''}`.toLowerCase(),
+      text: `${t.id} ${t.title} ${t.owner || ''} ${t.stream || ''} ${t.working_model?.model || ''} ${t.status} ${statusText(t.status)} ${t.standstill ? `${STANDSTILL_RU[t.standstill.code] || ''} ${t.standstill.detail}` : ''}`.toLowerCase(),
       node: linkRow(`#/tasks/${encodeURIComponent(t.id)}`, [
         // The whole cell is the box's label: a click a little beside the box ticks it rather than opening the task.
         canWrite ? td(box ? el('label', { class: 'checkcell' }, box) : null, 'nw check') : null,
-        td([pill(t.status), t.closed_by_owner ? [' ', el('span', { class: 'pill warn', title: ownerClosedNote(t.closed_by_owner), text: 'владельцем' })] : null], 'nw'),
+        td([pill(t.status), t.closed_by_owner ? [' ', el('span', { class: 'pill warn', title: ownerClosedNote(t.closed_by_owner), text: 'владельцем' })] : null, t.stream ? [' ', el('span', { class: 'pill', title: 'Поток', text: t.stream })] : null], 'nw'),
         td([depthOf.get(t.id) ? el('span', { class: `muted tree-${Math.min(depthOf.get(t.id), 6)}`, text: '↳ ' }) : null,
           el('a', { href: `#/tasks/${encodeURIComponent(t.id)}`, text: t.title }),
           t.parent_task && !depthOf.get(t.id) ? el('div', { class: 'muted small' }, 'в рамках ', el('a', { href: `#/tasks/${encodeURIComponent(t.parent_task)}`, class: 'mono', text: t.parent_task })) : null,
@@ -520,7 +540,7 @@ async function tasks(param) {
       el('label', { class: 'filter' }, el('span', { class: 'muted', text: 'с' }), dateFrom),
       el('label', { class: 'filter' }, el('span', { class: 'muted', text: 'по' }), dateTo)),
     count)
-  return page('Задачи', status ? `Задачи со статусом «${statusText(status)}»` : all ? 'Все задачи' : 'Открытые задачи', toggle, filters,
+  return page('Задачи', status ? `Задачи со статусом «${statusText(status)}»` : all ? 'Все задачи' : 'Открытые задачи', streamToggle, toggle, filters,
     bar, formBox, table, none)
 }
 

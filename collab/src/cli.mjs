@@ -809,12 +809,12 @@ const COMMANDS = {
   },
 
   async tasks(api, { flags }) {
-    const list = await api.listTasks({ open: flags.all ? null : true, status: flags.status, owner: flags.owner })
+    const list = await api.listTasks({ open: flags.all ? null : true, status: flags.status, owner: flags.owner, stream: typeof flags.stream === 'string' ? flags.stream : null })
     if (!list.length) return out(dim('no tasks'))
     for (const t of list) {
       out(
         `${t.id}  ${paint(t.status).padEnd(20)} ${t.title}`,
-        dim(`   owner=${t.owner || '—'} role=${t.role || '—'} class=${t.action_class}${t.lease_expired ? ' LEASE EXPIRED' : ''}`)
+        dim(`   owner=${t.owner || '—'} role=${t.role || '—'} class=${t.action_class}${t.stream ? ` stream=${t.stream}` : ''}${t.lease_expired ? ' LEASE EXPIRED' : ''}`)
       )
     }
   },
@@ -836,6 +836,7 @@ const COMMANDS = {
       `files        ${(task.files || []).join(', ') || '—'}`,
       `may go to    ${task.allowed_next.join(', ') || '—'}`
     )
+    if (task.stream) out(`stream       ${task.stream}`)
     if (task.blocked_reason) out(`${C.red}blocked${C.off}      ${task.blocked_reason}`)
     if (task.waiting_on) out(`${C.yellow}waiting on${C.off}   ${task.waiting_on.kind} ${task.waiting_on.ref}`)
 
@@ -1397,7 +1398,7 @@ const COMMANDS = {
       '  project [--json]       journal root, worktree, registry project and config source for this directory',
       '  ui [--port N] [--project <id>] [--no-open]  open the local read-only panel',
       '  status                 who is doing what, what is waiting, what the tree looks like',
-      '  tasks [--all]          list tasks',
+      '  tasks [--all] [--stream <name|none>]  list tasks; --stream narrows to one line of work, "none" to tasks outside any',
       '  task <id>              one task with its reviews and messages',
       '  task accept <id> --reason "…"  complete a task whose review gate is stuck (changes_requested, sent back to work, parked) on the owner\'s word; recorded as owner_decision; owner only',
       '  task accept <id>="…" <id>="…"…  the same for several tasks, each with its own reason (--reason for an id without one); confirmed by typing how many',
