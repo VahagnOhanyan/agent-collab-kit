@@ -11,8 +11,26 @@ import { classifyAction } from '../collab/src/policy.mjs'
 
 const LIVE_DECISIONS = new Set(['open', 'disputed', 'escalated'])
 
-export async function overviewView(api) {
-  const status = await api.status()
+// The stream filter of the five stream tabs (overview, tasks, waiting, architecture, use cases): a stream's name, or
+// `none` for what belongs to no stream, or null for everything. Whoever answers a request validates it first (server).
+export const NO_STREAM = 'none'
+const inStream = (stream, own) => !stream || (stream === NO_STREAM ? !own : own === stream)
+
+// The streams the filter offers: those named by the project's tasks and by its specifications, sorted, no repeats.
+// Read from the data — nothing here knows a stream's name.
+export async function streamsView(api, root) {
+  const names = new Set()
+  if (api) for (const task of await api.listTasks({})) if (task.stream) names.add(task.stream)
+  try {
+    for (const s of spec.readSpecs(arch.open(root))) if (s.data?.stream) names.add(s.data.stream)
+  } catch (error) {
+    if (!(error instanceof arch.ArchError)) throw error // no pipeline in this project: its specifications name no stream
+  }
+  return { streams: [...names].sort() }
+}
+
+export async function overviewView(api, stream = null) {
+  const status = await api.status({ stream })
   const report = api.doctor()
   return {
     initialized: true,
@@ -96,8 +114,12 @@ export async function taskView(api, taskId) {
   }
 }
 
-export async function waitingView(api) {
-  const live = new Set((await api.listTasks({ open: true })).map((task) => task.id))
+export async function waitingView(api, stream = null) {
+  const openTasks = await api.listTasks({ open: true, stream })
+  const live = new Set(openTasks.map((task) => task.id))
+  // What belongs to a task belongs to its stream; a question or approval with no task is seen only without a filter.
+  const own = stream ? new Set((await api.listTasks({ stream })).map((task) => task.id)) : null
+  const mine = (record) => !own || own.has(record.task_id)
   // A question or a review belongs to a task (open or not): the screen names that task and its status beside it.
   const byId = new Map((await api.listTasks({})).map((task) => [task.id, task]))
   const taskOf = (id) => {
@@ -107,7 +129,7 @@ export async function waitingView(api) {
   // A task waiting for the owner, with what the owner can do about it now. Its approval may be live (approve or
   // reject it), expired (it can no longer be granted — the agent asks again, or the owner closes the task) or absent
   // (asked without one). Without this list an expired approval leaves the task stuck and the screen says "nothing".
-  const waitingTasks = (await api.listTasks({ open: true })).filter((task) => task.status === 'waiting_for_user').map((task) => {
+  const waitingTasks = openTasks.filter((task) => task.status === 'waiting_for_user').map((task) => {
     const asked = api.listApprovals({ pending_only: true, task_id: task.id })
     const live = asked.find((approval) => !approval.expired) || null
     const latest = live || asked.at(-1) || null
@@ -138,8 +160,8 @@ export async function waitingView(api) {
   })
   return {
     tasks: waitingTasks,
-    approvals: api.listApprovals({ pending_only: true }).map((approval) => ({ ...approval, ...taskOf(approval.task_id) })),
-    decisions: api.listDecisions({}).filter((decision) => LIVE_DECISIONS.has(decision.status)).map((decision) => ({ ...decision, ...taskOf(decision.task_id) })),
+    approvals: api.listApprovals({ pending_only: true }).filter(mine).map((approval) => ({ ...approval, ...taskOf(approval.task_id) })),
+    decisions: api.listDecisions({}).filter((decision) => LIVE_DECISIONS.has(decision.status) && mine(decision)).map((decision) => ({ ...decision, ...taskOf(decision.task_id) })),
     reviews: api.listReviews({ pending_only: true }).filter((review) => live.has(review.task_id)).map((review) => ({ ...review, ...taskOf(review.task_id) })),
     commands: {
       approve: 'collab approve <id>',
@@ -173,7 +195,7 @@ export const setupCheckView = (api) => api.doctor()
 // What the product does, as far as it has been written down (architecture/arch-spec.mjs): features, their rules
 // and use cases, which use cases are verified and how, and what was decided about the project's documents.
 // Read-only like the screen below it; the tick of a use case is worked out here, on every read, from the record.
-export function specView(root) {
+export function specView(root, stream = null) {
   let ctx
   try {
     ctx = arch.open(root)
@@ -182,12 +204,21 @@ export function specView(root) {
     return { initialised: false, missing: error.code === 66, reason: error.message, root }
   }
   const status = spec.specStatus(ctx)
+  const stamp = `${ctx.state.updated_at}|${status.features.map((f) => `${f.feature}:${f.error ? 'x' : f.usecases.map((u) => u.status[0]).join('')}`).join('|')}`
+  // A stream's features are those whose specification names it. The totals are counted over what is left; the
+  // documents and the archive are the project's and stay whole.
+  if (stream) {
+    status.features = status.features.filter((f) => inStream(stream, f.stream))
+    for (const key of ['tested', 'manual', 'recheck', 'none']) status.totals[key] = status.features.reduce((n, f) => n + (f.counts?.[key] || 0), 0)
+    status.totals.features = status.features.length
+    status.totals.usecases = status.features.reduce((n, f) => n + (f.counts?.total || 0), 0)
+  }
   const archive = spec.archiveCandidates(ctx)
   return {
     initialised: true,
     root: ctx.root,
     // The spec files are not the pipeline's state: their own change must redraw the screen too.
-    stamp: `${ctx.state.updated_at}|${status.features.map((f) => `${f.feature}:${f.error ? 'x' : f.usecases.map((u) => u.status[0]).join('')}`).join('|')}`,
+    stamp,
     ...status,
     archive: { dir: archive.archive_dir, ready: archive.move.length, held: archive.keep.length }
   }
@@ -198,7 +229,7 @@ export function specView(root) {
 // transitions. Read from the pipeline's own state — which is not the journal, so this view takes a folder, not
 // the journal api — and only read: nothing here takes the pipeline's lock or writes a byte. `stamp` changes with
 // every recorded transition; the page polls for it and redraws when it moves.
-export function architectureView(root) {
+export function architectureView(root, stream = null) {
   let ctx
   try {
     ctx = arch.open(root)
@@ -226,8 +257,19 @@ export function architectureView(root) {
   } catch (error) {
     next = [{ action: 'unknown', why: error.message }]
   }
-  const done = summary.tasks.filter((t) => t.stage === 'done').length
+  // A stream's roadmap items are those of a feature whose specification names it; an item with no feature (or a feature
+  // with no stream) belongs to none. The counters of the items follow; findings, metrics, the assessment, the run's
+  // budget, the next actions and the events are the pipeline's own and are not split — the answer says it is a stream's
+  // view (`stream`), and the page says what stays whole.
+  let items = summary.tasks
+  if (stream) {
+    const streamOfFeature = new Map(spec.readSpecs(ctx).filter((s) => s.data).map((s) => [s.feature, s.data.stream]))
+    const featureOf = new Map(state.roadmap.tasks.map((t) => [t.id, t.feature]))
+    items = items.filter((t) => inStream(stream, streamOfFeature.get(featureOf.get(t.id))))
+  }
+  const done = items.filter((t) => t.stage === 'done').length
   return {
+    ...(stream ? { stream } : {}),
     initialised: true,
     root: ctx.root,
     stamp: `${state.updated_at}|${lines.length}`,
@@ -237,10 +279,10 @@ export function architectureView(root) {
     run: state.run
       ? { id: state.run.id, mode: state.run.mode, started_at: state.run.started_at, hold: state.run.hold?.task || null, reviews: state.run.reviews, reviews_limit: config.budgets.reviews_per_run, machine_minutes: Math.round((state.run.machine_ms || 0) / 60000), machine_minutes_limit: config.budgets.machine_minutes_per_run }
       : null,
-    roadmap: { ...summary.roadmap, sent_back: state.roadmap_rejections || 0 },
-    progress: { done, total: summary.tasks.length },
-    stages: summary.stages,
-    tasks: summary.tasks.map((t) => {
+    roadmap: { ...summary.roadmap, ...(stream ? { tasks: items.length } : {}), sent_back: state.roadmap_rejections || 0 },
+    progress: { done, total: items.length },
+    stages: stream ? items.reduce((n, t) => ({ ...n, [t.stage]: (n[t.stage] || 0) + 1 }), {}) : summary.stages,
+    tasks: items.map((t) => {
       const rt = state.tasks[t.id]
       return {
         ...t,

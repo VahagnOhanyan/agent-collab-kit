@@ -456,9 +456,14 @@ export function createApi({
     // ── observability ─────────────────────────────────────────────────────
     events: (query = {}) => store.events(query),
 
-    async status() {
+    // `stream` narrows what is counted by task to one line of work (the panel's stream filter): tasks, and the
+    // reviews, approvals, questions, delegations and checks that belong to them. Agents and the working tree stay
+    // the project's. Without it nothing changes.
+    async status({ stream = null } = {}) {
       await maybeSweep()
-      const all = tasks.listTasks(ctx, {})
+      const all = tasks.listTasks(ctx, { stream })
+      const ids = new Set(all.map((t) => t.id))
+      const mine = (record) => !stream || ids.has(record.task_id)
       const byStatus = {}
       for (const task of all) byStatus[task.status] = (byStatus[task.status] || 0) + 1
 
@@ -470,7 +475,7 @@ export function createApi({
       // `collab reviews` already draws this distinction (status: stale); status
       // now agrees with it instead of contradicting it.
       const liveTaskIds = new Set(all.filter((t) => !['completed', 'cancelled'].includes(t.status)).map((t) => t.id))
-      const pendingReviews = reviews.listReviews(ctx, { pending_only: true })
+      const pendingReviews = reviews.listReviews(ctx, { pending_only: true }).filter(mine)
       const waitingReviews = pendingReviews.filter((r) => liveTaskIds.has(r.task_id))
       return {
         journal_root: roots.journalRoot,
@@ -489,11 +494,11 @@ export function createApi({
         },
         reviews_pending: waitingReviews.length,
         reviews_stale: pendingReviews.length - waitingReviews.length,
-        approvals_pending: approvals.listApprovals(ctx, { pending_only: true }).length,
-        decisions_open: decisions.listDecisions(ctx, {}).filter((d) => ['open', 'disputed', 'escalated'].includes(d.status)).length,
-        runs_failed: runs.failingNow(ctx, new Set(all.filter((t) => !['completed', 'cancelled'].includes(t.status)).map((t) => t.id))).length,
-        delegations: delegations.openDelegations(ctx),
-        git: gitSnapshot(roots.codeRoot, all)
+        approvals_pending: approvals.listApprovals(ctx, { pending_only: true }).filter(mine).length,
+        decisions_open: decisions.listDecisions(ctx, {}).filter((d) => ['open', 'disputed', 'escalated'].includes(d.status) && mine(d)).length,
+        runs_failed: runs.failingNow(ctx, new Set(all.filter((t) => !['completed', 'cancelled'].includes(t.status)).map((t) => t.id))).filter((run) => !stream || run.task_id).length,
+        delegations: delegations.openDelegations(ctx).filter(mine),
+        git: gitSnapshot(roots.codeRoot, stream ? tasks.listTasks(ctx, {}) : all)
       }
     },
 

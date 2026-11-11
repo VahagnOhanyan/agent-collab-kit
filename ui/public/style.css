@@ -90,6 +90,8 @@ a:hover { text-decoration: underline; text-underline-offset: 2px; }
 .project-switch .project-name { font-weight: 600; }
 .project-switch .small { font-size: 12px; line-height: 1.4; }
 .project-switch select { font: inherit; padding: 7px 10px; border: 1px solid var(--line); border-radius: var(--radius-sm); background: var(--surface-2); color: var(--text); cursor: pointer; }
+.stream-switch:empty { display: none; }
+.stream-line { margin: 0 0 6px; font-size: 13px; font-weight: 600; color: var(--muted); }
 .nav-group { display: flex; flex-direction: column; gap: 1px; }
 .nav-group a { color: var(--muted); padding: 7px 10px; border-radius: var(--radius-sm); display: flex; gap: 10px; align-items: center; font-weight: 500; transition: background .12s, color .12s; }
 .nav-group a .label { flex: 1; }

@@ -47,6 +47,9 @@ export function validateSpec(ctx, data, feature) {
   if (!text(data.title)) fail(`${at}: "title" is required`, 64)
   // The paths are what "the feature's code changed" means; without them a tick could never go stale.
   if (!Array.isArray(data.paths) || !data.paths.length || !data.paths.every(plainPath)) fail(`${at}: "paths" — the code of this feature, as plain paths or globs relative to the repository root — are required`, 64)
+  // The line of work the feature belongs to — the same label as a journal task's stream (collab/src/domain/tasks.mjs),
+  // so the panel can show one stream's features beside its tasks. Optional; `none` is the filter's word, not a name.
+  if (data.stream !== undefined && (typeof data.stream !== 'string' || data.stream === 'none' || !/^[a-z0-9][a-z0-9-]{0,31}$/.test(data.stream))) fail(`${at}: "stream" is a short label of lowercase latin letters, digits and dashes (at most 32, not "none")`, 64)
   const rules = Array.isArray(data.rules) ? data.rules : fail(`${at}: "rules" is a list`, 64)
   const ruleIds = new Set()
   for (const r of rules) {
@@ -228,7 +231,7 @@ export function specStatus(ctx) {
     const usecases = s.data.usecases.map((u) => ({ id: u.id, title: u.title, steps: u.steps, expected: u.expected, rules: u.rules || [], test: u.test ? testLine(ctx, u) : null, ...usecaseStatus(ctx, s.data, u) }))
     const count = (status) => usecases.filter((u) => u.status === status).length
     return {
-      feature: s.feature, title: s.data.title, paths: s.data.paths,
+      feature: s.feature, title: s.data.title, paths: s.data.paths, ...(s.data.stream ? { stream: s.data.stream } : {}),
       rules: { total: s.data.rules.length, code: s.data.rules.filter((r) => r.confirmed_by === 'code').length, test: s.data.rules.filter((r) => r.confirmed_by === 'test').length, none: s.data.rules.filter((r) => r.confirmed_by === 'none').length },
       counts: { total: usecases.length, tested: count('tested'), manual: count('manual'), recheck: count('recheck'), none: count('none') },
       usecases,

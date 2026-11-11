@@ -41,10 +41,16 @@ const PANEL_TOKEN = (() => {
 // in the switcher. Empty: the project the panel was started in. Every request carries it; the server resolves it from
 // the trusted registry and refuses anything else.
 const PROJECT = new URL(location.href).searchParams.get('project') || ''
+// The stream whose work the five stream tabs show: `?stream=<name>` in the address, `none` for work with no stream, empty
+// for every stream. It rides along with the project and is sent only with the requests of those tabs; the other
+// screens belong to the project as a whole.
+const STREAM = new URL(location.href).searchParams.get('stream') || ''
+const STREAM_PATHS = new Set(['/api/overview', '/api/tasks', '/api/waiting', '/api/architecture', '/api/architecture/spec'])
+const STREAM_TABS = new Set(['Обзор', 'Задачи', 'Ждёт вас', 'Архитектура', 'Сценарии'])
 function withProject(path) {
-  if (!PROJECT) return path
   const url = new URL(path, location.origin)
-  url.searchParams.set('project', PROJECT)
+  if (PROJECT) url.searchParams.set('project', PROJECT)
+  if (STREAM && STREAM_PATHS.has(url.pathname)) url.searchParams.set('stream', STREAM)
   return url.pathname + url.search
 }
 
@@ -173,7 +179,7 @@ async function vendorsNotice() {
 }
 
 function page(title, subtitle, ...content) {
-  return [el('h1', { text: title }), subtitle ? el('p', { class: 'sub', text: subtitle }) : null, ...content]
+  return [el('h1', { text: title }), STREAM && STREAM_TABS.has(title) ? el('p', { class: 'stream-line', text: `Поток: ${STREAM === 'none' ? 'без потока' : STREAM}` }) : null, subtitle ? el('p', { class: 'sub', text: subtitle }) : null, ...content]
 }
 const empty = (text) => el('div', { class: 'empty', text })
 
@@ -333,17 +339,13 @@ async function tasks(param) {
   const status = params.get('status') || ''
   // Every task is read once; the filter — open, all, or one status (the same chips as on the overview) — is applied
   // here, so each chip can say how many it holds.
-  // A stream is the line of work a task belongs to. It narrows the list BEFORE the status chips count, so the chips
-  // describe the line of work on the screen; `none` is the tasks that belong to no stream.
-  const stream = params.get('stream') || ''
-  const journal = await api('/api/tasks')
-  const streams = [...new Set(journal.map((t) => t.stream).filter(Boolean))].sort()
-  const everything = stream === 'none' ? journal.filter((t) => !t.stream) : stream ? journal.filter((t) => t.stream === stream) : journal
-  // Every link on this screen keeps the other filter: choosing a status does not drop the stream, and back.
+  // The server already narrowed the list to the stream chosen in the header (api() sends it), so the chips below
+  // describe the line of work on the screen.
+  const everything = await api('/api/tasks')
   const tasksHref = (next) => {
     const query = new URLSearchParams()
-    const merged = { stream, status, all: all ? '1' : '', ...next }
-    for (const key of ['stream', 'status', 'all']) if (merged[key]) query.set(key, merged[key])
+    const merged = { status, all: all ? '1' : '', ...next }
+    for (const key of ['status', 'all']) if (merged[key]) query.set(key, merged[key])
     return `#/tasks${query.size ? `?${query}` : ''}`
   }
   const isOpen = (t) => !TERMINAL.has(t.status)
@@ -372,14 +374,6 @@ async function tasks(param) {
     chip(tasksHref({ status: '', all: '' }), `открытые ${everything.filter(isOpen).length}`, !all && !status),
     chip(tasksHref({ status: '', all: '1' }), `все ${everything.length}`, all && !status),
     ...Object.entries(counts).map(([k, v]) => chip(tasksHref({ status: k, all: '' }), `${statusText(k)} ${v}`, status === k, STATUS_TONE[k] || '')))
-  // Shown only when the journal has a stream at all: a filter with one choice is noise.
-  const streamToggle = streams.length
-    ? el('div', { class: 'chips filters', role: 'navigation', 'aria-label': 'Фильтр задач по потоку' },
-      el('span', { class: 'muted', text: 'Поток' }),
-      chip(tasksHref({ stream: '' }), `все ${journal.length}`, !stream),
-      ...streams.map((name) => chip(tasksHref({ stream: name }), `${name} ${journal.filter((t) => t.stream === name).length}`, stream === name)),
-      chip(tasksHref({ stream: 'none' }), `без потока ${journal.filter((t) => !t.stream).length}`, stream === 'none'))
-    : null
   // A long list is searched, not scrolled: id, title, owner and the status word
   // (raw or Russian) are all matched.
   // "Not started" and "in work" only repeat the status and the owner beside them; the line under the title is kept
@@ -540,7 +534,7 @@ async function tasks(param) {
       el('label', { class: 'filter' }, el('span', { class: 'muted', text: 'с' }), dateFrom),
       el('label', { class: 'filter' }, el('span', { class: 'muted', text: 'по' }), dateTo)),
     count)
-  return page('Задачи', status ? `Задачи со статусом «${statusText(status)}»` : all ? 'Все задачи' : 'Открытые задачи', streamToggle, toggle, filters,
+  return page('Задачи', status ? `Задачи со статусом «${statusText(status)}»` : all ? 'Все задачи' : 'Открытые задачи', toggle, filters,
     bar, formBox, table, none)
 }
 
@@ -1539,6 +1533,8 @@ async function architecture() {
   return page(
     'Архитектура',
     `${data.root} · режим ${data.mode === 'autonomous' ? 'автономный' : 'с остановками'}${run ? ` · прогон ${run.id}` : ' · прогон не открыт'}`,
+    // Only the items of the roadmap and their counters follow the stream: the rest is the pipeline's own, said so.
+    data.stream ? el('div', { class: 'note', text: 'Выбран поток: по нему отобраны пункты карты и их счётчики. Находки, метрики, оценка, бюджет прогона, «Что сейчас» и события — по всему конвейеру проекта.' }) : null,
     waits.length ? el('div', { class: 'note warn' }, el('strong', { text: 'Ждёт вас' }), ...waits) : null,
     el('div', { class: 'grid' },
       archTile(`${data.progress.done} / ${data.progress.total}`, 'пунктов карты влито', false),
@@ -1729,7 +1725,7 @@ const tokenKept = (() => {
   try { return sessionStorage.getItem('panel_token') === PANEL_TOKEN } catch { return false }
 })()
 if (new URL(location.href).searchParams.has('t') && tokenKept) {
-  history.replaceState(null, '', location.pathname + (PROJECT ? `?project=${encodeURIComponent(PROJECT)}` : '') + location.hash)
+  history.replaceState(null, '', location.pathname + [PROJECT && `project=${encodeURIComponent(PROJECT)}`, STREAM && `stream=${encodeURIComponent(STREAM)}`].filter(Boolean).map((part, i) => `${i ? '&' : '?'}${part}`).join('') + location.hash)
 }
 
 // The switcher: the connected projects of the registry. Choosing one reloads the page on it — every screen then
@@ -1785,6 +1781,32 @@ async function drawProjectSwitch() {
   ].filter(Boolean))
 }
 
+// The stream filter, under the project's: the streams of the project's tasks and specifications. Choosing one reloads the
+// page on it, keeping the project, the token and the tab. Hidden while the project has no streams — a filter with
+// nothing to choose is noise. A stream named in the address that the project does not have is still shown, marked.
+async function drawStreamSwitch() {
+  const box = document.getElementById('stream-switch')
+  if (!box) return
+  let names
+  try {
+    names = (await api('/api/streams')).streams || []
+  } catch {
+    return
+  }
+  if (!names.length && !STREAM) return
+  const select = el('select', { id: 'stream-select', 'aria-label': 'Поток', onchange: (event) => {
+    const url = new URL(location.href)
+    if (event.target.value) url.searchParams.set('stream', event.target.value); else url.searchParams.delete('stream')
+    location.assign(url.pathname + url.search + location.hash)
+  } },
+  el('option', { value: '', selected: !STREAM, text: 'Все потоки' }),
+  ...names.map((name) => el('option', { value: name, selected: name === STREAM, text: name })),
+  ...(STREAM && STREAM !== 'none' && !names.includes(STREAM) ? [el('option', { value: STREAM, selected: true, text: `${STREAM} — в этом проекте нет` })] : []),
+  el('option', { value: 'none', selected: STREAM === 'none', text: 'Без потока' }))
+  box.replaceChildren(el('div', { class: 'nav-title', text: 'Поток' }), select)
+}
+
 window.addEventListener('hashchange', route)
 drawProjectSwitch()
+drawStreamSwitch()
 route()

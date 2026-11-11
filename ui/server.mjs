@@ -13,7 +13,7 @@ import { listProjects } from '../collab/src/projects.mjs'
 import { unadaptedVendors } from '../collab/src/vendors.mjs'
 import { readKitFiles } from './kit-files.mjs'
 import { applySetup, detectSetup, previewSetup, revertSetup } from './setup-wizard.mjs'
-import { architectureView, eventsView, overviewView, rosterView, setupCheckView, specView, tasksView, taskView, waitingView } from './views.mjs'
+import { architectureView, eventsView, overviewView, rosterView, setupCheckView, specView, streamsView, tasksView, taskView, waitingView } from './views.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PUBLIC_ROOT = realpathSync(join(HERE, 'public'))
@@ -28,6 +28,9 @@ const WRITE_BODY_MAX = 16384
 const APPLY_KEYS = new Set(['agents', 'lead', 'single_vendor', 'roles', 'confirmed', 'owner_language', 'expect'])
 const PREVIEW_KEYS = new Set(['agents', 'lead', 'single_vendor', 'roles', 'confirmed', 'owner_language', 't', 'project'])
 const PROJECT_ID = /^[a-z0-9][a-z0-9_-]{0,63}$/
+// The stream filter (`?stream=`) is read by the five stream tabs' endpoints and by nothing else: a stream's name, or `none`.
+const STREAM_NAME = /^(none|[a-z0-9][a-z0-9-]{0,31})$/
+const STREAM_PATHS = new Set(['/api/overview', '/api/tasks', '/api/waiting', '/api/architecture', '/api/architecture/spec'])
 const MACHINE_SCREENS = new Set(['/api/kit', '/api/vendors', '/api/setup/detect', '/api/projects', '/api/panel'])
 const ROLES_PARAM_MAX = 2048
 
@@ -499,10 +502,28 @@ export async function startPanel({
         }, { ...options, headers: authHeaders })
       }
 
+      // Given at most once and well formed, like the project; empty is "no filter".
+      let stream = null
+      if (STREAM_PATHS.has(url.pathname)) {
+        const values = url.searchParams.getAll('stream')
+        if (values.length > 1 || (values.length && values[0] !== '' && !STREAM_NAME.test(values[0]))) return fail(res, 400, 'INVALID_INPUT', 'stream is given at most once: a stream name, or none', options)
+        stream = values[0] || null
+      }
+
       // The architecture pipeline keeps its own state beside the repository's git data, not in the journal: the
       // screen works for a project whose journal is not initialised, so it is answered before the journal is opened.
-      if (url.pathname === '/api/architecture/spec') return sendJson(res, 200, specView(cwdOf(where)), { ...options, headers: authHeaders })
-      if (url.pathname === '/api/architecture') return sendJson(res, 200, architectureView(cwdOf(where)), { ...options, headers: authHeaders })
+      if (url.pathname === '/api/architecture/spec') return sendJson(res, 200, specView(cwdOf(where), stream), { ...options, headers: authHeaders })
+      if (url.pathname === '/api/architecture') return sendJson(res, 200, architectureView(cwdOf(where), stream), { ...options, headers: authHeaders })
+      // The streams of the project: of its tasks and of its specifications. A project without a journal has the latter.
+      if (url.pathname === '/api/streams') {
+        let journal = null
+        try {
+          journal = await apiFor(where)
+        } catch (error) {
+          if (!isUninitialised(error)) throw error
+        }
+        return sendJson(res, 200, await streamsView(journal, cwdOf(where)), { ...options, headers: authHeaders })
+      }
 
       let api
       try {
@@ -514,7 +535,7 @@ export async function startPanel({
         throw error
       }
 
-      if (url.pathname === '/api/overview') return sendJson(res, 200, await overviewView(api), { ...options, headers: authHeaders })
+      if (url.pathname === '/api/overview') return sendJson(res, 200, await overviewView(api, stream), { ...options, headers: authHeaders })
       if (url.pathname === '/api/backlog') return sendJson(res, 200, { ...(await backlogFor(api, where)), writable: allowWrite && typeof writeApiFactory === 'function' }, { ...options, headers: authHeaders })
       if (url.pathname === '/api/tasks') {
         const open = url.searchParams.get('open')
@@ -522,13 +543,13 @@ export async function startPanel({
           ...(open === '1' ? { open: true } : open === '0' ? { open: false } : {}),
           ...(url.searchParams.get('status') ? { status: url.searchParams.get('status') } : {}),
           ...(url.searchParams.get('owner') ? { owner: url.searchParams.get('owner') } : {}),
-          ...(url.searchParams.get('stream') ? { stream: url.searchParams.get('stream') } : {})
+          ...(stream ? { stream } : {})
         }
         return sendJson(res, 200, await tasksView(api, filters), { ...options, headers: authHeaders })
       }
       const taskMatch = /^\/api\/tasks\/([^/]+)$/.exec(url.pathname)
       if (taskMatch) return sendJson(res, 200, await taskView(api, decodeURIComponent(taskMatch[1])), { ...options, headers: authHeaders })
-      if (url.pathname === '/api/waiting') return sendJson(res, 200, await waitingView(api), { ...options, headers: authHeaders })
+      if (url.pathname === '/api/waiting') return sendJson(res, 200, await waitingView(api, stream), { ...options, headers: authHeaders })
       if (url.pathname === '/api/events') {
         const raw = url.searchParams.get('limit') || '100'
         if (!/^\d+$/.test(raw) || Number(raw) > 500) return fail(res, 400, 'INVALID_INPUT', 'limit must be an integer from 0 to 500', options)
