@@ -985,6 +985,10 @@ const COMMANDS = {
         // proven/hypothesis, not the text — so a script can count real rounds without parsing prose.
         slot: r.slot || null,
         blocking: r.blocking === undefined ? null : r.blocking,
+        // What was asked and how independent the answer is: the design-first protocol (architecture/arch-design.mjs)
+        // accepts a review only when its request names exactly the content it judged.
+        instructions: r.instructions || '',
+        independence: r.independence || null,
         findings: (r.findings || []).map((f) => ({ severity: f.severity || null, confidence: f.confidence || null }))
       }
     })

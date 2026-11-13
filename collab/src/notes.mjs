@@ -7,6 +7,7 @@
 // anywhere it likes, and the owner — at their own terminal, after reading what would change — installs it. Nothing in
 // this file can be reached from an agent: the command that uses it refuses an agent's shell and a script (cli.mjs).
 
+import { designConfigProblems } from '../../architecture/arch-design.mjs'
 import { existsSync, lstatSync, readFileSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
@@ -35,7 +36,7 @@ const DATA_CHECKS = Object.freeze({
 // The settings of the architecture pipeline (architecture/arch-lib.mjs, DEFAULT_CONFIG). Its `checks` and `metrics`
 // are commands the pipeline runs with the owner's rights on every task, which is why the file is installed here, by
 // the owner, and why every command must be a plain argv — a list of strings, never a shell line to be interpreted.
-const ARCHITECTURE_KEYS = Object.freeze(['base', 'mode', 'concurrency', 'target_score', 'sources', 'metrics', 'spec', 'checks', 'default_checks', 'post_integrate_checks', 'worktree', 'review', 'budgets', 'limits', 'approval'])
+const ARCHITECTURE_KEYS = Object.freeze(['base', 'mode', 'concurrency', 'target_score', 'sources', 'metrics', 'spec', 'checks', 'default_checks', 'post_integrate_checks', 'worktree', 'review', 'budgets', 'limits', 'approval', 'design'])
 
 export function checkArchitectureJson(text) {
   let data
@@ -89,6 +90,11 @@ export function checkArchitectureJson(text) {
   for (const metric of data.metrics || []) {
     if (typeof metric?.name !== 'string' || !metric.name) refuse('architecture.json: every metric has a "name"')
     argv(metric.argv, `metric "${metric.name}"`)
+  }
+  // The design-first protocol of one task: the engine's own validator, so a file that installs is a file that loads.
+  if (data.design !== undefined) {
+    const problems = designConfigProblems(data.design, checks)
+    if (problems.length) refuse(`architecture.json ${problems[0]}`, { field: 'design', problems })
   }
   if (data.sources !== undefined && (!Array.isArray(data.sources) || data.sources.some((glob) => typeof glob !== 'string' || glob.startsWith('/') || glob.split('/').includes('..')))) {
     refuse('architecture.json "sources" is a list of globs inside the repository')

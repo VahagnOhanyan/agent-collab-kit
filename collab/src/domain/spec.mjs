@@ -17,6 +17,7 @@
 // the threshold the owner set is "artifacts when work crosses a boundary or the
 // risk is real", not "ceremony on every edit".
 
+import { ARCH_IMPACT } from './architecture.mjs'
 import { CODES, CollabError } from '../errors.mjs'
 import { assertNoSecret } from '../policy.mjs'
 
@@ -136,7 +137,7 @@ export function normaliseSpec(config, input, existing = null) {
     throw new CollabError(CODES.INVALID_INPUT, 'spec must be an object', {})
   }
   const levels = config.models?.levels || {}
-  const known = new Set([...SPEC_LISTS, ...SPEC_LEVELS, 'classification_reason', 'ux_impact', 'ux_domains', 'route', ...UX_FLAGS, ...ISOLATION_FIELDS])
+  const known = new Set([...SPEC_LISTS, ...SPEC_LEVELS, 'classification_reason', 'ux_impact', 'ux_domains', 'arch_impact', 'route', ...UX_FLAGS, ...ISOLATION_FIELDS])
   for (const key of Object.keys(input)) {
     if (!known.has(key)) {
       throw new CollabError(CODES.INVALID_INPUT, `spec has no field "${key}"`, { field: key, known: [...known] })
@@ -173,6 +174,17 @@ export function normaliseSpec(config, input, existing = null) {
       })
     }
     next.ux_impact = input.ux_impact
+  }
+  // The architectural impact the lead declares. The design protocol computes its own floor and its record
+  // outranks this field (domain/architecture.mjs); here only the shape is checked.
+  if (input.arch_impact !== undefined && input.arch_impact !== null && input.arch_impact !== '') {
+    if (!ARCH_IMPACT.includes(input.arch_impact)) {
+      throw new CollabError(CODES.INVALID_INPUT, `spec.arch_impact must be one of ${ARCH_IMPACT.join(', ')}`, {
+        field: 'arch_impact',
+        value: input.arch_impact
+      })
+    }
+    next.arch_impact = input.arch_impact
   }
   const domains = list(input.ux_domains, 'ux_domains')
   if (domains !== undefined) {

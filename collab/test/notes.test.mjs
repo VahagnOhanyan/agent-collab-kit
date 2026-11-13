@@ -191,7 +191,12 @@ test('architecture.json is installed by the owner only, and every command in it 
       ['no base branch', { mode: 'supervised' }, /needs "base"/],
       ['a metric without a command', { ...good, metrics: [{ name: 'm' }] }, /metric "m"/],
       ['a switch written as a string', { ...good, review: { allow_same_vendor: 'false' } }, /"review\.allow_same_vendor" is true or false/],
-      ['a limit that is not a number', { ...good, limits: { repair_cycles: 'forever' } }, /"limits\.repair_cycles" is a whole number/]
+      ['a limit that is not a number', { ...good, limits: { repair_cycles: 'forever' } }, /"limits\.repair_cycles" is a whole number/],
+      // The design-first protocol's settings ride in the same file, under the same rules.
+      ['a design setting that does not exist', { ...good, design: { review: { allow_same_vendor: true } } }, /"design\.review" is not a setting/],
+      ['a role override that removes a seat', { ...good, design: { roles: { architecture_critic: null } } }, /"design\.roles\.architecture_critic" is an object/],
+      ['a design module outside the repository', { ...good, design: { modules: { core: ['../core/**'] } } }, /"design\.modules\.core" is a list of globs inside the repository/],
+      ['a design check nobody defined', { ...good, design: { always_checks: ['nope'] } }, /"design\.always_checks" names the check "nope"/]
     ]) {
       const r = run(bad)
       assert.notEqual(r.status, 0, label)

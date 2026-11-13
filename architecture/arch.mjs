@@ -11,6 +11,7 @@ import tty from 'node:tty'
 import path from 'node:path'
 import * as arch from './arch-lib.mjs'
 import * as spec from './arch-spec.mjs'
+import * as design from './arch-design.mjs'
 
 const HELP = `architecture pipeline — node arch.mjs <command>
 
@@ -50,12 +51,30 @@ const HELP = `architecture pipeline — node arch.mjs <command>
   sources archive --list                     what an archive run would move, and why
   sources archive                            OWNER, at a terminal: move obsolete and superseded documents to the archive
   sources unarchive                          OWNER, at a terminal: move the last archive run back
+
+ design first, for ONE task (arch-design.mjs, skills/architecture/references/design.md) — no roadmap needed
+  design classify <id> --file <facts.json> [--task <journal id>]   compute the architectural impact (LOW | MEDIUM | HIGH)
+  design next <id> | status <id> | list      what to do now | the gate, criterion by criterion | every design here
+  design brief <id> --role <role>            the brief a seat is started with (what it is shown, what it hands back)
+  design record <id> --role <role> --file <f> --author <vendor>/<model>[#label]   a result the lead brings
+  design decide <id> --file <architecture.json> --author <…>      record the architecture contract
+  design critique <id>                       take the critic's verdict from the journal (or print the review request to make)
+  design gate <id>                           evaluate the architecture gate; passing it admits implementation
+  design slices <id> --file <slices.json>    cut the approved architecture into verifiable slices
+  design slice-check <id> <slice> --author <…>   compare the slice's change with the contract (drift); HIGH: plus the guardian's journal review
+  design amend <id> --file <architecture.json> --author <…> --reason <text>   the architecture must change: back to the critic
+  design complete <id>                       the whole change against the contract; QA; then done
+  design eligible <id> [<path>…]             may implementation go on (and touch these paths)? exit 0 / 65
+  design task-status --task <journal id>     the designs bound to a journal task and what keeps each from done
+  design lesson --file <lesson.json> | lessons [<path>…]   record a failure as a check or a question | read them
+  design init --config <architecture.json>   which settings (design, checks) this repository uses
+  design approve <id> | except <id> --criterion <c> --reason <text> | unblock <id>   OWNER, at a terminal
 `
 
 // Flags are declared: a switch never swallows the argument after it, a flag that takes a value must have one,
 // and a flag nobody knows is an error rather than something silently ignored.
 const SWITCHES = new Set(['json', 'deny', 'help', 'manual', 'list'])
-const VALUED = new Set(['config', 'base', 'file', 'kind', 'mode', 'author', 'adopt', 'reason', 'min-tokens', 'threshold', 'tail', 'note'])
+const VALUED = new Set(['config', 'base', 'file', 'kind', 'mode', 'author', 'adopt', 'reason', 'min-tokens', 'threshold', 'tail', 'note', 'role', 'task', 'criterion'])
 function parse(argv) {
   const pos = []
   const flags = {}
@@ -143,6 +162,63 @@ function main() {
     fs.writeSync(1, `\n${what}\n${shown}\n\nType "${token}" to confirm: `)
     if (readTerminalLine() !== token) throw new arch.ArchError('not confirmed: what was typed does not match', 77)
     return true
+  }
+  // The design-first protocol of one task keeps its own state and needs no roadmap pipeline in the repository.
+  if (command === 'design') {
+    const [sub, id, ...more] = pos
+    const at = (name = id) => design.open(cwd, need(name, 'a design id'))
+    const file = () => path.resolve(need(flags.file, '--file'))
+    const ownerOf = (what, ctx, shown) => ownerGate(`${what}: design ${ctx.id} — ${ctx.state?.title || '?'}`, ctx.id, `  impact ${ctx.state?.impact} · stage ${ctx.state ? design.assess(ctx).stage : '—'}\n  contract ${ctx.state?.architecture ? `${ctx.state.architecture.file} (sha256 ${ctx.state.architecture.sha256.slice(0, 12)})` : '—'}\n${shown || ''}`)
+    switch (sub) {
+      case 'init': return emit(design.init(cwd, { configPath: flags.config === true ? undefined : flags.config, confirmOwner: (from, to) => ownerGate('Pointing the design protocol at another config', 'config', `  now  ${from}\n  new  ${to}\n  The config decides which checks run and who may review.`) }))
+      case 'list': return emit(design.list(cwd))
+      case 'classify': return emit(design.classify(at(), readFileJson(file()), { task: flags.task === true ? undefined : flags.task }))
+      case 'next': return emit(design.nextActions(design.refresh(at())))
+      case 'status': return emit(design.status(design.refresh(at())))
+      case 'brief': return emit(design.brief(at(), need(flags.role, '--role')))
+      case 'record': return emit(design.record(at(), need(flags.role, '--role'), file(), flags.author))
+      case 'decide': return emit(design.decide(at(), file(), flags.author))
+      case 'amend': return emit(design.decide(at(), file(), flags.author, { amend: true, reason: flags.reason }))
+      case 'critique': return emit(design.critique(at()))
+      case 'gate': {
+        const r = design.gate(at())
+        if (!r.passed) process.exitCode = 65
+        return emit(r)
+      }
+      case 'slices': return emit(design.setSlices(at(), readFileJson(file())))
+      case 'slice-check': {
+        const r = design.sliceCheck(at(), need(more[0], 'a slice id'), flags.author)
+        if (!r.verified) process.exitCode = 65
+        return emit(r)
+      }
+      case 'complete': {
+        const r = design.complete(at())
+        if (!r.done) process.exitCode = 65
+        return emit(r)
+      }
+      case 'eligible': {
+        const r = design.eligibility(at(), more)
+        if (!r.ok) process.exitCode = 65
+        return emit(r)
+      }
+      case 'task-status': return emit(design.taskStatus(cwd, need(flags.task, '--task')))
+      case 'lesson': return emit(design.addLesson(design.open(cwd), readFileJson(file())))
+      case 'lessons': return emit(pos.length > 1 ? design.lessonsFor(design.open(cwd), pos.slice(1)) : design.readLessons(design.open(cwd)))
+      case 'approve': {
+        const ctx = at()
+        return emit(design.approve(ctx, { owner: ownerOf('Approval of the architecture', ctx) }))
+      }
+      case 'except': {
+        const ctx = at()
+        const criterion = need(flags.criterion, '--criterion')
+        return emit(design.except(ctx, criterion, flags.reason, { owner: ownerOf(`An exception to the gate criterion "${criterion}"`, ctx, `  reason: ${flags.reason}`) }))
+      }
+      case 'unblock': {
+        const ctx = at()
+        return emit(design.unblock(ctx, { owner: ownerOf('Unblocking (the limits start again)', ctx, `  blocked: ${ctx.state?.blocked?.reason || '—'}`) }))
+      }
+      default: throw new arch.ArchError(`unknown design command '${sub || ''}'\n\n${HELP}`, 64)
+    }
   }
   if (command === 'init') {
     const confirmOwner = (from, to) => ownerGate('Pointing the pipeline at another config', 'config', `  now  ${from}\n  new  ${to}\n  The config decides which checks run, who reviews and what needs your approval.`)

@@ -1,0 +1,54 @@
+# design — architecture first, for one task
+
+`node $ARCH design <command>` (same `$ARCH` as the rest of the skill). No roadmap and no `init` of the pipeline are needed: one task, one design, its state in `<git-common-dir>/architecture-pipeline/design/<id>/` (`state.json`, `events.jsonl`, `artifacts/`). Bind it to the journal task: `--task <journal id>` — the critic and the guardian are reviews of that task.
+
+**The loop is the same as the pipeline's: `design next <id>` → do exactly that → `design next <id>`.** Nothing here is kept in your head; an interrupted session resumes with `next`. Every step `next` names either changes the state or says who is waited for.
+
+**Who does what.** The engine is deterministic and starts nobody: it computes the impact, validates the contract, runs the objective rules, and knows what every approval and verification stands on. You start the agents (briefs: `design brief <id> --role <role>`) and bring their results (`design record`). The two judgements — the critic's and the guardian's — are **reviews in the collab journal**: the engine prints the `request_review` to make, the reviewer answers there (`codex-review`, `claude-review`, `gemini-review`), and the engine reads the verdict. Who may review whom is the journal's rule.
+
+## When
+
+Every task except L0 gets one line in its plan: `arch_impact: LOW | MEDIUM | HIGH`. You propose it; the engine computes the floor and raises a lower declaration — never the other way.
+
+| | LOW | MEDIUM | HIGH |
+|---|---|---|---|
+| Means | inside one module and its contracts | crosses a module boundary, changes a public interface, a significant refactor | a new module, an SDK migration, a risk class, three or more modules |
+| Seats | implementer, verifier | + requirements analyst, architect, critic, guardian (once), QA | + product owner, alternative architect, guardian on every slice |
+| Journal reviews | 0 | 2 (critic, guardian) | 1 + one per slice + 1 (a single slice: no final one) |
+
+LOW costs one command at the start (`classify`) and one at the end (`complete`): the end is where a task that grew is caught. Do not run design stages for LOW "to be safe".
+
+## Steps
+
+1. **Classify.** Facts: `{ "title", "files": [paths or globs the task expects to change], "impact"?, "signals"?: { "new_module", "sdk_migration", "public_interface", "cross_module", "refactor" }, "risk_class"?, "level"? }` → `design classify <id> --file facts.json --task <journal id>`. The answer says the impact, why, and whether your declaration was raised. Put `arch_impact:` and `design: <id>` in the plan.
+2. **Requirements** (MEDIUM, HIGH). `design record <id> --role requirements_analyst --file … --author <vendor>/<model>#<label>`. HIGH: a product-owner seat confirms them — a different session than the analyst's (`--role product_owner`, JSON `{"verdict": "confirmed" | "changes", "notes"}`).
+3. **Proposals** (HIGH). Two seats, two separate fresh sessions, each started with its own brief (`design brief <id> --role system_architect` / `alternative_architect` — a brief never names the other proposal), preferably of different vendors; record both. The engine holds them to two seats, two authors, two texts, one set of requirements. **That the authors did not see each other's work is your procedure, and the gate says so** ("declared by the lead, not certified"): start the alternative architect before your own proposal is anywhere it could read, and say in the report how it was done. MEDIUM: no proposals; one bounded design.
+4. **Decide.** Write the architecture contract (JSON) and `design decide <id> --file architecture.json --author …`:
+   - `responsibilities`, `interfaces`, `dependency_rules`, `data_flow_state`, `concurrency_errors`, `integration`, `tradeoffs_rejected`, `future_changes` — each text, or `{ "not_applicable": "<why>" }`;
+   - `adrs`: paths that exist, or `{ "not_applicable": … }`; a new decision is an ADR written now;
+   - `fitness`: `{ id, rule, kind }` each. `objective` is one of `forbid_import: { from: [globs], pattern: "<regex>" }` (dependency direction, SDK leakage, a forbidden import — a cycle is two such rules), `check: "<name from the config>"`, `argv: […]`. `heuristic` adds a `question` the guardian must answer. At least one objective rule;
+   - HIGH: `chosen` (`system_architect` | `alternative_architect` | `hybrid`) and `comparison` — the proposals against the requirements, the existing architecture, maintainability, complexity, coupling, testability, evolution. Two proposals that agree have not proven anything: say what you checked in the code.
+5. **Critique.** `design critique <id>`. With no review of this contract yet it prints the request: make it (`request_review` with exactly that `reviewer_role`, `slot`, `blocking: false` and `instructions` — the first line is the mark that binds the review to this contract), run the reviewer, then `design critique <id>` again reads the verdict. Only a review whose request is word for word the one printed counts; the brief names immutable copies of everything the reviewer must read. The journal is read again by `gate`, `slice-check`, `complete`, `next`, `status` and by `complete_task` — the critic's and the guardian's answers alike: a later rejection of the same content withdraws the approval, the slice check or done. Every answer counts once, by its review id. A proven blocker or major is a rejection whatever the verdict word says. `changes_requested` → answer **every** blocking finding in one revision (`design decide` again) — a revised contract is another contract and gets its own review. The third return blocks the design: the question is the shape, for the owner.
+6. **Gate.** `design gate <id>` prints every criterion as pass/fail with its evidence. All pass → implementation is admitted. A criterion that cannot hold here is the owner's to waive, for this contract only: give them `node $ARCH design except <id> --criterion <c> --reason "…"`. A risk class needs `node $ARCH design approve <id>` from the owner.
+7. **Slices.** `design slices <id> --file slices.json` — `{ "slices": [{ id, title, files[], acceptance[], fitness?[] }] }`: small, vertical, each verifiable on its own. Per slice: brief the implementer (`design brief <id> --role implementation_engineer`, the plan's absolute path), implement inside the slice's files, `design slice-check <id> <slice> --author <who implemented>`. The engine reruns the classification on the actual change, checks the scope, runs the objective rules; `drift` lists what differs from the contract. HIGH: when the rules are green it prints the guardian's review request for exactly this content (`awaiting`); after the review, `slice-check` again.
+8. **Drift is corrected or amended — never both silently.** The code is wrong → fix it, check again (bounded). The architecture is wrong → `design amend <id> --file architecture.json --author … --reason "…"`: implementation stops, the critic and the gate run again, every slice is checked again. If the change outgrew its classification, `design classify` again and finish the stages the higher impact needs.
+9. **QA and completion.** When every slice is verified, `design brief <id> --role qa_engineer` names the implementation's identity (before that it names none). A verifier that did not implement a slice records `{ "implementation": "<that identity>", "acceptance": [{ criterion, result: "met", evidence }] }` for every acceptance line (`--role qa_engineer`). A record without the identity, about another implementation, or brought while a slice is unverified is refused; a later change asks for QA again. `design complete <id>` runs everything on the whole change — slices that pass one by one can still break the contract together, and a changed file no slice owns is a finding — then asks for the guardian's review of the combined change. Only then is the journal task completable: `complete_task` asks the engine, which proves it again each time. Done is not remembered.
+10. **After a failure that got through**, record it where the next task will meet it: `design lesson --file lesson.json` — `{ id, defect, root_cause, evidence, failed_step, applies_to: [globs], remedy }`, where `remedy` is `{ kind: "fitness", rule: { forbid_import | check | argv } }` (run on every later task that touches those files, LOW included) or `{ kind: "checklist", role, question }` (put into that role's brief). A lesson without a remedy is refused; a rule of thumb for everyone belongs in the project's rules, not here.
+
+## What voids what
+
+Nothing is cleared by hand; everything is bound to what it was about. A critic's verdict, the gate and the owner's approval are about the contract **as an answer to** these requirements and proposals, with these ADR texts, at this impact and risk class — change any of them and `next` asks for the critic (and the owner) again. A slice check is about the slice's files, the rules' definitions and that approval. QA is about the implementation. Done is about all of it. If the tree changes while a check runs, the check is refused. In a shared checkout, a file of somebody else's that a rule reads is not part of it: the rule's verdict is as of its last run.
+
+## Without a journal, without a second reviewer
+
+No journal task → there is nobody to review: the gate says so. The owner may waive the critic (`--criterion critic`) or the guardian (`--criterion guardian`) for one contract; it is recorded as a waiver — `design status` and the report say that nobody read it. Never present a waiver as a review.
+
+## With the journal and the hooks
+
+- `spec.arch_impact` on the journal task; the design is bound by `--task`, once (a design is not moved to another task). The engine's record outranks the spec: editing the field down does not open completion, and a finished design answers a declaration only if it is at least that large.
+- Role contracts: `architecture/design-roles.json` (a project overrides only `summary` and `output` under `design.roles`). Journal routing: architects — `architect`; critic — `code_reviewer` slot `challenger`; guardian — `code_reviewer` slot `architecture`; analyst — `analyst`; QA — `test_engineer`.
+- If the project switched the edit gate on (`plan_gate.arch_gate` in its registry entry), an edit under its code paths is refused until the plan names `arch_impact:` and, for MEDIUM/HIGH, a `design:` whose gate holds, whose impact is at least the plan's and whose files cover the path.
+
+## What to tell the owner
+
+Before work: the impact and why, the seats and who fills them (route line), the number of journal reviews. At the gate: the criteria table, the critic's findings and what you did with each, any waiver you need. At the end: what `complete` verified, drift found and how it was settled, how the two proposals were kept apart, what was **not** checked, lessons recorded.

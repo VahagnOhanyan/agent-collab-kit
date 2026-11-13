@@ -143,7 +143,7 @@ function readHolder(file) {
     return null
   }
 }
-function acquire(lock, { waitMs, info = {}, busy }) {
+export function acquire(lock, { waitMs, info = {}, busy }) {
   const token = `${process.pid}-${Date.now()}-${crypto.randomBytes(6).toString('hex')}`
   const mine = `${lock}.new-${token}`
   fs.writeFileSync(mine, JSON.stringify({ pid: process.pid, token, since: nowIso(), ...info }))

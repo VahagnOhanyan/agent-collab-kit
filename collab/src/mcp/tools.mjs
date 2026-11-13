@@ -49,6 +49,7 @@ const STREAM_HELP =
 // Mirror domain/spec.mjs UX_IMPACT and UX_DOMAINS; kept identical by
 // test/ux-guard.test.mjs, not by an import.
 export const UX_IMPACT = ['NONE', 'LOW', 'MEDIUM', 'HIGH']
+export const ARCH_IMPACT = ['LOW', 'MEDIUM', 'HIGH']
 export const UX_DOMAINS = [
   'interaction',
   'async-feedback',
@@ -94,6 +95,10 @@ const SPEC = object({
   ux_impact: str(
     'What the USER sees, understands or can do differently — not how hard the code is. NONE internal only; LOW spacing/icon/copy; MEDIUM a localized interaction change (button, sheet, state, gesture, error/loading); HIGH a new or changed workflow. HIGH cannot be completed without an approved review by the ux_reviewer role.',
     { enum: UX_IMPACT }
+  ),
+  arch_impact: str(
+    'What the change does to the ARCHITECTURE — not how many lines it is. LOW stays inside one module and its contracts; MEDIUM crosses a module boundary, changes a public interface or is a significant refactor; HIGH is a new module, an SDK migration or a high-risk change. MEDIUM and HIGH cannot be completed until a design bound to this task (architecture skill, `design classify --task <this id>`) is done; the design protocol computes its own floor, and its record outranks this field.',
+    { enum: ARCH_IMPACT }
   ),
   ux_domains: arr('Which UX areas the change touches; decides which ux-guidance references are loaded.', {
     type: 'string',

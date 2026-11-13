@@ -1,0 +1,174 @@
+{
+  "//": "The roles of the design-first protocol (arch-design.mjs). A role is a seat in one task's workflow: a responsibility, what it is shown, what it must hand back. It is not a vendor and not a model: any provider can fill any seat, and one model can fill several seats as separate fresh sessions. The engine starts nobody. `launch` says who brings the seat's result: lead = the lead session starts an agent with the brief (`design brief`) and records what comes back (`design record`); journal = the seat's judgement is a review in the collab journal, requested by `collab_role` and `slot`, and the engine reads the verdict there — the journal's own rules decide who may be that reviewer. `level` is the model rung per impact, for whoever picks the model. A project overrides only `summary` and `output` under `design.roles` in its architecture.json.",
+  "roles": {
+    "product_owner": {
+      "summary": "Validates the business goal, user value, scope and acceptance criteria of the requirements. Never the human owner: an agent's confirmation grants no approval.",
+      "collab_role": "product_engineer",
+      "slot": "requirements",
+      "impacts": [
+        "HIGH"
+      ],
+      "level": {
+        "HIGH": "L1"
+      },
+      "read_only": true,
+      "launch": "lead",
+      "sees": [
+        "facts",
+        "requirements"
+      ],
+      "output": "JSON: {\"verdict\": \"confirmed\" | \"changes\", \"notes\": \"what is missing, out of scope, or not worth building\"}. `confirmed` only if every requirement has user value and a checkable acceptance criterion."
+    },
+    "requirements_analyst": {
+      "summary": "Turns the request into numbered functional and non-functional requirements, edge cases, constraints, assumptions and non-goals, each with an acceptance criterion.",
+      "collab_role": "analyst",
+      "slot": "requirements",
+      "impacts": [
+        "MEDIUM",
+        "HIGH"
+      ],
+      "level": {
+        "MEDIUM": "L1",
+        "HIGH": "L2"
+      },
+      "read_only": true,
+      "launch": "lead",
+      "sees": [
+        "facts",
+        "lessons"
+      ],
+      "output": "Markdown: numbered requirements (R1…), each with its acceptance criterion; edge cases; constraints from existing decisions (ADR paths); assumptions that were NOT verified, marked as such; non-goals."
+    },
+    "system_architect": {
+      "summary": "Designs boundaries, interfaces, data flow, dependency direction and integration for the requirements.",
+      "collab_role": "architect",
+      "slot": "architecture",
+      "impacts": [
+        "MEDIUM",
+        "HIGH"
+      ],
+      "level": {
+        "MEDIUM": "L2",
+        "HIGH": "L2"
+      },
+      "read_only": true,
+      "launch": "lead",
+      "sees": [
+        "facts",
+        "requirements",
+        "lessons"
+      ],
+      "output": "Markdown proposal: responsibilities and module boundaries; interfaces and contracts; dependency rules; data flow, state ownership, concurrency, error handling; integration with existing components; tradeoffs and what you rejected; two realistic future changes and what each would cost; fitness functions (what a machine can check, and what only a reviewer can); ADRs it relies on or needs."
+    },
+    "alternative_architect": {
+      "summary": "Independently designs a competing architecture for the same requirements, without seeing the other proposal.",
+      "collab_role": "architect",
+      "slot": "challenger",
+      "impacts": [
+        "HIGH"
+      ],
+      "level": {
+        "HIGH": "L2"
+      },
+      "read_only": true,
+      "launch": "lead",
+      "sees": [
+        "facts",
+        "requirements",
+        "lessons"
+      ],
+      "output": "Markdown proposal, same sections as the system architect's. Another architect is designing the same thing in a separate session; you were not shown their work — do not look for it. Prefer a genuinely different shape over a variation."
+    },
+    "architecture_critic": {
+      "summary": "Tries to refute the chosen architecture: wrong assumptions, bypasses, missing states, heavier than needed, weaker than required.",
+      "collab_role": "code_reviewer",
+      "slot": "challenger",
+      "impacts": [
+        "MEDIUM",
+        "HIGH"
+      ],
+      "level": {
+        "MEDIUM": "L2",
+        "HIGH": "L2"
+      },
+      "read_only": true,
+      "launch": "journal",
+      "sees": [
+        "facts",
+        "requirements",
+        "proposals",
+        "architecture",
+        "lessons"
+      ],
+      "output": "A journal review (submit_review). `approved` only with no blocker and no major finding. Every finding: severity, the note, evidence (file:line or the quoted line of the contract — without evidence it is recorded as a hypothesis and does not block) and a recommendation. Agreement between the proposals proves nothing: check the claims against the code."
+    },
+    "implementation_engineer": {
+      "summary": "Implements one slice of the approved architecture. Does not redesign: a needed design change is reported and goes back through an amendment.",
+      "collab_role": "software_engineer",
+      "slot": "implementation",
+      "impacts": [
+        "LOW",
+        "MEDIUM",
+        "HIGH"
+      ],
+      "level": {
+        "LOW": "L1",
+        "MEDIUM": "L1",
+        "HIGH": "L1"
+      },
+      "read_only": false,
+      "launch": "lead",
+      "sees": [
+        "facts",
+        "requirements",
+        "architecture",
+        "slice"
+      ],
+      "output": "The change inside the slice's files, its tests, and a report: what was done, what was not, and anything in the approved architecture that did not fit the code (do not work around it silently)."
+    },
+    "architecture_guardian": {
+      "summary": "Compares the actual change with the approved architecture and its ADRs: drift, new coupling, duplicated responsibility, boundary violations.",
+      "collab_role": "code_reviewer",
+      "slot": "architecture",
+      "impacts": [
+        "MEDIUM",
+        "HIGH"
+      ],
+      "level": {
+        "MEDIUM": "L1",
+        "HIGH": "L2"
+      },
+      "read_only": true,
+      "launch": "journal",
+      "sees": [
+        "facts",
+        "architecture",
+        "diff",
+        "lessons"
+      ],
+      "output": "A journal review (submit_review). Go through the contract rule by rule and answer each heuristic fitness question. A deviation from the contract is at least major; say whether the code should be corrected or the architecture amended. Evidence is file:line of the change."
+    },
+    "qa_engineer": {
+      "summary": "Verifies behaviour, integration and regressions against the acceptance criteria, independently of the implementer.",
+      "collab_role": "test_engineer",
+      "slot": "tests",
+      "impacts": [
+        "MEDIUM",
+        "HIGH"
+      ],
+      "level": {
+        "MEDIUM": "L1",
+        "HIGH": "L1"
+      },
+      "read_only": true,
+      "launch": "lead",
+      "sees": [
+        "facts",
+        "requirements",
+        "architecture",
+        "slices"
+      ],
+      "output": "JSON: {\"acceptance\": [{\"criterion\": \"<the slice's acceptance line, verbatim>\", \"result\": \"met\" | \"not_met\", \"evidence\": \"the test or command that shows it, with its counters\"}], \"not_checked\": [\"…\"]}."
+    }
+  }
+}
