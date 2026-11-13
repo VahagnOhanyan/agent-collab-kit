@@ -160,6 +160,8 @@ scenario('arch_gate: MEDIUM правит код только после гейт
   assert.equal(r.code, 2);
   assert.match(r.err, /реализацию не допускает/);
   // Проект есть, архитектура гейт ещё не прошла.
+  // The machine's own panel settings must not reach the test.
+  design('init', '--config', put('architecture.json', { design: { panel: { threshold: 'off', optional: { ux: false, security: false, platform: false } } } }));
   design('classify', 'd1', '--file', put('facts.json', { title: 't', files: ['src/a.js'], impact: 'MEDIUM' }));
   design('record', 'd1', '--role', 'requirements_analyst', '--file', put('req.md', 'R1'), '--author', 'anthropic/opus#lead');
   r = w.edit(target);

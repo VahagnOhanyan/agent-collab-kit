@@ -74,7 +74,7 @@ const HELP = `architecture pipeline — node arch.mjs <command>
 // Flags are declared: a switch never swallows the argument after it, a flag that takes a value must have one,
 // and a flag nobody knows is an error rather than something silently ignored.
 const SWITCHES = new Set(['json', 'deny', 'help', 'manual', 'list'])
-const VALUED = new Set(['config', 'base', 'file', 'kind', 'mode', 'author', 'adopt', 'reason', 'min-tokens', 'threshold', 'tail', 'note', 'role', 'task', 'criterion'])
+const VALUED = new Set(['config', 'base', 'file', 'kind', 'mode', 'author', 'adopt', 'reason', 'min-tokens', 'threshold', 'tail', 'note', 'role', 'task', 'criterion', 'stage', 'objection', 'outcome', 'inputs'])
 function parse(argv) {
   const pos = []
   const flags = {}
@@ -175,8 +175,16 @@ function main() {
       case 'classify': return emit(design.classify(at(), readFileJson(file()), { task: flags.task === true ? undefined : flags.task }))
       case 'next': return emit(design.nextActions(design.refresh(at())))
       case 'status': return emit(design.status(design.refresh(at())))
-      case 'brief': return emit(design.brief(at(), need(flags.role, '--role')))
-      case 'record': return emit(design.record(at(), need(flags.role, '--role'), file(), flags.author))
+      case 'brief': return emit(design.brief(at(), need(flags.role, '--role'), { stage: flags.stage === undefined ? null : flags.stage }))
+      case 'record': return emit(design.record(at(), need(flags.role, '--role'), file(), flags.author, { stage: flags.stage === undefined ? null : flags.stage, inputs: flags.inputs === undefined ? null : flags.inputs }))
+      case 'panel': return emit(design.panelPlan(at()))
+      case 'view': return emit(design.view(at()))
+      case 'synthesize': return emit(design.synthesize(at(), file(), flags.author))
+      case 'resolve': {
+        const ctx = at()
+        const objection = need(flags.objection, '--objection')
+        return emit(design.resolve(ctx, objection, flags.outcome, { owner: ownerOf(`Settling the dispute "${objection}" of the design panel`, ctx, `  outcome: ${flags.outcome}`) }))
+      }
       case 'decide': return emit(design.decide(at(), file(), flags.author))
       case 'amend': return emit(design.decide(at(), file(), flags.author, { amend: true, reason: flags.reason }))
       case 'critique': return emit(design.critique(at()))

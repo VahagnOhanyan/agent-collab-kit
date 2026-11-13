@@ -6,6 +6,7 @@ import { join } from 'node:path'
 
 import * as arch from '../architecture/arch-lib.mjs'
 import * as spec from '../architecture/arch-spec.mjs'
+import * as design from '../architecture/arch-design.mjs'
 import { standstillOf } from './standstill.mjs'
 import { classifyAction } from '../collab/src/policy.mjs'
 
@@ -195,6 +196,39 @@ export const setupCheckView = (api) => api.doctor()
 // What the product does, as far as it has been written down (architecture/arch-spec.mjs): features, their rules
 // and use cases, which use cases are verified and how, and what was decided about the project's documents.
 // Read-only like the screen below it; the tick of a use case is worked out here, on every read, from the record.
+// The design-first protocol of the repository: every design, its stage, panel and gate — the engine's own read-only
+// view (design.view), which writes nothing. `reviewsOf(task)` gives the journal's answers, so the screen shows what
+// the journal holds that the engine has not read yet; without a journal the screen still works.
+export async function designsView(root, reviewsOf = null, { machineDir, journalProblem = null } = {}) {
+  let ids
+  try {
+    ids = design.list(root)
+  } catch (error) {
+    if (!(error instanceof arch.ArchError)) throw error
+    return { initialised: false, reason: error.message, root }
+  }
+  const designs = []
+  for (const row of ids) {
+    try {
+      const ctx = design.open(root, row.id, machineDir ? { machineDir } : {})
+      let journal = null
+      // A design bound to a task whose journal cannot be read says so: what it shows may be behind the journal.
+      let problem = ctx.state.task && !reviewsOf ? journalProblem || 'no journal for this project' : null
+      if (ctx.state.task && reviewsOf) {
+        try {
+          journal = await reviewsOf(ctx.state.task)
+        } catch (error) {
+          problem = error.message
+        }
+      }
+      designs.push({ ...design.view(ctx, { journal }), journal_problem: problem })
+    } catch (error) {
+      designs.push({ id: row.id, title: row.title, error: error.message })
+    }
+  }
+  return { initialised: true, root, designs }
+}
+
 export function specView(root, stream = null) {
   let ctx
   try {

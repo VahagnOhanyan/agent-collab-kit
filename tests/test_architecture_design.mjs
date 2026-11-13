@@ -63,7 +63,10 @@ function world({ designConfig = {}, checks = {} } = {}) {
     design: {
       modules: { core: ['src/core/**'], ui: ['src/ui/**'], net: ['src/net/**'] },
       module_roots: ['src/*'], public_interfaces: ['api/**'], sdk_manifests: ['package.json'],
-      scope: 'strict', ...designConfig, ...over
+      scope: 'strict',
+      // The machine's own panel settings must not reach a test: every key is the test's own.
+      panel: { threshold: 'off', optional: { ux: false, security: false, platform: false }, final_reviewer: 'codex' },
+      ...designConfig, ...over
     }
   }))
   write()
@@ -860,4 +863,180 @@ test('QA is told the implementation only once every slice is verified', () => {
   assert.equal(w.ok('brief', 'm3', '--role', 'qa_engineer').implementation, undefined, 'changed, not yet checked')
   assert.equal(w.sliceCheck('m3', 's1', IMPL).verified, true)
   assert.match(w.ok('brief', 'm3', '--role', 'qa_engineer').implementation, /^[0-9a-f]{64}$/)
+})
+
+const PANEL_ON = { panel: { threshold: 'HIGH', optional: { ux: false, security: false, platform: false }, final_reviewer: 'codex' } }
+const critiqueOf = (...objections) => ({ objections })
+test('a design panel: the competences decide the seats, positions are written apart, critiqued together, answered, and the result read once', () => {
+  const w = world({ designConfig: PANEL_ON })
+  const facts = { files: ['src/core/a.js', 'src/ui/b.js'], impact: 'HIGH', ux_impact: 'MEDIUM' }
+  // A required competence cannot be declined, and an unknown one is not a competence.
+  assert.equal(w.run('classify', 'p1', '--file', w.put('f.json', { title: 't', ...facts, competences: { ux: { need: false } } })).code, 64)
+  assert.equal(w.run('classify', 'p1', '--file', w.put('f.json', { title: 't', ...facts, competences: { astrology: { need: true } } })).code, 64)
+  const c = w.classify('p1', facts, '--task', 'tsk_p1')
+  assert.equal(c.impact, 'HIGH')
+  assert.deepEqual(w.state('p1').panel.roles.sort(), ['alternative_architect', 'product_owner', 'requirements_analyst', 'system_architect', 'test_strategist', 'ux_specialist'])
+  assert.match(w.state('p1').panel.competences.ux.why, /required: ux_impact MEDIUM/)
+  requirements(w, 'p1', 'anthropic/opus#analyst')
+  w.ok('record', 'p1', '--role', 'product_owner', '--file', w.put('po.json', { verdict: 'confirmed' }), '--author', 'anthropic/sonnet#po')
+  assert.equal(w.status('p1').stage, 'positions')
+  assert.deepEqual(w.next('p1').map((a) => a.action), ['positions'])
+  const plan = w.ok('panel', 'p1')
+  assert.deepEqual(plan.start_now.map((x) => x.role).sort(), ['alternative_architect', 'product_owner', 'system_architect', 'test_strategist', 'ux_specialist'])
+  assert.equal(plan.final_reviewer, 'codex')
+  // Positions: each seat on its own brief, which names no other seat's text.
+  // Each answer names the inputs its brief stood on.
+  const inputsOf = (role, stage) => w.ok('brief', 'p1', '--role', role, '--stage', stage).inputs
+  const pos = (role, text, by) => w.ok('record', 'p1', '--role', role, '--stage', 'position', '--file', w.put(`${role}.md`, text), '--inputs', inputsOf(role, 'position'), '--author', by)
+  pos('ux_specialist', '# the save must show progress and can fail\n', 'anthropic/sonnet#ux')
+  assert.equal(w.run('record', 'p1', '--role', 'test_strategist', '--stage', 'position', '--file', w.put('t.md', '# x\n'), '--inputs', inputsOf('test_strategist', 'position'), '--author', 'anthropic/sonnet#ux').code, 65, 'one session is one point of view')
+  assert.equal(w.run('record', 'p1', '--role', 'test_strategist', '--stage', 'position', '--file', w.put('t.md', '# x\n'), '--author', 'anthropic/sonnet#test').code, 65, 'an answer that does not say what it was briefed on')
+  assert.equal(w.run('record', 'p1', '--role', 'test_strategist', '--stage', 'critique', '--file', w.put('t.json', critiqueOf()), '--inputs', 'x', '--author', 'anthropic/sonnet#test').code, 65, 'no critique before every position is in')
+  const blind = fs.readFileSync(w.ok('brief', 'p1', '--role', 'test_strategist', '--stage', 'position').brief, 'utf8')
+  assert.doesNotMatch(blind, /Position \(|Proposal \(/)
+  pos('test_strategist', '# T1 a failed save is retried\n', 'anthropic/sonnet#test')
+  pos('product_owner', '# the user keeps what they typed\n', 'anthropic/sonnet#po')
+  assert.equal(w.run('record', 'p1', '--role', 'system_architect', '--file', w.put('a.md', '# keep the rule in core\n'), '--author', 'anthropic/sonnet#po').code, 65, 'an architect who already wrote a position — whichever came first')
+  w.ok('record', 'p1', '--role', 'system_architect', '--file', w.put('a.md', '# keep the rule in core\n'), '--author', LEAD)
+  w.ok('record', 'p1', '--role', 'alternative_architect', '--stage', 'position', '--file', w.put('b.md', '# a port\n'), '--author', 'openai/sol#alt')
+  assert.equal(w.status('p1').stage, 'cross_critique')
+  // The critique brief names every seat's text.
+  assert.match(fs.readFileSync(w.ok('brief', 'p1', '--role', 'ux_specialist', '--stage', 'critique').brief, 'utf8'), /Proposal \(alternative_architect[\s\S]*Position \(ux_specialist/)
+  const crit = (role, ...objections) => w.ok('record', 'p1', '--role', role, '--stage', 'critique', '--file', w.put(`${role}-c.json`, critiqueOf(...objections)), '--inputs', inputsOf(role, 'critique'), '--author', `x/${role}#c`)
+  assert.equal(w.run('record', 'p1', '--role', 'ux_specialist', '--stage', 'critique', '--file', w.put('bad.json', critiqueOf({ id: 'o1', about: 'nobody', severity: 'major', claim: 'something is wrong here' })), '--inputs', inputsOf('ux_specialist', 'critique'), '--author', 'x/ux#c').code, 64)
+  crit('ux_specialist', { id: 'o1', about: 'system_architect', severity: 'major', claim: 'a failed save has no state in core', evidence: 'R1', instead: 'a retry state' })
+  for (const role of ['product_owner', 'test_strategist', 'system_architect']) crit(role)
+  assert.match(w.gate('p1').criteria.find((x) => x.criterion === 'cross_critique').evidence, /alternative_architect/)
+  crit('alternative_architect', { id: 'o1', about: 'product_owner', severity: 'minor', claim: 'scope says nothing about offline' })
+  assert.equal(w.status('p1').stage, 'synthesis')
+  // Every objection gets an answer of the right shape.
+  const synth = (answers) => w.run('synthesize', 'p1', '--file', w.put('s.json', { answers }), '--author', LEAD)
+  assert.equal(synth([{ objection: 'ux_specialist:o1', verdict: 'rejected', why: 'core already keeps the last saved state, R1 asks nothing more of it' }]).code, 64, 'an objection left unanswered')
+  assert.equal(synth([{ objection: 'ux_specialist:o1', verdict: 'rejected', why: 'no' }, { objection: 'alternative_architect:o1', verdict: 'rejected', why: 'offline is a non-goal of the requirements, R4 says so in as many words' }]).code, 64, 'a rejection without reasoning')
+  assert.equal(synth([{ objection: 'ux_specialist:o1', verdict: 'accepted', why: 'yes, it is needed' }, { objection: 'alternative_architect:o1', verdict: 'rejected', why: 'offline is a non-goal of the requirements, R4 says so in as many words' }]).code, 64, 'accepted names where the contract takes it')
+  assert.equal(synth([{ objection: 'ux_specialist:o1', verdict: 'disputed', why: 'two valid shapes: retry in core or in ui' }, { objection: 'alternative_architect:o1', verdict: 'rejected', why: 'offline is a non-goal of the requirements, R4 says so in as many words' }]).code, 0)
+  assert.deepEqual(w.next('p1').map((a) => a.action), ['await_owner'])
+  assert.throws(() => design.resolve(design.open(w.dir, 'p1'), 'ux_specialist:o1', 'keep the retry state in core', { owner: false }), refused(77))
+  w.owner('p1', (ctx, o) => design.resolve(ctx, 'ux_specialist:o1', 'keep the retry state in core', o))
+  assert.equal(w.gate('p1').criteria.find((x) => x.criterion === 'disputes').pass, true)
+  // The contract follows; the critic reads the whole panel once.
+  decide(w, 'p1', { comparison: COMPARISON })
+  const asked = w.critique('p1').request
+  const shown = fs.readFileSync(asked.brief, 'utf8')
+  assert.match(shown, /Panel position \(ux_specialist[\s\S]*Panel critique[\s\S]*synthesis[\s\S]*owner settled ux_specialist:o1/)
+  assert.match(shown, /ACCEPTED objection/)
+  w.answer(asked, 'approved')
+  w.critique('p1')
+  assert.equal(w.gate('p1').passed, true)
+  // A seat's text replaced: the critiques were of other positions, and the critic's approval of another panel.
+  pos('ux_specialist', '# the save must show progress, can fail, and can be undone\n', 'anthropic/sonnet#ux')
+  const g = w.gate('p1')
+  assert.equal(g.passed, false)
+  assert.equal(g.criteria.find((x) => x.criterion === 'cross_critique').pass, false)
+  assert.equal(g.criteria.find((x) => x.criterion === 'critic').pass, false)
+  // New requirements: every position answered the old ones.
+  requirements(w, 'p1', 'anthropic/opus#analyst', '# R1 ui shows the rule\n# R2 and undoes it\n')
+  const stale = w.gate('p1').criteria.find((x) => x.criterion === 'panel')
+  assert.equal(stale.pass, false)
+  assert.match(stale.evidence, /ux_specialist/, 'the positions, not only the proposals, answered the old requirements')
+  // A panel, once on, stays on: neither the settings nor a re-classification that omits it turn it off.
+  w.config({ panel: { threshold: 'off', optional: { ux: false, security: false, platform: false } } })
+  w.classify('p1', { files: facts.files, impact: 'HIGH' })
+  assert.ok(w.state('p1').panel.roles.includes('ux_specialist'), 'the ux seat stays: the UX impact only rises and the roster only grows')
+})
+
+test('a panel waiver is the owner\'s, for this roster only; a MEDIUM design under a HIGH threshold has no panel', () => {
+  const w = world({ designConfig: PANEL_ON })
+  approvedMedium(w, 'm9')
+  assert.equal(w.state('m9').panel, null)
+  assert.equal(w.ok('panel', 'm9').panel, false)
+  const h = world({ designConfig: PANEL_ON })
+  h.classify('p2', { files: ['src/core/a.js', 'src/ui/b.js', 'src/net/n.js'] }, '--task', 'tsk_p2')
+  requirements(h, 'p2')
+  h.owner('p2', (ctx, o) => design.except(ctx, 'panel', 'the owner skips the positions here', o))
+  assert.equal(h.gate('p2').criteria.find((x) => x.criterion === 'panel').pass, true)
+  // A seat added later is not waived by it.
+  h.classify('p2', { files: ['src/core/a.js', 'src/ui/b.js', 'src/net/n.js'], competences: { security: { need: true, why: 'tokens pass through it' } } })
+  assert.equal(h.gate('p2').criteria.find((x) => x.criterion === 'panel').pass, false)
+})
+
+// A HIGH design with a panel of five writing seats, brought to the synthesis. Returns helpers.
+function panelAtSynthesis(w, id) {
+  w.classify(id, { files: ['src/core/a.js', 'src/ui/b.js'], impact: 'HIGH', ux_impact: 'MEDIUM' }, '--task', `tsk_${id}`)
+  requirements(w, id, 'anthropic/opus#analyst')
+  w.ok('record', id, '--role', 'product_owner', '--file', w.put('po.json', { verdict: 'confirmed' }), '--author', 'anthropic/sonnet#po')
+  const inputsOf = (role, stage) => w.ok('brief', id, '--role', role, '--stage', stage).inputs
+  const pos = (role, text) => w.ok('record', id, '--role', role, '--stage', 'position', '--file', w.put(`${role}.md`, text), '--inputs', inputsOf(role, 'position'), '--author', `x/${role}#p`)
+  const crit = (role, ...objections) => w.ok('record', id, '--role', role, '--stage', 'critique', '--file', w.put(`${role}-c.json`, critiqueOf(...objections)), '--inputs', inputsOf(role, 'critique'), '--author', `x/${role}#c`)
+  for (const role of ['product_owner', 'ux_specialist', 'test_strategist']) pos(role, `# ${role}\n`)
+  w.ok('record', id, '--role', 'system_architect', '--file', w.put('a.md', '# core\n'), '--author', LEAD)
+  w.ok('record', id, '--role', 'alternative_architect', '--file', w.put('b.md', '# port\n'), '--author', 'openai/sol#alt')
+  const O1 = { id: 'o1', about: 'system_architect', severity: 'major', claim: 'a failed save has no state in core' }
+  crit('ux_specialist', O1)
+  for (const role of ['product_owner', 'test_strategist', 'system_architect', 'alternative_architect']) crit(role)
+  const synth = { answers: [{ objection: 'ux_specialist:o1', verdict: 'disputed', why: 'two valid places for the retry state' }] }
+  w.ok('synthesize', id, '--file', w.put('s.json', synth), '--author', LEAD)
+  w.owner(id, (ctx, o) => design.resolve(ctx, 'ux_specialist:o1', 'keep the retry state in core', o))
+  return { inputsOf, pos, crit, O1, synth, disputes: () => w.gate(id).criteria.find((x) => x.criterion === 'disputes'), answers: () => w.gate(id).criteria.find((x) => x.criterion === 'answers') }
+}
+
+test('panel identities: an answer to old inputs, an old synthesis or an old settlement never counts again', () => {
+  const w = world({ designConfig: PANEL_ON })
+  const p = panelAtSynthesis(w, 'q1')
+  assert.equal(p.disputes().pass, true)
+  // A position changes and the very same critique text is handed in again: it answers other positions now, so the
+  // synthesis of the old critiques and the owner's settlement of it are not about these.
+  p.pos('test_strategist', '# T1 and T2\n')
+  p.crit('ux_specialist', p.O1)
+  for (const role of ['product_owner', 'test_strategist', 'system_architect', 'alternative_architect']) p.crit(role)
+  assert.equal(p.answers().pass, false, 'the old synthesis answered other critiques')
+  w.ok('synthesize', 'q1', '--file', w.put('s.json', p.synth), '--author', LEAD)
+  assert.equal(p.disputes().pass, false, 'the owner settled a dispute of another synthesis')
+  w.owner('q1', (ctx, o) => design.resolve(ctx, 'ux_specialist:o1', 'keep the retry state in core', o))
+  // The objection is reworded under the same key and the same synthesis is handed in: the settlement was of the
+  // old objection.
+  p.crit('ux_specialist', { ...p.O1, claim: 'a failed save loses what the user typed' })
+  w.ok('synthesize', 'q1', '--file', w.put('s.json', p.synth), '--author', LEAD)
+  assert.equal(p.disputes().pass, false)
+  // A seat's instructions change: its texts were answers to other instructions.
+  w.config({ ...PANEL_ON, roles: { ux_specialist: { summary: 'Reads the requirements as the user, and also as a screen reader user.' } } })
+  assert.match(w.gate('q1').criteria.find((x) => x.criterion === 'panel').evidence, /ux_specialist/)
+  // An answer briefed before the change is refused.
+  w.config(PANEL_ON)
+  const old = p.inputsOf('ux_specialist', 'position')
+  w.config({ ...PANEL_ON, roles: { ux_specialist: { summary: 'Reads the requirements as the user, and also as a screen reader user.' } } })
+  assert.equal(w.run('record', 'q1', '--role', 'ux_specialist', '--stage', 'position', '--file', w.put('u.md', '# late\n'), '--inputs', old, '--author', 'x/ux_specialist#p').code, 65)
+})
+
+test('panel routes: waivers move it on, the final review goes to its reviewer, old designs keep their policy, the map is checked', () => {
+  const w = world({ designConfig: PANEL_ON })
+  // A waiver before any contract still holds once the contract is written; the plan does not ask for what was waived.
+  w.classify('r1', { files: ['src/core/a.js', 'src/ui/b.js'], impact: 'HIGH' }, '--task', 'tsk_r1')
+  requirements(w, 'r1', 'anthropic/opus#analyst')
+  w.ok('record', 'r1', '--role', 'product_owner', '--file', w.put('po.json', { verdict: 'confirmed' }), '--author', 'anthropic/sonnet#po')
+  w.ok('record', 'r1', '--role', 'system_architect', '--file', w.put('a.md', '# core\n'), '--author', LEAD)
+  w.ok('record', 'r1', '--role', 'alternative_architect', '--file', w.put('b.md', '# port\n'), '--author', 'openai/sol#alt')
+  w.owner('r1', (ctx, o) => design.except(ctx, 'panel', 'the owner skips the specialists here', o))
+  w.owner('r1', (ctx, o) => design.except(ctx, 'cross_critique', 'and the cross-critique', o))
+  assert.ok(w.ok('panel', 'r1').seats.every((x) => ['done', 'waiting'].includes(x.now) || x.role === 'requirements_analyst'), 'nothing waived is asked for')
+  w.ok('synthesize', 'r1', '--file', w.put('s.json', { answers: [] }), '--author', LEAD)
+  decide(w, 'r1', { comparison: COMPARISON })
+  assert.ok(['panel', 'cross_critique', 'answers', 'disputes'].every((c) => w.gate('r1').criteria.find((x) => x.criterion === c).pass), 'the waivers outlive the first contract')
+  // The final review is asked of the reviewer the panel names.
+  const asked = w.critique('r1').request
+  assert.equal(asked.reviewer_agent, 'codex')
+  assert.match(asked.procedure, /do not hand it to another agent/)
+  // A design from before panels keeps its policy on re-classification.
+  w.classify('r2', { files: ['src/core/a.js', 'src/ui/b.js'], impact: 'HIGH' })
+  const file = path.join(w.dir, '.git', 'architecture-pipeline', 'design', 'r2', 'state.json')
+  const old = JSON.parse(fs.readFileSync(file, 'utf8'))
+  delete old.panel
+  fs.writeFileSync(file, JSON.stringify(old))
+  w.classify('r2', { files: ['src/core/a.js', 'src/ui/b.js'], impact: 'HIGH' })
+  assert.equal(Object.hasOwn(w.state('r2'), 'panel'), false)
+  // The competence map is checked, not guessed; a LOW task gets no panel by asking.
+  assert.equal(w.run('classify', 'r3', '--file', w.put('f.json', { title: 't', files: ['src/core/a.js', 'src/ui/b.js'], impact: 'HIGH', competences: { security: { need: true } } })).code, 64, 'a chosen competence says why')
+  assert.equal(w.run('classify', 'r3', '--file', w.put('f.json', { title: 't', files: ['src/core/a.js', 'src/ui/b.js'], impact: 'HIGH', competences: { toString: { need: true, why: 'inherited' } } })).code, 64)
+  assert.equal(w.run('classify', 'r4', '--file', w.put('f.json', { title: 't', files: ['src/core/a.js'], panel: true })).code, 64)
+  assert.deepEqual(design.designConfigProblems({ panel: { models: { system_architect: 'no-such-model' } } }).length, 1)
 })

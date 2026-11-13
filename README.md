@@ -181,7 +181,8 @@ node --test tests/test_*_guard.mjs tests/test_agent_hook_commands.mjs tests/test
 bash tests/test_ui_review_scripts.sh
 node --test tests/test_visual_design.mjs                         # Visual Design Studio: стадии, гейт одобрения, resume
 node --test tests/test_architecture.mjs                          # конвейер оздоровления архитектуры: полный цикл в одноразовом репозитории, ~25 с
-node --test tests/test_architecture_design.mjs                   # архитектура до кода для одной задачи: LOW/MEDIUM/HIGH, гейт, дрейф, эскалация, действительность улик, ~15 с
+node --test tests/test_architecture_design.mjs                   # архитектура до кода для одной задачи: LOW/MEDIUM/HIGH, панель ролей, гейт, дрейф, эскалация, действительность улик, ~20 с
+tests/regress.sh                                                 # все node-тесты набора, кроме установщика и test_ui_review_scripts.sh: свод счётчиков, провал при ошибке раннера или нуле выполненных
 node --test tests/test_visual_tournament.mjs                     # турнир: бриф, запечатывание, матрица ревью, раунды, гибрид, серия
 node --test tests/test_design_skills.mjs                         # дизайн-скиллы: реестр, закрепление, выбор по домену, пакет брифа, установка
 AGENT_COLLAB_KIT_TEST_SOURCE="$PWD" node --test tests/test_install_*.mjs # установщик, ~3 мин (файлы параллельно)

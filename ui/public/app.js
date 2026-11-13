@@ -1675,7 +1675,143 @@ async function usecases() {
 const DOC_VERDICT_RU = { current: 'актуален', superseded: 'заменён', obsolete: 'устарел' }
 const DOC_VERDICT_TONE = { current: 'ok', superseded: 'warn', obsolete: 'bad' }
 
-const ROUTES = { overview, tasks, waiting, roster, kit, backlog, setup, architecture, usecases }
+// ---------- the design-first protocol: every design of the repository, its panel and its gate (read only) ----------
+
+const DESIGN_STAGE_RU = { requirements: 'требования', positions: 'позиции панели', cross_critique: 'перекрёстная критика', synthesis: 'синтез', proposals: 'предложения', decided: 'контракт записан', critiqued: 'критик одобрил', approved: 'гейт пройден', implementing: 'реализация', done: 'готово' }
+const SEAT_NOW_RU = { requirements: 'пишет требования', position: 'пишет позицию', critique: 'пишет критику', waiting: 'ждёт других', done: 'сдал' }
+const ANSWER_RU = { accepted: 'принято', rejected: 'отклонено', disputed: 'спор — решаете вы' }
+const COMPETENCE_RU = { product: 'продукт', analysis: 'бизнес-анализ', architecture: 'архитектура', testing: 'тестирование', ux: 'UX', security: 'безопасность и данные', platform: 'платформа' }
+
+function designCard(d) {
+  if (d.error) return el('div', { class: 'card' }, el('strong', { text: d.id }), el('div', { class: 'note bad', text: `Не читается: ${d.error}` }))
+  const card = el('details', { class: 'card group', open: true })
+  card.append(el('summary', {},
+    el('span', { class: 'name', text: `${d.id} — ${d.title}` }),
+    el('span', { class: 'pill', text: d.impact }),
+    el('span', { class: `pill ${d.stage === 'done' ? 'ok' : d.blocked ? 'bad' : ''}`, text: d.blocked ? 'заблокирован' : DESIGN_STAGE_RU[d.stage] || d.stage }),
+    el('span', { class: 'grow' })))
+  card.append(el('div', { class: 'muted small', text: `UX: ${d.ux_impact} · риск: ${d.risk_class} · задача журнала: ${d.task || 'не привязана'}` }))
+  if (d.blocked) card.append(el('div', { class: 'note bad', text: `Заблокирован: ${d.blocked}` }))
+  if (d.journal_problem) card.append(el('div', { class: 'note warn', text: `Журнал не прочитан: ${d.journal_problem}` }))
+  if (d.journal_news?.length) card.append(el('div', { class: 'note warn', text: `В журнале есть ответы, которые движок ещё не прочитал (${d.journal_news.map((n) => `${n.review} — ${n.verdict}`).join(', ')}): ведущая читает их следующей командой движка (design next).` }))
+  const p = d.panel
+  if (p) {
+    card.append(el('h3', { text: 'Компетенции' }), dataTable(['Компетенция', 'Нужна', 'Почему'], Object.entries(p.plan.competences).map(([name, c]) => el('tr', {}, td(COMPETENCE_RU[name] || name, 'nw'), td(c.need ? (c.required ? 'обязательна' : 'да') : 'нет', 'nw'), td(c.why)))))
+    card.append(el('h3', { text: 'Роли панели' }), dataTable(['Роль', 'Модель', 'Сейчас'], p.plan.seats.map((s) => el('tr', {}, td(s.title), td(s.model || '—', 'nw'), td(SEAT_NOW_RU[s.now] || s.now, 'nw')))))
+    card.append(el('div', { class: 'muted small', text: `Итог целиком читает один раз: ${p.plan.final_reviewer}. Независимость позиций заявлена ведущей, движок её не удостоверяет.` }))
+    if (p.positions.length) card.append(el('h3', { text: 'Позиции' }), dataTable(['Роль', 'Автор', 'Вид', 'Файл'], p.positions.map((x) => el('tr', {}, td(x.role, 'nw'), td(x.author, 'nw'), td(x.kind === 'proposal' ? 'предложение' : 'позиция', 'nw'), td(el('code', { text: x.file.split('/').pop(), title: x.file }))))))
+    const objections = p.critiques.flatMap((c) => c.objections.map((o) => ({ ...o, by: c.role })))
+    if (p.critiques.length) {
+      const answer = (key) => p.synthesis?.answers.find((a) => a.objection === key)
+      card.append(el('h3', { text: `Перекрёстная критика: ${p.critiques.length} роли, ${objections.length} возражений` }))
+      if (objections.length) card.append(dataTable(['Кто', 'К кому', 'Важность', 'Возражение', 'Ответ'], objections.map((o) => {
+        const a = answer(`${o.by}:${o.id}`)
+        return el('tr', {}, td(o.by, 'nw'), td(o.about, 'nw'), td(o.severity, 'nw'), td(o.claim), td(a ? `${ANSWER_RU[a.verdict]}${a.disposition ? ` → ${a.disposition}` : ''}: ${a.why}` : 'нет ответа'))
+      })))
+    }
+    if (p.synthesis && !p.synthesis.current) card.append(el('div', { class: 'note warn', text: 'Синтез написан по прежним критикам: ответить нужно заново.' }))
+    for (const r of p.resolutions) card.append(el('div', { class: 'note', text: `Вы решили ${r.objection}: ${r.outcome}` }))
+    const disputes = (d.next || []).find((n) => n.action === 'await_owner' && n.disputed)
+    if (disputes?.disputed.length) {
+      card.append(el('h3', { text: 'Споры — решение за вами' }))
+      for (const key of disputes.disputed) card.append(el('div', {}, el('div', { class: 'muted small', text: `${key} — в терминале, в папке проекта:` }), command(`${ARCH_BIN} design resolve ${d.id} --objection ${key} --outcome "ваше решение"`, `команду решения спора ${key}`)))
+    }
+  } else card.append(el('div', { class: 'muted small', text: 'Без панели ролей: порог настройки не достигнут.' }))
+  card.append(el('h3', { text: 'Гейт архитектуры' }), dataTable(['Критерий', 'Итог', 'На чём'], (d.gate || []).map((c) => el('tr', {}, td(c.criterion, 'nw'), td(c.pass ? (c.excepted ? 'исключение' : 'да') : 'нет', 'nw'), td(c.excepted ? `${c.evidence} — исключение: ${c.excepted}` : c.evidence)))))
+  if (d.next?.length) card.append(el('h3', { text: 'Следующий шаг' }), el('ul', {}, d.next.map((n) => el('li', {}, el('strong', { text: n.action }), n.command ? el('code', { text: ` ${n.command}` }) : '', n.owner ? el('span', { class: 'pill warn', text: 'ваше' }) : ''))))
+  return card
+}
+
+async function design() {
+  const data = await api('/api/design')
+  if (!data.initialised) return page('Проектирование', 'Протокол «архитектура до кода» в этом репозитории не открыт.', empty(data.reason || 'Нечего показать'))
+  if (!data.designs.length) return page('Проектирование', 'Проектов архитектуры в этом репозитории пока нет.', empty('Нечего показать'))
+  return page('Проектирование', `${data.designs.length} проект(ов) архитектуры в ${data.root}. Только чтение: решения — в терминале.`, ...data.designs.map(designCard))
+}
+
+// ---------- the design panel's settings: the machine's file, written from here; the project's, only shown ----------
+
+async function designPanel() {
+  const data = await api('/api/design-panel')
+  const writable = Boolean(data.writable)
+  const eff = data.effective
+  const sourceRu = { project: 'задано проектом — эта настройка машины не действует', machine: 'настройка машины', default: 'по умолчанию' }
+  // The form edits the machine's own file: a value the project sets is shown beside it, never copied into it. What
+  // the owner chose and did not save yet survives leaving the screen and a conflict: it is kept for this tab, with
+  // the fingerprint of the file it was chosen over.
+  const DRAFT_KEY = `design-panel-draft:${PROJECT}`
+  let kept = null
+  try {
+    kept = JSON.parse(sessionStorage.getItem(DRAFT_KEY) || 'null')
+  } catch { kept = null }
+  const fromDisk = { threshold: data.machine.threshold ?? data.defaults.threshold, optional: { ...(data.machine.optional || {}) }, models: { ...(data.machine.models || {}) }, final_reviewer: data.machine.final_reviewer ?? data.defaults.final_reviewer }
+  const draft = kept?.draft || fromDisk
+  const remember = () => { try { sessionStorage.setItem(DRAFT_KEY, JSON.stringify({ expect: data.expect, draft })) } catch { /* the draft is a convenience */ } }
+  const forget = () => { try { sessionStorage.removeItem(DRAFT_KEY) } catch { /* nothing kept */ } }
+  const note = el('div', {})
+  const keptNote = kept ? el('div', { class: `note ${kept.expect === data.expect ? '' : 'warn'}` },
+    kept.expect === data.expect ? 'Здесь ваши несохранённые изменения.' : 'Файл настройки изменился на диске, пока вы выбирали. Ваш выбор сохранён в форме — проверьте его и сохраните заново.',
+    ' ', el('button', { type: 'button', text: 'Сбросить к файлу', onclick: async () => { forget(); await route() } })) : null
+
+  const field = (label, control, source) => el('div', { class: 'row' }, el('span', { class: 'muted', text: label }), el('span', {}, control, source ? el('span', { class: 'muted small', text: ` · ${sourceRu[source] || source}` }) : ''))
+  const threshold = el('select', { 'aria-label': 'С какого уровня включается панель', disabled: !writable || undefined, onchange: (e) => { draft.threshold = e.target.value } },
+    data.thresholds.map((t) => el('option', { value: t, selected: t === draft.threshold || undefined, text: { off: 'выключена (только по просьбе)', MEDIUM: 'с MEDIUM', HIGH: 'с HIGH' }[t] })))
+  const RULE_RU = { panel: 'всегда, когда панель включена', ux_impact: 'обязательна при ux_impact MEDIUM или HIGH', risk_class: 'обязательна при классе риска', platform: 'обязательна при новом модуле или смене SDK' }
+  const optional = Object.entries(data.competences).filter(([, c]) => c.required !== 'panel').map(([name, c]) => el('div', {}, el('label', {},
+    el('input', { type: 'checkbox', checked: draft.optional[name] === true || undefined, disabled: !writable || undefined, onchange: (e) => { draft.optional[name] = e.target.checked } }),
+    ` ${COMPETENCE_RU[name] || name} — включать и без сигнала`), el('span', { class: 'muted small', text: ` (${RULE_RU[c.required]})` })))
+  const always = Object.entries(data.competences).filter(([, c]) => c.required === 'panel').map(([name]) => COMPETENCE_RU[name] || name).join(', ')
+  const models = Object.keys(eff.models).map((role) => el('tr', {}, td(data.roles[role]?.title || role),
+    td(el('input', { type: 'text', value: draft.models[role] ?? '', placeholder: eff.models[role], 'aria-label': `Модель для роли ${data.roles[role]?.title || role}`, disabled: !writable || undefined, oninput: (e) => { if (e.target.value.trim()) draft.models[role] = e.target.value.trim(); else delete draft.models[role] } }), 'nw'),
+    td(data.project.models?.[role] ? `проект: ${data.project.models[role]}` : '', 'nw')))
+  const reviewer = el('input', { type: 'text', value: draft.final_reviewer, 'aria-label': 'Кто читает итог', disabled: !writable || undefined, oninput: (e) => { draft.final_reviewer = e.target.value.trim() } })
+  const save = el('button', { type: 'button', class: 'primary', text: 'Сохранить', disabled: !writable || undefined, onclick: async () => {
+    save.disabled = true
+    note.replaceChildren()
+    try {
+      await post('/api/design-panel/apply', { settings: draft, expect: data.expect })
+      forget()
+      toast('Сохранено')
+      await route()
+    } catch (error) {
+      // What the owner chose stays: a failed save is retried, not retyped; a conflict takes the file's new state
+      // and keeps the choice.
+      save.disabled = false
+      remember()
+      note.replaceChildren(el('div', { class: 'note bad' }, error.message, ' ', el('button', { type: 'button', text: 'Взять файл с диска, сохранив выбор', onclick: () => route() })))
+    }
+  } })
+  const undo = data.can_revert && writable ? el('button', { type: 'button', text: 'Отменить последнее сохранение', onclick: async (e) => {
+    e.target.disabled = true
+    try {
+      await post('/api/design-panel/revert', { expect: data.expect })
+      forget()
+      toast('Возвращено')
+      await route()
+    } catch (error) {
+      e.target.disabled = false
+      note.replaceChildren(el('div', { class: 'note bad', text: error.message }))
+    }
+  } }) : null
+  return page('Панель проектирования', `Какие роли разбирают архитектуру задачи и на каких моделях. Файл машины: ${data.file}.`,
+    data.machine_problem ? el('div', { class: 'note bad', text: `Файл настройки машины не принимается движком: ${data.machine_problem}. Сохранение перезапишет его.` }) : null,
+    keptNote,
+    !writable ? el('div', { class: 'note', text: 'Панель запущена без права записи: менять настройку можно из панели, открытой из вашего терминала.' }) : null,
+    data.project_source && Object.keys(data.project).length ? el('div', { class: 'note warn', text: `Проект задаёт своё (${data.project_source}): его значения сильнее настройки машины. Меняется это только в терминале — collab notes install architecture.json.` }) : null,
+    // The form's own changes keep the draft (listeners on this form only, gone with the screen).
+    el('div', { onchange: remember, oninput: remember },
+    el('div', { class: 'card' },
+      field('Панель включается', threshold, eff.sources.threshold),
+      el('div', { class: 'muted small', text: `Всегда в панели: ${always}. Роль, которую требует сигнал задачи, здесь не выключается.` }),
+      ...optional,
+      field('Итог читает', reviewer, eff.sources.final_reviewer)),
+    el('h2', { text: 'Модели ролей' }),
+    dataTable(['Роль', 'Модель (пусто — по умолчанию)', 'Перекрыто'], models)),
+    el('div', { class: 'toolbar' }, save, undo),
+    note)
+}
+
+const ROUTES = { overview, tasks, waiting, roster, kit, backlog, setup, architecture, usecases, design, 'design-panel': designPanel }
 
 let badgeSeq = 0 // an older answer that arrives late must not overwrite a newer count
 
@@ -1695,7 +1831,7 @@ async function refreshBadge() {
   } catch { /* the badge is a convenience; the screens report real errors */ }
 }
 
-const TITLES = { overview: 'Обзор', tasks: 'Задачи', waiting: 'Ждёт вас', roster: 'Состав', kit: 'Скиллы и агенты', backlog: 'Бэклог мелочей', setup: 'Мастер настройки', architecture: 'Архитектура', usecases: 'Сценарии' }
+const TITLES = { overview: 'Обзор', tasks: 'Задачи', waiting: 'Ждёт вас', roster: 'Состав', kit: 'Скиллы и агенты', backlog: 'Бэклог мелочей', setup: 'Мастер настройки', architecture: 'Архитектура', usecases: 'Сценарии', design: 'Проектирование', 'design-panel': 'Панель проектирования' }
 
 async function route() {
   const seq = ++routeSeq

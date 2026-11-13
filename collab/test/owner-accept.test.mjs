@@ -193,3 +193,38 @@ test('plain `collab task <id>` still shows a task', async () => {
     w.cleanup()
   }
 })
+
+test('a decision recorded as the owner\'s is made only at the owner\'s terminal, and no agent settles an escalated one or rewrites it', async () => {
+  const w = world()
+  try {
+    const decision = await w.claude.createDecision({ title: 'Which shape', options: [{ id: 'a' }, { id: 'b' }] })
+    await w.claude.escalateDecision({ decision_id: decision.id, reason: 'the agents disagree' })
+    const decide = ['decide', decision.id, 'a', '--why', 'the owner decides']
+    const fromAgent = runCli(decide, { cwd: w.sbx.root, env: cleanEnv({ COLLAB_AGENT_ID: 'claude' }), options: w.sbx.options })
+    assert.equal(fromAgent.status, 3, fromAgent.stderr)
+    assert.match(fromAgent.stderr, /agent's shell/)
+    const noMarkers = { CLAUDECODE: '', CLAUDE_CODE_ENTRYPOINT: '', CODEX_SANDBOX: '', CODEX_THREAD_ID: '' }
+    const noTerminal = runCli(decide, { cwd: w.sbx.root, env: cleanEnv(noMarkers), options: w.sbx.options })
+    assert.equal(noTerminal.status, 3, noTerminal.stderr)
+    assert.match(noTerminal.stderr, /interactive terminal/)
+    assert.equal(w.claude.listDecisions().find((d) => d.id === decision.id).status, 'escalated', 'nothing changed')
+    // Every marker of an agent's shell refuses, not only the journal's own.
+    for (const marker of ['CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_THREAD_ID']) {
+      const r = runCli(decide, { cwd: w.sbx.root, env: cleanEnv({ ...noMarkers, [marker]: '1' }), options: w.sbx.options })
+      assert.equal(r.status, 3, `${marker}: ${r.stderr}`)
+      assert.match(r.stderr, new RegExp(`${marker} is set, so this is an agent's shell`), marker)
+    }
+    // Positions that disagree and then agree do not take the question back from the owner.
+    await w.claude.addPosition({ decision_id: decision.id, option: 'a', rationale: 'a keeps one owner of the rule' })
+    await w.codex.addPosition({ decision_id: decision.id, option: 'a', rationale: 'on reflection a is simpler' })
+    assert.equal(w.claude.listDecisions().find((d) => d.id === decision.id).status, 'escalated')
+    // An agent cannot settle what was handed to the owner…
+    await assert.rejects(() => w.codex.resolveDecision({ decision_id: decision.id, outcome: 'b', rationale: 'mine' }), (e) => e.code === CODES.NOT_PERMITTED && /escalated/.test(e.message))
+    // …nor rewrite what the owner decided.
+    const { resolveDecision } = await import('../src/domain/decisions.mjs')
+    await resolveDecision(w.claude.ctx, { decision_id: decision.id, outcome: 'a', rationale: 'the owner said a', decided_by_kind: 'user' })
+    await assert.rejects(() => w.codex.resolveDecision({ decision_id: decision.id, outcome: 'b', rationale: 'mine' }), (e) => e.code === CODES.NOT_PERMITTED && /decided by the owner/.test(e.message))
+  } finally {
+    w.cleanup()
+  }
+})

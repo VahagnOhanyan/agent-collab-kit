@@ -1069,7 +1069,32 @@ const COMMANDS = {
   reject: (api, parsed) => resolveApprovalInteractively(api, parsed, 'denied'),
 
   async decide(api, { args, flags }) {
-    // The owner settling a disagreement the agents could not.
+    // The owner settling a disagreement the agents could not. It is recorded as the owner's, so it is made the way
+    // an approval is: not from an agent's shell, and only at an interactive terminal.
+    // Every marker an agent's shell carries (the same list as the architecture engine's owner gate).
+    const agent = ['COLLAB_AGENT_ID', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_THREAD_ID'].find((k) => process.env[k])
+    if (agent) {
+      process.stderr.write(`refusing: ${agent} is set, so this is an agent's shell.\nA decision recorded as the owner's is made by the owner, at their own terminal.\n`)
+      process.exit(3)
+    }
+    if (!process.stdin.isTTY || !process.stdout.isTTY) {
+      process.stderr.write("refusing: collab decide needs an interactive terminal — it is the owner's decision, not a script's.\n")
+      process.exit(3)
+    }
+    const shown = api.listDecisions().find((d) => d.id === args[0])
+    if (!shown) {
+      process.stderr.write(`no decision ${args[0]}\n`)
+      process.exit(1)
+    }
+    out('', `${C.bold}${shown.title}${C.off} (${shown.status})`, ...(shown.positions || []).map((p) => `  ${p.agent}: ${p.option || ''} — ${p.rationale || ''}`), `  outcome  ${args.slice(1).join(' ') || flags.outcome}`, '')
+    // Barrier 3, as for approvals: the id typed back after reading what is being decided.
+    const rl = createInterface({ input: process.stdin, output: process.stdout })
+    const typed = await rl.question('Type the decision id to record this as your decision, anything else to abort: ')
+    rl.close()
+    if (typed.trim() !== shown.id) {
+      out('aborted — nothing changed')
+      process.exit(0)
+    }
     const decision = resolveDecision(api.ctx, {
       decision_id: args[0],
       outcome: args.slice(1).join(' ') || flags.outcome,

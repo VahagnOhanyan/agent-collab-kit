@@ -24,6 +24,8 @@ import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { ArchError, LEVELS, RISK_CLASSES, acquire, git, globToRegex, listFiles, locate, runOwned } from './arch-lib.mjs'
+import * as panelOf from './arch-panel.mjs'
+import { MACHINE_CONFIG_DIR } from '../collab/src/paths.mjs'
 
 const HERE = path.dirname(fileURLToPath(import.meta.url))
 const COLLAB = path.join(HERE, '..', 'bin', 'collab')
@@ -41,13 +43,17 @@ function writeJsonAtomic(file, data) {
 }
 
 export const IMPACTS = Object.freeze(['LOW', 'MEDIUM', 'HIGH'])
+export const UX_IMPACTS = Object.freeze(['NONE', 'LOW', 'MEDIUM', 'HIGH'])
 const rank = (impact) => IMPACTS.indexOf(impact)
 export const SIGNALS = Object.freeze(['new_module', 'sdk_migration', 'public_interface', 'cross_module', 'refactor', 'risk'])
 // What the architecture contract must say (the owner's gate list). Each is text, or { not_applicable: "<why>" }.
 export const OBLIGATIONS = Object.freeze(['responsibilities', 'interfaces', 'dependency_rules', 'data_flow_state', 'concurrency_errors', 'integration', 'tradeoffs_rejected', 'future_changes'])
 // The steps a lesson can blame: the step that should have caught the defect and did not.
 export const STEPS = Object.freeze(['classification', 'requirements', 'proposal', 'comparison', 'critique', 'gate', 'fitness', 'guardian', 'qa'])
-export const EXCEPTIONS = Object.freeze(['requirements', 'product_owner', 'proposals', 'contract', 'fitness', 'adrs', 'critic', 'guardian', 'qa'])
+export const EXCEPTIONS = Object.freeze(['requirements', 'product_owner', 'proposals', 'panel', 'cross_critique', 'contract', 'fitness', 'adrs', 'critic', 'guardian', 'qa'])
+// Gate criteria an exception is bound to the panel's roster for: a seat added later is not waived by it.
+const PANEL_CRITERIA = ['panel', 'cross_critique']
+const PANEL_STAGE_CRITERIA = ['panel', 'cross_critique', 'answers', 'disputes']
 const ARCHITECTS = ['system_architect', 'alternative_architect']
 // The journal's own vocabulary of what blocks (domain/spec.mjs uxGateProblem): a proven finding of these severities.
 const BLOCKING = new Set(['blocker', 'critical', 'major'])
@@ -70,7 +76,10 @@ export const DEFAULT_DESIGN = Object.freeze({
   scope: 'auto',
   limits: { critique_rounds: 2, slice_repairs: 2, amendments: 2 },
   approval: { risk_classes: ['destructive', 'data', 'security', 'production', 'financial'] },
-  roles: {}
+  roles: {},
+  // The design panel (arch-panel.mjs): from which impact, which optional competences, which models, who reads the
+  // result. The machine's own settings (`design-panel.json`, written from the owner panel) under the project's.
+  panel: {}
 })
 
 function merge(base, over) {
@@ -83,6 +92,23 @@ function merge(base, over) {
 // ---------- where things are, and the settings ----------
 
 const builtInRoles = () => readJson(path.join(HERE, 'design-roles.json')).roles
+export const COMPETENCES = () => readJson(path.join(HERE, 'design-roles.json')).competences
+export const machinePanelFile = (machineDir = MACHINE_CONFIG_DIR) => path.join(machineDir, 'design-panel.json')
+// The model refs a panel setting may name: the kit's model registry (`collab models`).
+export const MODEL_REFS = () => {
+  try {
+    const data = readJson(path.join(HERE, '..', 'collab', 'config', 'models.json'))
+    const refs = []
+    const walk = (v) => {
+      if (Array.isArray(v)) v.forEach(walk)
+      else if (isObject(v)) for (const [k, x] of Object.entries(v)) if (k === 'ref' && typeof x === 'string') refs.push(x); else walk(x)
+    }
+    walk(data)
+    return refs.length ? refs : null
+  } catch {
+    return null
+  }
+}
 
 // What a `design` section may say. One validator, used when the settings are loaded and (collab/src/notes.mjs) when
 // the owner installs them: a file that installs is a file that loads. Returns the problems, as text.
@@ -93,6 +119,7 @@ export function designConfigProblems(design, checks = {}) {
   for (const key of Object.keys(design)) if (!known.includes(key)) out.push(`"design.${key}" is not a setting — the settings are ${known.join(', ')}`)
   const globs = (v) => Array.isArray(v) && v.every((g) => typeof g === 'string' && g && !g.startsWith('/') && !g.split('/').includes('..'))
   for (const key of ['module_roots', 'public_interfaces', 'sdk_manifests']) if (design[key] !== undefined && !globs(design[key])) out.push(`"design.${key}" is a list of globs inside the repository`)
+  out.push(...panelOf.panelProblems(design.panel, builtInRoles(), COMPETENCES(), MODEL_REFS()).map((p) => p.replace('"panel', '"design.panel')))
   for (const key of ['modules', 'floors', 'limits', 'approval', 'roles']) if (design[key] !== undefined && !isObject(design[key])) out.push(`"design.${key}" is an object`)
   for (const [name, list] of Object.entries(isObject(design.modules) ? design.modules : {})) if (!globs(list)) out.push(`"design.modules.${name}" is a list of globs inside the repository`)
   for (const [key, value] of Object.entries(isObject(design.floors) ? design.floors : {})) {
@@ -123,9 +150,45 @@ export function designConfigProblems(design, checks = {}) {
   return out
 }
 
+// The panel settings as the owner panel shows them: the machine's file (which it may write), the project's
+// override (which it may not: that is the registry's, installed at the owner's terminal), the result and where each
+// value comes from, the competences and when each one is required. Reads only.
+export function panelSettings(cwd, { machineDir = MACHINE_CONFIG_DIR } = {}) {
+  const mfile = machinePanelFile(machineDir)
+  let machine = {}
+  let machineProblem = null
+  if (fs.existsSync(mfile)) {
+    try {
+      const raw = readJson(mfile)
+      if (!isObject(raw)) machineProblem = `${mfile} holds ${JSON.stringify(raw)?.slice(0, 40)}, not an object of settings`
+      else {
+        machine = raw
+        const bad = panelOf.panelProblems(machine, builtInRoles(), COMPETENCES(), MODEL_REFS())
+        if (bad.length) machineProblem = bad.join('; ')
+      }
+    } catch (e) {
+      machineProblem = e.message
+    }
+    if (machineProblem) machine = {}
+  }
+  let project = {}
+  let projectSource = null
+  try {
+    const where = locate(cwd)
+    const pointer = path.join(where.stateDir, 'design', 'config.json')
+    const pipeline = path.join(where.stateDir, 'state.json')
+    projectSource = fs.existsSync(pointer) ? readJson(pointer).config_path : fs.existsSync(pipeline) ? readJson(pipeline).config_path : null
+    if (projectSource && fs.existsSync(projectSource)) project = readJson(projectSource).design?.panel || {}
+  } catch {
+    // not a repository, or no design config: no project override
+  }
+  const roles = builtInRoles()
+  return { file: mfile, machine, machine_problem: machineProblem, project, project_source: projectSource, effective: panelOf.effectivePanel(machineProblem ? {} : machine, project), defaults: panelOf.DEFAULT_PANEL, thresholds: panelOf.PANEL_THRESHOLDS, competences: COMPETENCES(), roles: Object.fromEntries(Object.entries(roles).map(([k, r]) => [k, { title: r.title || k }])) }
+}
+
 // The settings file has the shape of architecture.json: { checks: {…}, design: {…} }. Which file: the one
 // `design init --config` pointed at, else the roadmap pipeline's own config, else the defaults.
-function loadConfig(stateDir) {
+function loadConfig(stateDir, machineDir = MACHINE_CONFIG_DIR) {
   const pointer = path.join(stateDir, 'design', 'config.json')
   const pipeline = path.join(stateDir, 'state.json')
   let source = null
@@ -143,10 +206,26 @@ function loadConfig(stateDir) {
   const config = { ...merge(DEFAULT_DESIGN, raw.design || {}), checks, source: source || 'defaults' }
   config.module_roots = config.module_roots.map((g) => g.replace(/\/+$/, ''))
   config.roles = merge(builtInRoles(), config.roles)
+  // The machine's panel settings: a file the owner writes from the panel; a broken one is a refusal, not defaults.
+  let machine = {}
+  const mfile = machinePanelFile(machineDir)
+  if (fs.existsSync(mfile)) {
+    try {
+      machine = readJson(mfile)
+    } catch (e) {
+      fail(`${mfile}: ${e.message}`, 64)
+    }
+    if (!isObject(machine)) fail(`${mfile}: not an object of settings`, 64)
+    const bad = panelOf.panelProblems(machine, config.roles, COMPETENCES(), MODEL_REFS())
+    if (bad.length) fail(`${mfile}: ${bad.join('; ')}`, 64)
+  }
+  config.panel = panelOf.effectivePanel(machine, raw.design?.panel || {})
   return config
 }
 
-export function open(cwd, id) {
+// `machineDir` — where the machine's settings live: the owner's own by default; a test or the owner panel names
+// theirs. A parameter of the library, never an environment variable or a CLI flag.
+export function open(cwd, id, { machineDir = MACHINE_CONFIG_DIR } = {}) {
   SNAPSHOTS.clear()
   const where = locate(cwd)
   if (id !== undefined && !/^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$/.test(String(id))) fail(`design id '${id}' must be letters, digits, dot, dash or underscore`, 64)
@@ -154,7 +233,7 @@ export function open(cwd, id) {
   const file = dir && path.join(dir, 'state.json')
   // The tree the work is in: the worktree this command was called from, which may not be the main checkout.
   const tree = git(cwd, ['rev-parse', '--show-toplevel']).out
-  return { root: where.root, tree, stateDir: where.stateDir, dir, id, config: loadConfig(where.stateDir), state: file && fs.existsSync(file) ? readJson(file) : null }
+  return { root: where.root, tree, stateDir: where.stateDir, dir, id, machineDir, config: loadConfig(where.stateDir, machineDir), state: file && fs.existsSync(file) ? readJson(file) : null }
 }
 
 export function init(cwd, { configPath, confirmOwner } = {}) {
@@ -283,6 +362,8 @@ export function classify(ctx, facts, { task } = {}) {
   if (facts.impact !== undefined && !IMPACTS.includes(facts.impact)) fail(`facts.impact is one of ${IMPACTS.join(', ')}`, 64)
   if (facts.risk_class !== undefined && !RISK_CLASSES.includes(facts.risk_class)) fail(`facts.risk_class is one of ${RISK_CLASSES.join(', ')}`, 64)
   if (facts.level !== undefined && !LEVELS.includes(facts.level)) fail(`facts.level is one of ${LEVELS.join(', ')}`, 64)
+  if (facts.ux_impact !== undefined && !UX_IMPACTS.includes(facts.ux_impact)) fail(`facts.ux_impact is one of ${UX_IMPACTS.join(', ')}`, 64)
+  if (facts.panel !== undefined && typeof facts.panel !== 'boolean') fail('facts.panel is true or false: true asks for a design panel whatever the impact', 64)
   if (task !== undefined && !/^[A-Za-z0-9_.-]{1,80}$/.test(String(task))) fail('--task is the journal task id', 64)
   return mutate(ctx, 'classify', (old, log) => {
     // A design answers for the task it was opened for: moving it to another task would release the first one.
@@ -300,7 +381,26 @@ export function classify(ctx, facts, { task } = {}) {
     const impact = IMPACTS[Math.max(rank(declared), rank(computed.floor), rank(before || 'LOW'))]
     // The impact and the risk class are part of what every approval stands on (`critiqueInputs`): raising either
     // voids the gate, the critic's verdict and the owner's approval by itself.
-    Object.assign(state, { title: facts.title.trim(), task: old?.task || task || null, files: facts.files, risk_class: risk, declared_impact: declared, impact, signals: computed.signals, reasons: computed.reasons, modules: computed.modules, escalation: null })
+    // The UX impact only rises: what a user will notice is not argued away by a later classification.
+    const ux = UX_IMPACTS[Math.max(UX_IMPACTS.indexOf(facts.ux_impact || 'NONE'), UX_IMPACTS.indexOf(old?.ux_impact || 'NONE'))]
+    Object.assign(state, { title: facts.title.trim(), task: old?.task || task || null, files: facts.files, risk_class: risk, declared_impact: declared, impact, signals: computed.signals, reasons: computed.reasons, modules: computed.modules, ux_impact: ux, escalation: null })
+    // The panel: on from the settings' threshold, or when the facts ask; the policy it was turned on under is kept in
+    // the design, so a later change of the settings, or a re-classification that omits it, never turns it off.
+    // A design from before panels has none and keeps none unless the facts ask for one.
+    const threshold = ctx.config.panel.threshold
+    // A state from before panels (no `panel` field at all) keeps the policy it was made under: only the facts can
+    // ask for a panel there, never the threshold.
+    const legacy = Boolean(old) && !Object.hasOwn(old, 'panel')
+    const wanted = Boolean(old?.panel) || facts.panel === true || (!legacy && threshold !== 'off' && rank(impact) >= rank(threshold))
+    if (facts.panel === true && impact === 'LOW') fail('a LOW task has no design stages, so no panel — declare "impact": "MEDIUM" (or higher) to give it one', 64)
+    if (wanted) {
+      const r = panelOf.resolveCompetences(COMPETENCES(), { declared: facts.competences, facts: { ux_impact: ux, risk_class: risk, signals: computed.signals }, settings: ctx.config.panel, before: old?.panel?.competences })
+      if (r.problems.length) fail(`the competence map: ${r.problems.join('; ')}`, 64)
+      const roles = [...new Set([...(old?.panel?.roles || []), ...r.roles])]
+      state.panel = { roles, competences: r.competences, final_reviewer: old?.panel?.final_reviewer || ctx.config.panel.final_reviewer, since: old?.panel?.since || nowIso() }
+    } else if (!old?.panel && !legacy) state.panel = null
+    for (const key of ['positions', 'panel_critiques', 'resolutions']) state[key] ||= []
+    state.synthesis ||= null
     if (state.architecture) state.architecture.problems = validateContract(ctx.config, state.architecture.contract, state)
     // A LOW task has no gate to wait for: the snapshot its later changes are measured against is taken now.
     if (!state.baseline && impact === 'LOW') state.baseline = foreignDirt(ctx, state)
@@ -437,11 +537,33 @@ const roleSignature = (ctx, role) => [ctx.config.roles[role]?.summary || '', ctx
 // What every reviewer's brief says about the task besides the artifacts: its title, the files it may change, why
 // it has its impact, its base, and the earlier failures shown for context. A verdict given on one scope is not a
 // verdict on another. (The checkout's path is left out: the same design is judged the same from any worktree.)
+// Where the panel stands, computed in one place for every reader (record, gate, next, panelPlan, view): each seat's
+// instructions per stage, the owner's waivers, the current positions, the bundle the critiques must be about, the
+// current critiques and the synthesis of exactly them.
+const seatSig = (ctx) => (role, stage) => sha256(JSON.stringify([stage, ...roleSignature(ctx, role), stage === 'position' ? ctx.config.roles[role]?.panel_output || '' : CRITIQUE_OUTPUT]))
+function panelNow(ctx, s) {
+  const sig = seatSig(ctx)
+  const proposals = currentProposals(s)
+  const waived = new Set(PANEL_CRITERIA.filter((x) => exceptionFor(s, x)))
+  const criteria = panelOf.panelCriteria(s, proposals, sig, waived)
+  const positions = panelOf.currentPositions(s, sig)
+  const bundle = panelOf.positionBundle(s, proposals, sig)
+  const critiques = panelOf.currentCritiques(s, bundle, sig)
+  const cbundle = panelOf.critiqueBundle(critiques)
+  const synthesis = panelOf.currentSynthesis(s, cbundle)
+  const positionsIn = criteria[0].pass || waived.has('panel')
+  const critiquesIn = criteria[1].pass || (waived.has('cross_critique') && positionsIn)
+  const resolutions = (s.resolutions || []).filter((r) => r.synthesis === synthesis?.identity)
+  const openDisputes = synthesis ? synthesis.answers.filter((a) => a.verdict === 'disputed' && !resolutions.some((r) => r.objection === a.objection)).map((a) => a.objection) : []
+  return { sig, proposals, waived, criteria, positions, bundle, critiques, cbundle, synthesis, positionsIn, critiquesIn, resolutions, openDisputes }
+}
+// What the panel's seats are told: a project that changes a seat's instructions has another panel.
+const panelSeats = (ctx, s) => (s.panel ? s.panel.roles.map((r) => [r, ...roleSignature(ctx, r), ctx.config.roles[r]?.panel_output || '']) : null)
 const briefContext = (ctx, s) => [s.title, s.files, s.reasons, s.base, lessonsFor(ctx, designFiles(s)).map((l) => [l.id, l.defect, l.root_cause])]
 function critiqueInputs(ctx, s) {
   const adrs = adrPaths(s.architecture?.contract).map((p) => [p, hashFile(ctx.tree, p)])
   const questions = lessonsFor(ctx, s.files).filter((l) => l.remedy.kind === 'checklist' && l.remedy.role === 'architecture_critic').map((l) => [l.id, l.remedy.question])
-  return sha256(JSON.stringify([s.architecture?.sha256 || null, s.requirements?.sha256 || null, currentProposals(s).map((p) => [p.role, p.sha256]).sort(), adrs, s.impact, s.risk_class, questions, roleSignature(ctx, 'architecture_critic'), briefContext(ctx, s)]))
+  return sha256(JSON.stringify([s.architecture?.sha256 || null, s.requirements?.sha256 || null, currentProposals(s).map((p) => [p.role, p.sha256]).sort(), adrs, s.impact, s.risk_class, questions, roleSignature(ctx, 'architecture_critic'), briefContext(ctx, s), ...(s.panel ? [panelOf.panelIdentity(s, currentProposals(s), seatSig(ctx)), panelSeats(ctx, s)] : [])]))
 }
 
 // ---------- the journal: where the two judgements are made ----------
@@ -468,7 +590,9 @@ function reviewRequest(ctx, state, role, token, extra) {
   })
   // The brief is named by its text, and the instructions name the brief: a request answers exactly what it showed.
   const briefFile = keepFixed(ctx, `brief-${role}`, '.md', briefText(ctx, role, { ...extra, adrs }))
-  return { tool: 'request_review', task_id: state.task, reviewer_role: def.collab_role, slot: def.slot, blocking: false, instructions: `${token}\nRead the brief and answer it: ${briefFile}`, brief: briefFile }
+  // A panel's final review is read by the reviewer its settings name, not by whoever holds the role first.
+  const routed = role === 'architecture_critic' && state.panel?.final_reviewer ? { reviewer_agent: state.panel.final_reviewer, procedure: `run the review with ${state.panel.final_reviewer}'s review skill; if ${state.panel.final_reviewer} cannot take it, tell the owner — do not hand it to another agent silently` } : {}
+  return { tool: 'request_review', task_id: state.task, reviewer_role: def.collab_role, slot: def.slot, blocking: false, ...routed, instructions: `${token}\nRead the brief and answer it: ${briefFile}`, brief: briefFile }
 }
 // One answered review, weighed by the journal's own rule for a blocking finding: proven (it has evidence), and
 // blocker / critical / major — whatever the verdict word says.
@@ -510,7 +634,7 @@ function briefText(ctx, role, extra = {}) {
   const sees = new Set(def.sees || [])
   const lessons = sees.has('lessons') ? lessonsFor(ctx, designFiles(state)) : []
   const lines = [
-    `You are the ${role.replace(/_/g, ' ').toUpperCase()} of one engineering task. ${def.summary}`,
+    `You are the ${(def.title || role.replace(/_/g, ' ')).toUpperCase()} of one engineering task. ${def.summary}`,
     def.read_only ? 'You only read: change nothing, create nothing.' : 'You may change only the files named below.',
     '',
     `Repository: ${ctx.tree}`,
@@ -520,7 +644,17 @@ function briefText(ctx, role, extra = {}) {
     `Base commit: ${state.base}`
   ]
   if (sees.has('requirements') && state.requirements) lines.push(`Requirements: ${state.requirements.file}`)
-  if (sees.has('proposals')) for (const p of currentProposals(state)) lines.push(`Proposal (${p.role}, by ${p.author}): ${p.file}`)
+  // A position is written without the other seats' texts; a critique reads all of them.
+  if (sees.has('proposals') || extra.stage === 'critique') for (const p of currentProposals(state)) lines.push(`Proposal (${p.role}, by ${p.author}): ${p.file}`)
+  const pn = state.panel ? panelNow(ctx, state) : null
+  if (extra.stage === 'critique') for (const p of pn.positions) lines.push(`Position (${p.role}, by ${p.author}): ${p.file}`)
+  if (sees.has('panel') && pn) {
+    for (const p of pn.positions) lines.push(`Panel position (${p.role}, by ${p.author}): ${p.file}`)
+    for (const c of pn.critiques) lines.push(`Panel critique (${c.role}, by ${c.author}): ${c.file}`)
+    if (pn.synthesis) lines.push(`The lead's synthesis — an answer to every objection: ${pn.synthesis.file}`)
+    for (const r of pn.resolutions) lines.push(`The owner settled ${r.objection}: ${r.outcome}`)
+    lines.push('', 'This is the whole result of a design panel, and you read it once. Besides the contract, judge the synthesis: is every ACCEPTED objection really taken by the contract section it names, is every REJECTED one rebutted on the evidence and not waved away, and does the contract follow what the owner settled? A synthesis that only books answers is a finding.')
+  }
   if (sees.has('architecture') && state.architecture) lines.push(`The architecture contract (v${state.architecture.version}): ${state.architecture.file}`)
   if (sees.has('slices') && state.slices.length) lines.push(`Slices: ${JSON.stringify(state.slices)}`)
   for (const a of extra.adrs || []) lines.push(`ADR ${a.path}, as the contract stands on it: ${a.copy}`)
@@ -531,11 +665,22 @@ function briefText(ctx, role, extra = {}) {
   const questions = lessons.filter((l) => l.remedy.kind === 'checklist' && l.remedy.role === role)
   if (questions.length) lines.push('', 'Earlier failures in this code left these questions for your role — answer each:', ...questions.map((l) => `- [${l.id}] ${l.remedy.question} (then: ${l.defect})`))
   else if (lessons.length) lines.push('', 'Earlier failures in this code (for context):', ...lessons.map((l) => `- [${l.id}] ${l.defect} — root cause: ${l.root_cause}`))
-  lines.push('', 'What you hand back:', def.output)
+  if (extra.stage === 'position') lines.push('', 'Write your POSITION: this seat\'s own view of what the architecture must serve and must not break. You do not see the other seats\' positions, and you do not ask for them: an independent view is the point.')
+  if (extra.stage === 'critique') lines.push('', 'Write your CRITIQUE of the other seats\' texts above, from your seat\'s point of view: what is wrong, missing or risky, with evidence (file:line, a requirement, a quoted line). An objection without evidence is a hypothesis: say so.')
+  const output = extra.stage === 'critique' ? CRITIQUE_OUTPUT : extra.stage === 'position' ? def.panel_output || def.output : def.output
+  lines.push('', 'What you hand back:', output)
   return lines.join('\n') + '\n'
 }
-export function brief(ctx, role) {
+const CRITIQUE_OUTPUT = 'JSON: {"objections": [{"id": "o1", "about": "<the seat whose text it answers, or requirements>", "severity": "blocker | major | minor | nit", "claim": "what is wrong", "evidence": "file:line, a requirement or a quoted line", "instead": "what you propose"}]}. An empty list is an answer: nothing to object to.'
+export function brief(ctx, role, { stage = null } = {}) {
   const def = roleOf(ctx, role)
+  if (stage !== null && !['position', 'critique'].includes(stage)) fail('--stage is position or critique', 64)
+  if (stage) {
+    const text = briefText(ctx, role, { stage })
+    const pn = ctx.state.panel ? panelNow(ctx, ctx.state) : null
+    const inputs = !pn || (ARCHITECTS.includes(role) && stage === 'position') ? null : stage === 'position' ? panelOf.positionInputs(ctx.state, role, pn.sig) : panelOf.critiqueInputs(pn.bundle, role, pn.sig)
+    return { role, stage, ...(inputs ? { inputs } : {}), brief: keepFixed(ctx, `brief-${role}-${stage}`, '.md', text), sha256: sha256(text), model: ctx.config.panel.models[role] || null, level: def.level?.[ctx.state.impact] || 'L1', record: `design record ${ctx.id} --role ${role}${ARCHITECTS.includes(role) && stage === 'position' ? '' : ` --stage ${stage}`} --file <answer>${inputs ? ` --inputs ${inputs}` : ''} --author <vendor>/<model>#<label>` }
+  }
   // QA is told which implementation it is about to verify, and hands that identity back with its record.
   const a = role === 'qa_engineer' ? assess(ctx) : null
   // Only once every slice is verified on what the tree holds: an identity issued earlier would name work not yet checked.
@@ -564,8 +709,9 @@ function parseQa(text) {
 
 // Everything a seat hands back is brought by the lead: the engine saw no session. What it can hold a record to
 // is recorded with it — who, of what text, answering which requirements, about which implementation.
-export function record(ctx, role, file, by) {
+export function record(ctx, role, file, by, { stage = null, inputs = null } = {}) {
   const state = need(ctx)
+  if (stage !== null && !['position', 'critique'].includes(stage)) fail('--stage is position or critique (a panel seat), or none', 64)
   roleOf(ctx, role)
   author(by)
   const text = readInput(file)
@@ -573,7 +719,30 @@ export function record(ctx, role, file, by) {
   if (state.impact === 'LOW') fail('a LOW task has no design artifacts — implement it and run `design complete`', 65)
   return mutate(ctx, 'record', (s, log) => {
     notBlocked(s)
-    if (role === 'requirements_analyst') {
+    if (stage && !s.panel) fail(`design '${s.id}' has no panel — positions and critiques are a panel's (\`"panel": true\` in the facts of \`design classify\` asks for one)`, 65)
+    if (stage === 'position' && ARCHITECTS.includes(role)) stage = null // an architect's position is its proposal
+    const pn = s.panel ? panelNow(ctx, s) : null
+    // One session is one point of view: no author holds two seats' texts, whichever was recorded first.
+    const seatText = (except) => (pn ? [...pn.positions, ...pn.proposals] : currentProposals(s)).filter((p) => p.role !== except)
+    // What the answer was briefed on (`design brief` gave it): an answer to an older brief is about other inputs.
+    const proven = (expected) => {
+      if (inputs !== expected) fail(`this ${stage} answers ${inputs ? `inputs ${inputs.slice(0, 12)}` : 'no named inputs'}; the seat's brief now stands on ${expected.slice(0, 12)} — brief the seat again (\`design brief ${s.id} --role ${role} --stage ${stage}\`) and pass --inputs from it`, 65)
+      return expected
+    }
+    if (stage === 'position') {
+      if (!panelOf.positionSeats(s.panel).includes(role)) fail(`${role} writes no position in this panel — the seats are ${panelOf.positionSeats(s.panel).join(', ')} (architects hand in proposals)`, 64)
+      if (!s.requirements) fail('positions answer the requirements — record those first', 65)
+      if (seatText(role).some((p) => p.author === by)) fail(`${by} already wrote another seat's text — one session is one point of view`, 65)
+      const at = proven(panelOf.positionInputs(s, role, pn.sig))
+      s.positions = [...s.positions.filter((p) => p.role !== role), stored(ctx, `position-${role}.md`, text, by, { role, inputs: at })]
+    } else if (stage === 'critique') {
+      if (!panelOf.critiqueSeats(s.panel).includes(role)) fail(`${role} does not critique in this panel — the seats are ${panelOf.critiqueSeats(s.panel).join(', ')}`, 64)
+      if (!pn.positionsIn) fail(`a critique reads every position, and they are not all in: ${pn.criteria[0].evidence}`, 65)
+      const parsed = panelOf.parseCritique(text, panelOf.critiqueSeats(s.panel))
+      if (parsed.problem) fail(parsed.problem, 64)
+      const at = proven(panelOf.critiqueInputs(pn.bundle, role, pn.sig))
+      s.panel_critiques = [...s.panel_critiques.filter((c) => c.role !== role), { ...stored(ctx, `critique-${role}.json`, text, by), role, inputs: at, objections: parsed.objections }]
+    } else if (role === 'requirements_analyst') {
       // New requirements are a new question: who confirmed them, and what was proposed, answered the old one.
       if (s.requirements?.sha256 !== sha256(text)) s.product_owner = null
       s.requirements = stored(ctx, 'requirements.md', text, by)
@@ -589,6 +758,7 @@ export function record(ctx, role, file, by) {
     } else if (ARCHITECTS.includes(role)) {
       if (!s.requirements) fail('proposals answer the requirements — record those first', 65)
       const others = currentProposals(s).filter((p) => p.role !== role)
+      if (pn && pn.positions.some((p) => p.author === by)) fail(`${by} already wrote another seat's text — one session is one point of view`, 65)
       if (others.some((p) => p.author === by)) fail(`${by} already handed in a proposal — a second one from the same session is not a second opinion`, 65)
       if (others.some((p) => p.sha256 === sha256(text))) fail('this text is already recorded as a proposal — the same proposal under another name is not a second one', 65)
       s.proposals = [...others, stored(ctx, `proposal-${role}.md`, text, by, { role, requirements_sha: s.requirements.sha256 })]
@@ -606,6 +776,46 @@ export function record(ctx, role, file, by) {
     const a = assess({ ...ctx, state: s })
     log({ event: 'recorded', role, author: by, stage: a.stage })
     return { role, recorded: true, stage: a.stage, next: a.next }
+  })
+}
+
+// ---------- the panel's synthesis and the owner's word on its disputes ----------
+
+// The lead answers every objection of the current critiques at once: accepted (and where the architecture takes it),
+// rejected (and why), or disputed — the owner's to settle. A new critique makes another set of objections.
+export function synthesize(ctx, file, by) {
+  const state = need(ctx)
+  author(by)
+  const text = readInput(file)
+  if (!state.panel) fail(`design '${state.id}' has no panel: there is nothing to synthesize`, 65)
+  return mutate(ctx, 'synthesize', (s, log) => {
+    notBlocked(s)
+    const pn = panelNow(ctx, s)
+    if (!pn.critiquesIn) fail(`the synthesis answers every critique, and they are not all in: ${pn.criteria[1].evidence}`, 65)
+    const parsed = panelOf.parseSynthesis(text, panelOf.objectionsOf(pn.critiques), OBLIGATIONS)
+    if (parsed.problem) fail(parsed.problem, 64)
+    s.synthesis = { ...stored(ctx, 'synthesis.json', text, by), critique_bundle: pn.cbundle, identity: panelOf.synthesisIdentity(text, pn.cbundle), answers: parsed.answers }
+    s.final = null
+    const a = assess({ ...ctx, state: s })
+    const disputed = parsed.answers.filter((x) => x.verdict === 'disputed').map((x) => x.objection)
+    log({ event: 'synthesized', author: by, answers: parsed.answers.length, disputed })
+    return { synthesized: true, answers: parsed.answers.length, disputed, stage: a.stage, next: a.next }
+  })
+}
+// A dispute of the current synthesis, settled by the owner at their terminal. Bound to that synthesis: a new one
+// asks again.
+export function resolve(ctx, objection, outcome, { owner }) {
+  const state = need(ctx)
+  requireOwner(owner, 'settling a dispute of the design panel')
+  if (!(typeof outcome === 'string' && outcome.trim().length >= 10)) fail('--outcome is required: what the owner decided (10+ characters)', 64)
+  const synthesis = state.panel ? panelNow(ctx, state).synthesis : null
+  if (!synthesis || !synthesis.answers.some((a) => a.objection === objection && a.verdict === 'disputed')) fail(`'${objection}' is not a dispute of the current synthesis${synthesis ? ` — they are ${synthesis.answers.filter((a) => a.verdict === 'disputed').map((a) => a.objection).join(', ') || 'none'}` : ''}`, 65)
+  return mutate(ctx, 'resolve', (s, log) => {
+    if (panelNow(ctx, s).synthesis?.identity !== synthesis.identity) fail('the synthesis changed while the owner was deciding — look again', 65)
+    s.resolutions = [...s.resolutions.filter((r) => !(r.objection === objection && r.synthesis === synthesis.identity)), { objection, outcome: outcome.trim(), synthesis: synthesis.identity, at: nowIso() }]
+    s.final = null
+    log({ event: 'dispute_resolved', objection, outcome: outcome.trim() })
+    return { resolved: objection, outcome: outcome.trim(), stage: assess({ ...ctx, state: s }).stage }
   })
 }
 
@@ -678,7 +888,8 @@ export function decide(ctx, file, by, { amend = false, reason = null } = {}) {
   })
 }
 
-const exceptionFor = (state, criterion) => state.exceptions.find((e) => e.criterion === criterion && e.arch_sha === (state.architecture?.sha256 || null))
+const rosterSha = (state) => sha256(JSON.stringify(state.panel?.roles || []))
+const exceptionFor = (state, criterion) => state.exceptions.find((e) => e.criterion === criterion && (PANEL_CRITERIA.includes(criterion) ? e.roster === rosterSha(state) : e.arch_sha === (state.architecture?.sha256 || null)))
 
 // The critic's verdict is taken from the journal: the review of the bound task, slot `challenger`, whose request
 // carries the mark of the contract as it stands. Who may be that reviewer is the journal's rule, not the engine's.
@@ -733,7 +944,7 @@ export function gateReport(ctx) {
   if (state.impact === 'LOW') return [{ criterion: 'impact', pass: true, evidence: 'LOW: no architecture gate' }]
   const req = state.requirements
   add('requirements', Boolean(req), req ? `${req.file} by ${req.author}` : 'not recorded')
-  if (state.impact === 'HIGH') {
+  if (state.impact === 'HIGH' || state.panel) {
     const po = state.product_owner
     add('product_owner', po && po.verdict === 'confirmed' && po.requirements_sha === req?.sha256 && po.author !== req?.author, !po ? 'the requirements are not confirmed by a product-owner seat' : po.requirements_sha !== req?.sha256 ? 'the requirements changed after they were confirmed' : `${po.verdict} by ${po.author}${po.notes ? `: ${po.notes}` : ''}`)
     const current = currentProposals(state)
@@ -742,6 +953,9 @@ export function gateReport(ctx) {
     // authors worked without seeing each other is the lead's procedure — recorded here as declared, not certified.
     add('proposals', both && new Set(current.map((p) => p.author)).size === current.length, !both ? `${current.length} of 2 proposals answer the current requirements (${ARCHITECTS.join(' and ')})` : `${current.map((p) => `${p.role} by ${p.author}`).join('; ')} — independence declared by the lead, not certified`)
   }
+  // The panel: every needed competence has its seat's text, every seat critiqued exactly these texts, every
+  // objection has an answer, every dispute was settled by the owner.
+  if (state.panel) for (const c of panelNow(ctx, state).criteria) add(c.criterion, c.pass, c.evidence)
   const arch = state.architecture
   add('contract', arch && !arch.problems.length, !arch ? 'not recorded' : arch.problems.length ? arch.problems.join('; ') : `v${arch.version} ${arch.sha256.slice(0, 12)} by ${arch.author}`)
   const fitness = fitnessOf(arch?.contract)
@@ -803,7 +1017,7 @@ export function except(ctx, criterion, reason, { owner }) {
   if (!(typeof reason === 'string' && reason.trim().length >= 10)) fail('--reason is required: why this criterion does not have to hold here', 64)
   return mutate(ctx, 'except', (s, log) => {
     // An exception belongs to the contract it was granted for: a new version of the architecture needs it again.
-    s.exceptions.push({ criterion, reason: reason.trim(), arch_sha: state.architecture?.sha256 || null, at: nowIso() })
+    s.exceptions.push({ criterion, reason: reason.trim(), arch_sha: state.architecture?.sha256 || null, ...(PANEL_CRITERIA.includes(criterion) ? { roster: rosterSha(s) } : {}), at: nowIso() })
     log({ event: 'exception', criterion, reason: reason.trim(), arch_sha: state.architecture?.sha256 || null })
     return { excepted: criterion, for_contract: state.architecture?.sha256 || null }
   })
@@ -993,7 +1207,9 @@ export function assess(ctx) {
   const stale = admitted ? s.slices.filter((slice) => !s.slice_state[slice.id]?.verified || s.slice_state[slice.id].evidence !== sliceEvidence(ctx, s, slice)).map((x) => x.id) : s.slices.map((x) => x.id)
   const qa = admitted && !stale.length && s.slices.length ? qaFindings(ctx, s) : []
   const finished = admitted && !s.blocked && !escalated && !stale.length && !qa.length && Boolean(s.final) && s.final.evidence === finalId(ctx, s)
-  const stage = low ? (finished ? 'done' : 'implementing') : !s.requirements ? 'requirements' : !s.architecture ? 'proposals' : holds ? (finished ? 'done' : s.slices.length ? 'implementing' : 'approved') : lastCritique(ctx, s)?.verdict === 'approved' ? 'critiqued' : 'decided'
+  // A panel's own stages come between the requirements and the contract: which of its criteria is the first to fail.
+  const panelStage = s.panel && !holds ? { panel: 'positions', cross_critique: 'cross_critique', answers: 'synthesis', disputes: 'synthesis' }[failed.find((c) => PANEL_STAGE_CRITERIA.includes(c.criterion))?.criterion] : null
+  const stage = low ? (finished ? 'done' : 'implementing') : !s.requirements ? 'requirements' : panelStage || (!s.architecture ? 'proposals' : holds ? (finished ? 'done' : s.slices.length ? 'implementing' : 'approved') : lastCritique(ctx, s)?.verdict === 'approved' ? 'critiqued' : 'decided')
 
   const reason = s.blocked ? `blocked: ${s.blocked.reason}`
     : escalated ? `the change outgrew its classification (${escalated.reasons.join('; ')}) — \`design classify ${id}\` again, then finish the design stages it now needs`
@@ -1021,6 +1237,10 @@ export function assess(ctx) {
     const step = {
       requirements: () => act('requirements', `record ${id} --role requirements_analyst --file <requirements.md> ${who}`),
       product_owner: () => act('confirm_requirements', `record ${id} --role product_owner --file <confirmation.json> ${who}`, { note: 'a different session than the analyst\'s' }),
+      panel: () => act('positions', `panel ${id}`, { missing: failed.find((c) => c.criterion === 'panel')?.evidence, note: 'each seat a separate fresh session with its own brief (`design brief --role <r> --stage position`); none sees another\'s text' }),
+      cross_critique: () => act('cross_critique', `panel ${id}`, { note: 'every seat reads all positions once (`design brief --role <r> --stage critique`) and hands back its objections' }),
+      answers: () => act('synthesize', `synthesize ${id} --file <synthesis.json> ${who}`, { note: 'one answer per objection: accepted (with the contract section that takes it), rejected (with the reasoning) or disputed (the owner decides)' }),
+      disputes: () => act('await_owner', `resolve ${id} --objection <seat:id> --outcome <text>`, { owner: true, disputed: panelNow(ctx, s).openDisputes }),
       proposals: () => act('proposals', `record ${id} --role <system_architect | alternative_architect> --file <proposal.md> ${who}`, { missing: ARCHITECTS.filter((r) => !currentProposals(s).some((p) => p.role === r)), note: 'two separate fresh sessions, each briefed without the other\'s text (`design brief`)' }),
       contract: () => act(s.architecture ? 'complete_contract' : 'decide', contractCmd, { problems: s.architecture?.problems || [], note: s.impact === 'HIGH' ? 'compare the proposals in "comparison", name "chosen"' : 'one bounded design within the existing architecture' }),
       fitness: () => act('add_fitness', contractCmd, { note: 'at least one objective fitness function' }),
@@ -1033,7 +1253,12 @@ export function assess(ctx) {
       owner_approval: () => act('await_owner', `approve ${id}`, { owner: true, reason: `risk class ${s.risk_class}` })
     }
     const contractReady = s.architecture && !s.architecture.problems.length
-    const steps = failed.filter((c) => !['fitness', 'adrs', 'critic'].includes(c.criterion) || contractReady).map((c) => step[c.criterion]())
+    // With a panel, the contract is written from its synthesis: nothing about the contract is asked before that.
+    // The panel goes one stage at a time (its first open criterion), and its positions step already asks for the
+    // architects' proposals.
+    const firstPanel = failed.find((c) => PANEL_STAGE_CRITERIA.includes(c.criterion))
+    const shown = firstPanel ? failed.filter((c) => !PANEL_STAGE_CRITERIA.includes(c.criterion) || c === firstPanel).filter((c) => !['proposals', 'contract', 'fitness', 'adrs', 'critic'].includes(c.criterion)) : failed
+    const steps = shown.filter((c) => !['fitness', 'adrs', 'critic'].includes(c.criterion) || contractReady).map((c) => step[c.criterion]())
     next = steps.length ? steps : [act('gate', `gate ${id}`)]
   } else if (!admitted) next = [act('gate', `gate ${id}`)]
   else if (!s.slices.length) next = [act('cut_slices', `slices ${id} --file <slices.json>`)]
@@ -1105,7 +1330,7 @@ function commitCheck(ctx, command, inputsOf, inputs, fn, agrees) {
   return mutate(ctx, command, (s, log) => {
     notBlocked(s)
     SNAPSHOTS.clear()
-    if (JSON.stringify(loadConfig(ctx.stateDir)) !== JSON.stringify(ctx.config)) fail('the design config changed while the check ran — run the check again under the current one', 65)
+    if (JSON.stringify(loadConfig(ctx.stateDir, ctx.machineDir)) !== JSON.stringify(ctx.config)) fail('the design config changed while the check ran — run the check again under the current one', 65)
     if (inputsOf(s) !== inputs) fail('the design or the tree changed while it was being checked (a check or another session edited a file?) — run the check again', 65)
     const out = fn(s, log)
     const why = agrees(assess({ ...ctx, state: s }), out)
@@ -1218,6 +1443,47 @@ export function status(ctx) {
   const a = assess(ctx)
   return { id: s.id, title: s.title, task: s.task, impact: s.impact, declared: s.declared_impact, risk_class: s.risk_class, reasons: s.reasons, stage: a.stage, blocked: s.blocked, escalation: a.escalation, config: ctx.config.source, requirements: s.requirements ? { author: s.requirements.author } : null, architecture: s.architecture ? { version: s.architecture.version, sha256: s.architecture.sha256, author: s.architecture.author } : null, proposals: currentProposals(s).map((p) => ({ role: p.role, author: p.author })), critiques: s.critiques.map((c) => ({ review: c.review, version: c.version, verdict: c.verdict, blocking: c.blocking, reviewer: c.reviewer, independence: c.independence, current: c.inputs === critiqueInputs(ctx, s) })), exceptions: s.exceptions, counters: s.counters, gate: a.gate, slices: s.slices.map((x) => ({ id: x.id, verified: !a.stale.includes(x.id), guardian: s.slice_state[x.id]?.guardian?.verdict || s.slice_state[x.id]?.awaiting || null })), eligible: { ok: a.eligible, reason: a.reason }, completion_problem: a.problem, next: a.next }
 }
+// Who the lead starts now, on which model, with which brief — the panel's seats and where each one stands. Starts
+// nobody: the lead starts each seat as a separate fresh session (in Claude Code: the Agent tool with that model).
+export function panelPlan(ctx) {
+  const s = need(ctx)
+  if (!s.panel) return { panel: false, note: `design '${s.id}' has no panel (threshold ${ctx.config.panel.threshold}; \`"panel": true\` in the facts asks for one)` }
+  const pn = panelNow(ctx, s)
+  const { proposals, critiques } = pn
+  const competenceOf = (role) => Object.entries(COMPETENCES()).find(([, c]) => c.roles.includes(role))?.[0] || null
+  const seats = s.panel.roles.map((role) => {
+    const def = ctx.config.roles[role] || {}
+    const wrote = role === 'requirements_analyst' ? Boolean(s.requirements) : ARCHITECTS.includes(role) ? proposals.some((p) => p.role === role) : pn.positions.some((p) => p.role === role)
+    const critiqued = critiques.some((c) => c.role === role)
+    // A waived stage is not asked for: the plan goes on from what there is.
+    const now = role === 'requirements_analyst' ? (wrote ? 'done' : 'requirements')
+      : !s.requirements ? 'waiting' : !wrote && !pn.waived.has('panel') ? 'position' : !pn.positionsIn ? 'waiting' : !critiqued && !pn.waived.has('cross_critique') ? 'critique' : 'done'
+    const brief = ['position', 'critique'].includes(now) ? `design brief ${s.id} --role ${role} --stage ${now}` : now === 'requirements' ? `design brief ${s.id} --role ${role}` : null
+    return { role, title: def.title || role, competence: competenceOf(role), now, model: ctx.config.panel.models[role] || null, brief }
+  })
+  return { panel: true, final_reviewer: s.panel.final_reviewer, competences: s.panel.competences, seats, start_now: seats.filter((x) => x.brief).map((x) => ({ role: x.role, model: x.model, brief: x.brief })), note: 'start each seat as a separate fresh session on its model, give it only its brief, record what it hands back; the final reviewer reads the whole result once as the critic' }
+}
+
+// What the owner panel shows of one design: the recorded state and the assessment of it, read only — nothing is
+// written, no brief is made. Answers the journal holds that the engine has not read yet are listed as news:
+// the next command of the engine reads them (\`design next\`).
+export function view(ctx, { journal = null } = {}) {
+  const s = need(ctx)
+  const a = assess(ctx)
+  const seen = new Set([...s.critiques.map((c) => c.review), ...(s.guardian_seen || [])])
+  const news = (journal || []).filter((r) => r.task_id === s.task && ['challenger', 'architecture'].includes(r.slot) && ['approved', 'changes_requested'].includes(r.verdict) && String(r.instructions || '').startsWith(`design:${s.id}:`) && !seen.has(r.id)).map((r) => ({ review: r.id, slot: r.slot, verdict: r.verdict, reviewer: r.reviewer }))
+  const proposals = currentProposals(s)
+  const pn = s.panel ? panelNow(ctx, s) : null
+  const panel = s.panel ? {
+    plan: panelPlan(ctx),
+    positions: [...proposals.map((p) => ({ role: p.role, author: p.author, file: p.file, kind: 'proposal' })), ...pn.positions.map((p) => ({ role: p.role, author: p.author, file: p.file, kind: 'position' }))],
+    critiques: pn.critiques.map((c) => ({ role: c.role, author: c.author, objections: c.objections })),
+    synthesis: s.synthesis ? { author: s.synthesis.author, current: Boolean(pn.synthesis), answers: s.synthesis.answers } : null,
+    resolutions: pn.resolutions
+  } : null
+  return { id: s.id, title: s.title, task: s.task, impact: s.impact, ux_impact: s.ux_impact || 'NONE', risk_class: s.risk_class, stage: a.stage, blocked: s.blocked?.reason || null, gate: a.gate, eligible: a.eligible, reason: a.reason, problem: a.problem, next: a.next, panel, journal_news: news }
+}
+
 export function list(cwd) {
   const dir = path.join(locate(cwd).stateDir, 'design')
   return (fs.existsSync(dir) ? fs.readdirSync(dir) : []).filter((id) => fs.existsSync(path.join(dir, id, 'state.json'))).map((id) => {

@@ -71,7 +71,8 @@ export function addPosition(ctx, { decision_id, option, rationale }) {
       { agent: ctx.agentId, option, rationale, at: tx.iso() }
     ]
     const distinct = new Set(positions.map((p) => p.option))
-    const status = distinct.size > 1 ? 'disputed' : decision.status === 'disputed' ? 'open' : decision.status
+    // Handed to the owner, it stays the owner's: a later position changes what the owner reads, not who decides.
+    const status = decision.status === 'escalated' ? 'escalated' : distinct.size > 1 ? 'disputed' : decision.status === 'disputed' ? 'open' : decision.status
 
     const next = tx.put('decisions', { ...decision, positions, status })
     touchAgent(tx, ctx)
@@ -91,6 +92,13 @@ export function resolveDecision(ctx, { decision_id, outcome, rationale, adr_ref 
 
     // A disputed decision cannot be closed by one of the disputing agents: that
     // would be exactly "whoever speaks last wins". It goes to the owner.
+    // Escalated is the same question, already handed to the owner; and what the owner decided no agent rewrites.
+    if (decided_by_kind === 'agent' && decision.decided_by_kind === 'user') {
+      throw new CollabError(CODES.NOT_PERMITTED, `decision ${decision_id} was decided by the owner — an agent does not overwrite it`, { id: decision_id })
+    }
+    if (decision.status === 'escalated' && decided_by_kind === 'agent') {
+      throw new CollabError(CODES.NOT_PERMITTED, `decision ${decision_id} is escalated to the owner — only the owner settles it now (\`collab decide\` at their terminal)`, { id: decision_id })
+    }
     if (decision.status === 'disputed' && decided_by_kind === 'agent') {
       throw new CollabError(
         CODES.NOT_PERMITTED,

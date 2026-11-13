@@ -91,6 +91,8 @@ test('MEDIUM, through the real journal: the critic and the guardian are reviews,
     await assert.rejects(claude.completeTask({ task_id: task.id, summary: 'done' }), refusedByGuard)
     await assert.rejects(claude.updateTask({ task_id: task.id, status: 'completed' }), refusedByGuard)
 
+    // The machine's own panel settings must not reach the test.
+    design('init', '--config', put('architecture.json', { design: { panel: { threshold: 'off', optional: { ux: false, security: false, platform: false } } } }))
     design('classify', 'd1', '--file', put('facts.json', { title: 'cross-module change', files: ['backend/test/x.mjs'], impact: 'MEDIUM' }), '--task', task.id)
     // A design exists and is not finished: lowering the declaration in the same call does not get past it.
     await assert.rejects(claude.updateTask({ task_id: task.id, status: 'completed', spec: { arch_impact: 'LOW' } }), refusedByGuard)
