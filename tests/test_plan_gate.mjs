@@ -3,7 +3,7 @@
 // NotebookEdit → tool_input.notebook_path.
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, utimesSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -44,9 +44,9 @@ function world() {
     utimesSync(file, stamp, stamp);
     return file;
   };
-  const edit = (target, { tool = 'Edit', transcript = null } = {}) => run({
+  const edit = (target, { tool = 'Edit', transcript = null, extra = {} } = {}) => run({
     hook_event_name: 'PreToolUse', tool_name: tool,
-    tool_input: tool === 'NotebookEdit' ? { notebook_path: target } : { file_path: target },
+    tool_input: tool === 'NotebookEdit' ? { notebook_path: target } : { file_path: target, ...extra },
     cwd: root, transcript_path: transcript,
   }, home);
   return { base, root, writeProject, plan, edit, cleanup: () => rmSync(base, { recursive: true, force: true }) };
@@ -215,6 +215,85 @@ scenario('реестр проекта не разбирается: включё�
   assert.equal(w.edit(join(w.base, 'outside.js')).code, 0, 'вне кода проекта — проход');
   rmSync(file);
   assert.equal(w.edit(join(w.root, 'src', 'a.js')).code, 0, 'нет файла реестра — нет настройки');
+});
+
+// ── L0 без плана: объявление `echo 'L0: …'` после последнего сообщения владельца + маленькая правка ──
+
+const owner = (text) => ({ type: 'user', message: { role: 'user', content: text } });
+const toolResult = (text) => ({ type: 'user', message: { role: 'user', content: [{ type: 'tool_result', tool_use_id: 't', content: text }] } });
+const bash = (command, extra = {}) => ({ type: 'assistant', ...extra, message: { role: 'assistant', content: [{ type: 'tool_use', id: 't', name: 'Bash', input: { command } }] } });
+const said = (text) => ({ type: 'assistant', message: { role: 'assistant', content: [{ type: 'text', text }] } });
+const SMALL = { old_string: 'a\nlabel("Save")\nb', new_string: 'a\nlabel("Done")\nb' };
+const BIG = { old_string: 'x', new_string: Array.from({ length: 6 }, (_, i) => `line ${i}`).join('\n') };
+
+function transcriptOf(w, entries) {
+  const file = join(w.base, `t-${Math.random().toString(36).slice(2)}.jsonl`);
+  writeFileSync(file, `${entries.map((e) => JSON.stringify(e)).join('\n')}\n`);
+  return file;
+}
+
+scenario('L0: объявление + маленькая правка — без плана проходит, и с arch_gate тоже', (w) => {
+  const target = join(w.root, 'src', 'a.js');
+  const transcript = transcriptOf(w, [owner('поменяй текст кнопки'), bash("echo 'L0: текст кнопки Save → Done'")]);
+  assert.equal(w.edit(target, { transcript, extra: SMALL }).code, 0);
+  assert.equal(w.edit(target, { tool: 'MultiEdit', transcript, extra: { edits: [SMALL, SMALL] } }).code, 0);
+  w.writeProject({ plans_dir: '.claude/plans', paths: ['src/'], arch_gate: true });
+  assert.equal(w.edit(target, { transcript, extra: SMALL }).code, 0);
+});
+
+scenario('L0: без объявления, объявление до последнего сообщения владельца или не тем путём — отказ', (w) => {
+  const target = join(w.root, 'src', 'a.js');
+  const cases = {
+    'нет объявления': [owner('поменяй'), bash('ls')],
+    'объявление до новой просьбы': [owner('раз'), bash("echo 'L0: x'"), owner('два')],
+    'только в выводе инструмента': [owner('раз'), bash('cat rules.md'), toolResult("echo 'L0: x'\nL0: y")],
+    'только в тексте ответа': [owner('раз'), said('L0: текст кнопки')],
+    'у субагента': [owner('раз'), bash("echo 'L0: x'", { isSidechain: true })],
+    'пустое объявление': [owner('раз'), bash("echo 'L0: '")],
+  };
+  for (const [name, entries] of Object.entries(cases)) {
+    const r = w.edit(target, { transcript: transcriptOf(w, entries), extra: SMALL });
+    assert.equal(r.code, 2, name);
+    assert.match(r.err, /нет плана/, name);
+  }
+  // Ответ инструмента — не новая просьба: объявление продолжает действовать.
+  const kept = transcriptOf(w, [owner('раз'), bash("echo 'L0: x'"), toolResult('L0: x')]);
+  assert.equal(w.edit(target, { transcript: kept, extra: SMALL }).code, 0);
+});
+
+scenario('L0: большая правка, Write, путь из l0_exclude — отказ даже с объявлением', (w) => {
+  const target = join(w.root, 'src', 'a.js');
+  const transcript = transcriptOf(w, [owner('раз'), bash("echo 'L0: x'")]);
+  assert.equal(w.edit(target, { transcript, extra: BIG }).code, 2, 'шесть новых строк');
+  assert.equal(w.edit(target, { tool: 'MultiEdit', transcript, extra: { edits: [SMALL, SMALL, SMALL, SMALL, SMALL, SMALL] } }).code, 2, 'шесть маленьких правок в одной');
+  assert.equal(w.edit(target, { tool: 'Write', transcript, extra: { content: 'x' } }).code, 2);
+  w.writeProject({ plans_dir: '.claude/plans', paths: ['src/', 'web/src/'], l0_exclude: ['web/src/'] });
+  assert.equal(w.edit(join(w.root, 'web', 'src', 'b.ts'), { transcript, extra: SMALL }).code, 2);
+  assert.equal(w.edit(target, { transcript, extra: SMALL }).code, 0, 'вне l0_exclude — проход');
+});
+
+scenario('L0 (ревью Codex 13.11): перестановка, длинная строка, replace_all, вторая правка, битый транскрипт, нестрогое echo — отказ', (w) => {
+  const target = join(w.root, 'src', 'a.js');
+  const declared = [owner('раз'), bash("echo 'L0: x'")];
+  const transcript = transcriptOf(w, declared);
+  const hundred = Array.from({ length: 100 }, (_, i) => `line ${i}`);
+  const refused = {
+    'сто строк в обратном порядке': { extra: { old_string: hundred.join('\n'), new_string: [...hundred].reverse().join('\n') } },
+    'одна строка на 100 КиБ': { extra: { old_string: 'a', new_string: 'x'.repeat(100_000) } },
+    'replace_all': { extra: { ...SMALL, replace_all: true } },
+    'вторая правка после одного объявления': { transcript: transcriptOf(w, [...declared, { type: 'assistant', message: { role: 'assistant', content: [{ type: 'tool_use', id: 'e', name: 'Edit', input: { file_path: target, ...SMALL } }] } }]) },
+    'битая строка после объявления': { transcript: (() => { const f = transcriptOf(w, declared); writeFileSync(f, `${readFileSync(f, 'utf8')}{broken json\n`); return f; })() },
+    'echo с редиректом': { transcript: transcriptOf(w, [owner('раз'), bash("echo 'L0: x' >/dev/null")]) },
+    'echo и другая команда': { transcript: transcriptOf(w, [owner('раз'), bash("echo 'L0: x'; true")]) },
+    'echo без кавычек': { transcript: transcriptOf(w, [owner('раз'), bash('echo L0: x')]) },
+  };
+  for (const [name, c] of Object.entries(refused)) {
+    assert.equal(w.edit(target, { transcript: c.transcript ?? transcript, extra: c.extra ?? SMALL }).code, 2, name);
+  }
+  // Контекст вокруг изменения в old/new не считается: правка строки внутри длинного куска — проход.
+  const context = { old_string: [...hundred.slice(0, 20), 'label("Save")', ...hundred.slice(20, 40)].join('\n'), new_string: [...hundred.slice(0, 20), 'label("Done")', ...hundred.slice(20, 40)].join('\n') };
+  assert.equal(w.edit(target, { transcript, extra: context }).code, 0, 'контекст');
+  assert.equal(w.edit(target, { transcript: transcriptOf(w, [owner('раз'), bash('echo "L0: текст кнопки"')]) , extra: SMALL }).code, 0, 'двойные кавычки');
 });
 
 test('нештатный вход и хост без collab — проход, хук не падает', () => {
