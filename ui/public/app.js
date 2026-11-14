@@ -1677,8 +1677,8 @@ const DOC_VERDICT_TONE = { current: 'ok', superseded: 'warn', obsolete: 'bad' }
 
 // ---------- the design-first protocol: every design of the repository, its panel and its gate (read only) ----------
 
-const DESIGN_STAGE_RU = { requirements: 'требования', positions: 'позиции панели', cross_critique: 'перекрёстная критика', synthesis: 'синтез', proposals: 'предложения', decided: 'контракт записан', critiqued: 'критик одобрил', approved: 'гейт пройден', implementing: 'реализация', done: 'готово' }
-const SEAT_NOW_RU = { requirements: 'пишет требования', position: 'пишет позицию', critique: 'пишет критику', waiting: 'ждёт других', done: 'сдал' }
+const DESIGN_STAGE_RU = { roster: 'состав ждёт одобрения', requirements: 'требования', positions: 'позиции панели', cross_critique: 'перекрёстная критика', synthesis: 'синтез', proposals: 'предложения', decided: 'контракт записан', critiqued: 'критик одобрил', approved: 'гейт пройден', implementing: 'реализация', done: 'готово' }
+const SEAT_NOW_RU = { requirements: 'пишет требования', position: 'пишет позицию', critique: 'пишет критику', waiting: 'ждёт других', waiting_owner: 'ждёт вашего одобрения', done: 'сдал' }
 const ANSWER_RU = { accepted: 'принято', rejected: 'отклонено', disputed: 'спор — решаете вы' }
 const COMPETENCE_RU = { product: 'продукт', analysis: 'бизнес-анализ', architecture: 'архитектура', testing: 'тестирование', ux: 'UX', security: 'безопасность и данные', platform: 'платформа' }
 
@@ -1697,7 +1697,10 @@ function designCard(d) {
   const p = d.panel
   if (p) {
     card.append(el('h3', { text: 'Компетенции' }), dataTable(['Компетенция', 'Нужна', 'Почему'], Object.entries(p.plan.competences).map(([name, c]) => el('tr', {}, td(COMPETENCE_RU[name] || name, 'nw'), td(c.need ? (c.required ? 'обязательна' : 'да') : 'нет', 'nw'), td(c.why)))))
-    card.append(el('h3', { text: 'Роли панели' }), dataTable(['Роль', 'Модель', 'Сейчас'], p.plan.seats.map((s) => el('tr', {}, td(s.title), td(s.model || '—', 'nw'), td(SEAT_NOW_RU[s.now] || s.now, 'nw')))))
+    if (p.plan.approve) card.append(el('div', { class: 'note warn' }, el('strong', { text: 'Состав панели ждёт вашего одобрения. ' }), 'Посмотрите, зачем каждая роль в этой задаче, и одобрите в терминале, в папке проекта:', command(`${ARCH_BIN} ${p.plan.approve}`, 'команду одобрения состава')))
+    card.append(el('h3', { text: 'Роли панели' }), dataTable(['Роль', 'Что делает', 'Почему в этой задаче', 'Модель', 'Сейчас'], p.plan.seats.map((s) => el('tr', {}, td(s.title), td(s.what_it_does), td(`${s.why_here || '—'}${s.rule ? ` (${s.rule})` : ''}`), td(s.model || '—', 'nw'), td(SEAT_NOW_RU[s.now] || s.now, 'nw')))))
+    const e = p.plan.estimate
+    if (e) card.append(el('div', { class: 'muted small', text: `Смета: ${e.seat_runs} запусков ролей (${Object.entries(e.by_model).map(([m, n]) => `${m} — ${n}`).join(', ')}) и финальное ревью ${e.final_review.by}; около ${e.minutes_in_parallel} мин параллельно, ${e.minutes_one_after_another} мин по очереди — ориентир из настройки, не замер.` }))
     card.append(el('div', { class: 'muted small', text: `Итог целиком читает один раз: ${p.plan.final_reviewer}. Независимость позиций заявлена ведущей, движок её не удостоверяет.` }))
     if (p.positions.length) card.append(el('h3', { text: 'Позиции' }), dataTable(['Роль', 'Автор', 'Вид', 'Файл'], p.positions.map((x) => el('tr', {}, td(x.role, 'nw'), td(x.author, 'nw'), td(x.kind === 'proposal' ? 'предложение' : 'позиция', 'nw'), td(el('code', { text: x.file.split('/').pop(), title: x.file }))))))
     const objections = p.critiques.flatMap((c) => c.objections.map((o) => ({ ...o, by: c.role })))

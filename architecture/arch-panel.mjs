@@ -23,7 +23,10 @@ export const DEFAULT_PANEL = Object.freeze({
   // The model the lead is advised to start each seat on (a ref of the model registry, e.g. "sonnet", "opus").
   models: { system_architect: 'sonnet', alternative_architect: 'opus', product_owner: 'sonnet', requirements_analyst: 'sonnet', ux_specialist: 'sonnet', security_specialist: 'opus', platform_specialist: 'sonnet', test_strategist: 'sonnet' },
   // Who reads the whole package once at the end (the critic's journal review): the lead's procedure, not routing.
-  final_reviewer: 'codex'
+  final_reviewer: 'codex',
+  // The estimate `design panel` shows the owner before the seats start: minutes one seat's run takes, and the final review.
+  run_minutes: 8,
+  final_minutes: 20
 })
 const MODEL_REF = /^[a-z0-9][a-z0-9.-]{0,40}$/
 const ARCHITECTS = ['system_architect', 'alternative_architect']
@@ -53,6 +56,7 @@ export function panelProblems(panel, roles, competences, modelRefs = null) {
       else if (modelRefs && !modelRefs.includes(ref)) out.push(`"panel.models.${role}": "${ref}" is not in the model registry (collab models)`)
     }
   }
+  for (const key of ['run_minutes', 'final_minutes']) if (panel[key] !== undefined && !(Number.isInteger(panel[key]) && panel[key] >= 1 && panel[key] <= 240)) out.push(`"panel.${key}" is a whole number of minutes, 1–240`)
   if (panel.final_reviewer !== undefined && (typeof panel.final_reviewer !== 'string' || !/^[a-z0-9-]{1,40}$/.test(panel.final_reviewer))) out.push('"panel.final_reviewer" is an agent id from the roster')
   return out
 }
@@ -66,6 +70,8 @@ export function effectivePanel(machine = {}, project = {}) {
     optional: { ...(machine?.optional || {}), ...(project?.optional || {}) },
     models: { ...DEFAULT_PANEL.models, ...(machine?.models || {}), ...(project?.models || {}) },
     final_reviewer: pick('final_reviewer'),
+    run_minutes: pick('run_minutes'),
+    final_minutes: pick('final_minutes'),
     sources: Object.fromEntries(Object.keys(DEFAULT_PANEL).map((k) => [k, source(k)]))
   }
 }
@@ -88,7 +94,7 @@ export function resolveCompetences(competences, { declared = {}, facts, settings
   for (const [name, entry] of Object.entries(declared || {})) {
     if (!Object.hasOwn(competences, name)) problems.push(`competence "${name}" is not one of ${Object.keys(competences).join(', ')}`)
     else if (!isObject(entry) || typeof entry.need !== 'boolean') problems.push(`competence "${name}": { "need": true | false, "why": "…" }`)
-    else if (entry.need === true && !(typeof entry.why === 'string' && entry.why.trim().length >= 5)) problems.push(`competence "${name}": "why" says what the task needs it for`)
+    else if (entry.need === true && !(typeof entry.why === 'string' && entry.why.trim().length >= 10)) problems.push(`competence "${name}": "why" says what this seat will look at in this task (10+ characters)`)
   }
   const out = {}
   for (const [name, def] of Object.entries(competences)) {
@@ -97,8 +103,11 @@ export function resolveCompetences(competences, { declared = {}, facts, settings
     const earlier = before?.[name]?.need === true
     if (because && lead?.need === false) problems.push(`competence "${name}" is required (${because}) — the lead cannot decline it`)
     const need = Boolean(because) || earlier || lead?.need === true || settings.optional?.[name] === true
-    const why = because ? `required: ${because}` : earlier ? before[name].why : lead?.need === true ? String(lead.why) : settings.optional?.[name] === true ? 'wanted by the settings' : String(lead?.why || 'not needed')
-    out[name] = { need, why, required: Boolean(because) }
+    // The owner decides whether a seat is worth its cost from this: what the seat will look at in THIS task, in the
+    // lead's words — for a required seat too (the rule says it must be there, not what it is for here).
+    const why = lead?.need === true ? String(lead.why).trim() : earlier ? before[name].why : null
+    if (need && !why) problems.push(`competence "${name}" is in the panel (${because ? `required: ${because}` : settings.optional?.[name] === true ? 'wanted by the settings' : 'chosen earlier'}) — say in its "why" what it will look at in this task, so the owner can judge it`)
+    out[name] = { need, required: Boolean(because), rule: because ? `required: ${because}` : settings.optional?.[name] === true ? 'wanted by the settings' : null, why: need ? why : String(lead?.why || '') }
   }
   const roles = [...new Set(Object.entries(out).filter(([, c]) => c.need).flatMap(([name]) => competences[name].roles))]
   return { competences: out, roles, problems }
@@ -173,11 +182,16 @@ export function parseSynthesis(text, objections, sections) {
   return { answers: parsed.answers.map((a) => ({ objection: a.objection, verdict: a.verdict, why: String(a.why).trim(), ...(a.disposition ? { disposition: a.disposition } : {}) })) }
 }
 
+// What the owner approves: the seats and why each one is there.
+export const rosterIdentity = (s) => sha256(JSON.stringify([s.panel?.roles || [], Object.entries(s.panel?.competences || {}).map(([k, c]) => [k, c.need, c.why]).sort()]))
+export const rosterApproved = (s) => Boolean(s.panel?.approved) && s.panel.approved.identity === rosterIdentity(s)
+
 // The panel's own gate criteria, as { criterion, pass, evidence, missing } — added to the gate when the design has a
 // panel. `proposals` stays the gate's own criterion. `waived` — the criteria the owner excepted: the next criterion
 // then stands on what there is, not on what was waived.
 export function panelCriteria(s, proposals, sig, waived = new Set()) {
   const out = []
+  out.push({ criterion: 'roster', pass: rosterApproved(s), evidence: rosterApproved(s) ? `the owner approved ${s.panel.roles.length} seat(s) ${s.panel.approved.at}` : s.panel.approved ? 'the seats or their reasons changed since the owner approved them' : 'the owner has not approved the seats yet (`design panel-approve`)' })
   const positions = currentPositions(s, sig)
   const missingPositions = positionSeats(s.panel).filter((r) => !positions.some((p) => p.role === r))
   const missingProposals = ARCHITECTS.filter((r) => s.panel.roles.includes(r) && !proposals.some((p) => p.role === r))
@@ -185,9 +199,10 @@ export function panelCriteria(s, proposals, sig, waived = new Set()) {
   const bundle = positionBundle(s, proposals, sig)
   const critiques = currentCritiques(s, bundle, sig)
   const missingCritiques = critiqueSeats(s.panel).filter((r) => !critiques.some((c) => c.role === r))
-  const positionsIn = out[0].pass || waived.has('panel')
+  const named = (n) => out.find((c) => c.criterion === n)
+  const positionsIn = named('panel').pass || waived.has('panel')
   out.push({ criterion: 'cross_critique', pass: positionsIn && !missingCritiques.length, missing: missingCritiques, evidence: !positionsIn ? 'the positions are not all in' : missingCritiques.length ? `no critique of the current positions from: ${missingCritiques.join(', ')}` : `${critiques.length} critique(s), ${objectionsOf(critiques).length} objection(s)` })
-  const critiquesIn = out[1].pass || (waived.has('cross_critique') && positionsIn)
+  const critiquesIn = named('cross_critique').pass || (waived.has('cross_critique') && positionsIn)
   const synthesis = critiquesIn ? currentSynthesis(s, critiqueBundle(critiques)) : null
   out.push({ criterion: 'answers', pass: Boolean(synthesis), evidence: !critiquesIn ? 'the critiques are not all in' : synthesis ? `${synthesis.answers.length} answer(s) by ${synthesis.author}: ${['accepted', 'rejected', 'disputed'].map((v) => `${synthesis.answers.filter((a) => a.verdict === v).length} ${v}`).join(', ')}` : 'no synthesis of the current critiques (`design synthesize`)' })
   const disputed = synthesis ? synthesis.answers.filter((a) => a.verdict === 'disputed') : []

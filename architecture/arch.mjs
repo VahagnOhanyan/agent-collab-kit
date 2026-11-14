@@ -178,6 +178,13 @@ function main() {
       case 'brief': return emit(design.brief(at(), need(flags.role, '--role'), { stage: flags.stage === undefined ? null : flags.stage }))
       case 'record': return emit(design.record(at(), need(flags.role, '--role'), file(), flags.author, { stage: flags.stage === undefined ? null : flags.stage, inputs: flags.inputs === undefined ? null : flags.inputs }))
       case 'panel': return emit(design.panelPlan(at()))
+      case 'panel-approve': {
+        const ctx = at()
+        const plan = design.panelPlan(ctx)
+        const table = (plan.seats || []).map((x) => `  ${x.title} (${x.model || 'default'}) — ${x.why_here || '?'}${x.rule ? ` [${x.rule}]` : ''}`).join('\n')
+        const est = plan.estimate ? `\n  runs ${plan.estimate.seat_runs} + final review by ${plan.estimate.final_review.by}; about ${plan.estimate.minutes_in_parallel} min in parallel, ${plan.estimate.minutes_one_after_another} min one after another` : ''
+        return emit(design.panelApprove(ctx, { owner: ownerOf("Approval of the design panel's seats", ctx, `${table}${est}`) }))
+      }
       case 'view': return emit(design.view(at()))
       case 'synthesize': return emit(design.synthesize(at(), file(), flags.author))
       case 'resolve': {

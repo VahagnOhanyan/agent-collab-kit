@@ -62,7 +62,7 @@ function repoWithDesign({ projectPanel = null } = {}) {
   const cfg = join(aux, 'architecture.json')
   writeFileSync(cfg, JSON.stringify({ design: { modules: { core: ['src/core/**'], ui: ['src/ui/**'] }, panel: projectPanel || { threshold: 'off', optional: { ux: false, security: false, platform: false } } } }))
   design.init(dir, { configPath: cfg })
-  design.classify(design.open(dir, 'd1'), { title: 'a cross-module change', files: ['src/core/a.js', 'src/ui/b.js'], panel: true, competences: { ux: { need: true, why: 'a new state on screen' } } }, { task: 'tsk_1' })
+  design.classify(design.open(dir, 'd1'), { title: 'a cross-module change', files: ['src/core/a.js', 'src/ui/b.js'], panel: true, competences: { product: { need: true, why: 'what the person keeps' }, analysis: { need: true, why: 'the rules of the change' }, architecture: { need: true, why: 'core and ui boundary' }, testing: { need: true, why: 'how it is proven' }, ux: { need: true, why: 'a new state on screen' } } }, { task: 'tsk_1' })
   return { dir, cfg }
 }
 const tree = (dir) => {
@@ -91,6 +91,8 @@ test('the design screen shows every design with its panel, gate and next step, a
   assert.equal(d.stage, 'requirements')
   assert.ok(d.panel.plan.seats.some((s) => s.role === 'ux_specialist'))
   assert.equal(d.panel.plan.competences.ux.why, 'a new state on screen')
+  assert.equal(d.panel.plan.seats.find((x) => x.role === 'ux_specialist').why_here, 'a new state on screen')
+  assert.equal(d.panel.plan.approve, 'design panel-approve d1', 'the screen says the seats wait for the owner')
   assert.ok(d.gate.some((c) => c.criterion === 'panel' && !c.pass))
   assert.equal((await send(started, 'HEAD', '/api/design')).status, 200)
   assert.deepEqual(tree(stateDir), before, 'reading the screen wrote nothing — no state, no event, no brief')

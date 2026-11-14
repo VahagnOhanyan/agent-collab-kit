@@ -866,19 +866,42 @@ test('QA is told the implementation only once every slice is verified', () => {
 })
 
 const PANEL_ON = { panel: { threshold: 'HIGH', optional: { ux: false, security: false, platform: false }, final_reviewer: 'codex' } }
+// The lead's word for every seat of a panel: what it will look at in this task.
+const WHY = (...names) => Object.fromEntries(names.map((n) => [n, { need: true, why: `the ${n} view of this very task` }]))
+const ALWAYS = ['product', 'analysis', 'architecture', 'testing']
+const approveSeats = (w, id) => w.owner(id, (ctx, o) => design.panelApprove(ctx, o))
 const critiqueOf = (...objections) => ({ objections })
 test('a design panel: the competences decide the seats, positions are written apart, critiqued together, answered, and the result read once', () => {
   const w = world({ designConfig: PANEL_ON })
-  const facts = { files: ['src/core/a.js', 'src/ui/b.js'], impact: 'HIGH', ux_impact: 'MEDIUM' }
-  // A required competence cannot be declined, and an unknown one is not a competence.
-  assert.equal(w.run('classify', 'p1', '--file', w.put('f.json', { title: 't', ...facts, competences: { ux: { need: false } } })).code, 64)
+  const facts = { files: ['src/core/a.js', 'src/ui/b.js'], impact: 'HIGH', ux_impact: 'MEDIUM', competences: WHY(...ALWAYS, 'ux') }
+  // A required competence cannot be declined, and an unknown one is not a competence. (Two independent points refuse a
+  // declined required seat: the decline check and "a seat in the panel without its reason" — a mutation of one alone is
+  // not caught here, by design; 13.11.2026.)
+  assert.equal(w.run('classify', 'p1', '--file', w.put('f.json', { title: 't', ...facts, competences: { ...WHY(...ALWAYS), ux: { need: false, why: 'the lead thinks it is not needed' } } })).code, 64)
+  // Every seat says why it is in THIS task — a required one too: the rule says it must be there, not what it is for.
+  assert.equal(w.run('classify', 'p1', '--file', w.put('f.json', { title: 't', ...facts, competences: WHY(...ALWAYS) })).code, 64)
   assert.equal(w.run('classify', 'p1', '--file', w.put('f.json', { title: 't', ...facts, competences: { astrology: { need: true } } })).code, 64)
   const c = w.classify('p1', facts, '--task', 'tsk_p1')
   assert.equal(c.impact, 'HIGH')
   assert.deepEqual(w.state('p1').panel.roles.sort(), ['alternative_architect', 'product_owner', 'requirements_analyst', 'system_architect', 'test_strategist', 'ux_specialist'])
-  assert.match(w.state('p1').panel.competences.ux.why, /required: ux_impact MEDIUM/)
+  assert.match(w.state('p1').panel.competences.ux.rule, /required: ux_impact MEDIUM/)
+  assert.equal(w.state('p1').panel.competences.ux.why, 'the ux view of this very task')
   requirements(w, 'p1', 'anthropic/opus#analyst')
   w.ok('record', 'p1', '--role', 'product_owner', '--file', w.put('po.json', { verdict: 'confirmed' }), '--author', 'anthropic/sonnet#po')
+  // Before any seat starts, the owner sees every seat, why it is in this task, its model and the estimate.
+  assert.equal(w.status('p1').stage, 'roster')
+  assert.deepEqual(w.next('p1').map((a) => a.action), ['await_owner'])
+  const seatsShown = w.ok('panel', 'p1')
+  assert.equal(seatsShown.approve, 'design panel-approve p1')
+  assert.deepEqual(seatsShown.start_now, [], 'nothing starts before the owner approves the seats')
+  assert.equal(seatsShown.seats.find((x) => x.role === 'ux_specialist').why_here, 'the ux view of this very task')
+  assert.match(seatsShown.seats.find((x) => x.role === 'ux_specialist').rule, /ux_impact MEDIUM/)
+  assert.deepEqual([seatsShown.estimate.seat_runs, seatsShown.estimate.final_review.by], [11, 'codex'], 'five seats twice, the analyst once')
+  const early = w.run('record', 'p1', '--role', 'ux_specialist', '--stage', 'position', '--file', w.put('x.md', '# x\n'), '--inputs', w.ok('brief', 'p1', '--role', 'ux_specialist', '--stage', 'position').inputs, '--author', 'x/ux#p')
+  assert.equal(early.code, 65, 'a seat does not write before the approval')
+  assert.match(early.out, /not approved this panel's seats/)
+  assert.throws(() => design.panelApprove(design.open(w.dir, 'p1'), { owner: false }), refused(77))
+  approveSeats(w, 'p1')
   assert.equal(w.status('p1').stage, 'positions')
   assert.deepEqual(w.next('p1').map((a) => a.action), ['positions'])
   const plan = w.ok('panel', 'p1')
@@ -951,18 +974,23 @@ test('a panel waiver is the owner\'s, for this roster only; a MEDIUM design unde
   assert.equal(w.state('m9').panel, null)
   assert.equal(w.ok('panel', 'm9').panel, false)
   const h = world({ designConfig: PANEL_ON })
-  h.classify('p2', { files: ['src/core/a.js', 'src/ui/b.js', 'src/net/n.js'] }, '--task', 'tsk_p2')
+  h.classify('p2', { files: ['src/core/a.js', 'src/ui/b.js', 'src/net/n.js'], competences: WHY(...ALWAYS, 'platform') }, '--task', 'tsk_p2')
+  approveSeats(h, 'p2')
+  h.classify('p2', { files: ['src/core/a.js', 'src/ui/b.js', 'src/net/n.js'] })
+  assert.equal(h.gate('p2').criteria.find((x) => x.criterion === 'roster').pass, true, 'the same seats re-classified keep the approval')
   requirements(h, 'p2')
   h.owner('p2', (ctx, o) => design.except(ctx, 'panel', 'the owner skips the positions here', o))
   assert.equal(h.gate('p2').criteria.find((x) => x.criterion === 'panel').pass, true)
   // A seat added later is not waived by it.
   h.classify('p2', { files: ['src/core/a.js', 'src/ui/b.js', 'src/net/n.js'], competences: { security: { need: true, why: 'tokens pass through it' } } })
+  assert.equal(h.gate('p2').criteria.find((x) => x.criterion === 'roster').pass, false, 'a seat added after the approval asks the owner again')
   assert.equal(h.gate('p2').criteria.find((x) => x.criterion === 'panel').pass, false)
 })
 
 // A HIGH design with a panel of five writing seats, brought to the synthesis. Returns helpers.
 function panelAtSynthesis(w, id) {
-  w.classify(id, { files: ['src/core/a.js', 'src/ui/b.js'], impact: 'HIGH', ux_impact: 'MEDIUM' }, '--task', `tsk_${id}`)
+  w.classify(id, { files: ['src/core/a.js', 'src/ui/b.js'], impact: 'HIGH', ux_impact: 'MEDIUM', competences: WHY(...ALWAYS, 'ux') }, '--task', `tsk_${id}`)
+  approveSeats(w, id)
   requirements(w, id, 'anthropic/opus#analyst')
   w.ok('record', id, '--role', 'product_owner', '--file', w.put('po.json', { verdict: 'confirmed' }), '--author', 'anthropic/sonnet#po')
   const inputsOf = (role, stage) => w.ok('brief', id, '--role', role, '--stage', stage).inputs
@@ -1011,7 +1039,8 @@ test('panel identities: an answer to old inputs, an old synthesis or an old sett
 test('panel routes: waivers move it on, the final review goes to its reviewer, old designs keep their policy, the map is checked', () => {
   const w = world({ designConfig: PANEL_ON })
   // A waiver before any contract still holds once the contract is written; the plan does not ask for what was waived.
-  w.classify('r1', { files: ['src/core/a.js', 'src/ui/b.js'], impact: 'HIGH' }, '--task', 'tsk_r1')
+  w.classify('r1', { files: ['src/core/a.js', 'src/ui/b.js'], impact: 'HIGH', competences: WHY(...ALWAYS) }, '--task', 'tsk_r1')
+  approveSeats(w, 'r1')
   requirements(w, 'r1', 'anthropic/opus#analyst')
   w.ok('record', 'r1', '--role', 'product_owner', '--file', w.put('po.json', { verdict: 'confirmed' }), '--author', 'anthropic/sonnet#po')
   w.ok('record', 'r1', '--role', 'system_architect', '--file', w.put('a.md', '# core\n'), '--author', LEAD)
@@ -1027,7 +1056,7 @@ test('panel routes: waivers move it on, the final review goes to its reviewer, o
   assert.equal(asked.reviewer_agent, 'codex')
   assert.match(asked.procedure, /do not hand it to another agent/)
   // A design from before panels keeps its policy on re-classification.
-  w.classify('r2', { files: ['src/core/a.js', 'src/ui/b.js'], impact: 'HIGH' })
+  w.classify('r2', { files: ['src/core/a.js', 'src/ui/b.js'], impact: 'HIGH', competences: WHY(...ALWAYS) })
   const file = path.join(w.dir, '.git', 'architecture-pipeline', 'design', 'r2', 'state.json')
   const old = JSON.parse(fs.readFileSync(file, 'utf8'))
   delete old.panel
@@ -1035,7 +1064,7 @@ test('panel routes: waivers move it on, the final review goes to its reviewer, o
   w.classify('r2', { files: ['src/core/a.js', 'src/ui/b.js'], impact: 'HIGH' })
   assert.equal(Object.hasOwn(w.state('r2'), 'panel'), false)
   // The competence map is checked, not guessed; a LOW task gets no panel by asking.
-  assert.equal(w.run('classify', 'r3', '--file', w.put('f.json', { title: 't', files: ['src/core/a.js', 'src/ui/b.js'], impact: 'HIGH', competences: { security: { need: true } } })).code, 64, 'a chosen competence says why')
+  assert.equal(w.run('classify', 'r3', '--file', w.put('f.json', { title: 't', files: ['src/core/a.js', 'src/ui/b.js'], impact: 'HIGH', competences: { ...WHY(...ALWAYS), security: { need: true } } })).code, 64, 'a chosen competence says why')
   assert.equal(w.run('classify', 'r3', '--file', w.put('f.json', { title: 't', files: ['src/core/a.js', 'src/ui/b.js'], impact: 'HIGH', competences: { toString: { need: true, why: 'inherited' } } })).code, 64)
   assert.equal(w.run('classify', 'r4', '--file', w.put('f.json', { title: 't', files: ['src/core/a.js'], panel: true })).code, 64)
   assert.deepEqual(design.designConfigProblems({ panel: { models: { system_architect: 'no-such-model' } } }).length, 1)
