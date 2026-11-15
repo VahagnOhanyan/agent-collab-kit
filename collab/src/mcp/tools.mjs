@@ -45,6 +45,16 @@ const TASK_STATUSES = [
 const LEVELS = ['L0', 'L1', 'L2', 'L3']
 const STREAM_HELP =
   'The line of work this task belongs to, as a short label (lowercase latin letters, digits, hyphens), so the journal can be listed one line of work at a time.'
+// The owner reads a task page to learn what happened, not to parse an agent's notes: one task once held 772 lines,
+// none of them saying what was done. The format is stated where the description is written, every time.
+const DESCRIPTION_HELP =
+  'Two parts, in the owner\'s language. FIRST, for the owner, plain words, one short paragraph each: ' +
+  'What it is · Why · Where it stands (date; what is done, with commits) · Next · Waiting on you (a decision, ' +
+  'access, money — or "nothing") · Who (who wrote it, who checked it, on which models) · Where everything is ' +
+  '(plan, handoff, branch). THEN a line of its own "For agents:" in the owner\'s language (e.g. "Для агентов:") ' +
+  'and below it the technical detail: paths, decision ids, slice order, constraints. The panel shows the first ' +
+  'part and folds the second. Keep the first part current: when a stage finishes, the plan gets a new version ' +
+  'or a handoff is written, update "Where it stands" and "Next" — a stale description misleads.'
 
 // Mirror domain/spec.mjs UX_IMPACT and UX_DOMAINS; kept identical by
 // test/ux-guard.test.mjs, not by an import.
@@ -242,7 +252,7 @@ export const TOOLS = [
     inputSchema: object(
       {
         title: str('What is to be done, in one line.'),
-        description: str('Detail: what "done" means, constraints, where to look.'),
+        description: str(DESCRIPTION_HELP),
         role: str('The role required to do it, e.g. software_engineer. Only agents holding it can claim it.'),
         priority: str('p0 highest to p3 lowest.', { enum: ['p0', 'p1', 'p2', 'p3'] }),
         needs_review: bool('Whether it must pass an independent review before it can be completed. Defaults to true.'),
@@ -332,7 +342,7 @@ export const TOOLS = [
         reason: str('Required when blocking or when returning an approved task to work.'),
         patch: object({
           title: str('New title.'),
-          description: str('New description.'),
+          description: str(`New description — the whole text, replacing the old. ${DESCRIPTION_HELP}`),
           priority: str('New priority.', { enum: ['p0', 'p1', 'p2', 'p3'] }),
           files: arr('Replacement file list.', { type: 'string' }),
           branch: str('The branch this work lives on.'),

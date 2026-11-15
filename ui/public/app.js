@@ -620,17 +620,19 @@ async function taskDetail(id) {
       return text ? el('div', { class: 'note warn', text: `Ждёт: ${text}` }) : null
     })(),
     t.completion_summary ? [el('h2', { text: 'Итог' }), el('div', { class: 'card' }, prose(t.completion_summary))] : null,
-    t.description ? el('div', { class: 'card' }, prose(t.description)) : null,
+    t.description ? descriptionBlock(t.description) : null,
     t.spec?.acceptance_criteria?.length ? [el('h2', { text: 'Критерии приёмки' }), el('div', { class: 'card' }, t.spec.acceptance_criteria.map((c) => el('div', { text: `• ${c}` })))] : null,
     data.children?.length ? [el('h2', { text: 'Созданные в рамках этой задачи' }), dataTable(['Статус', 'Задача', 'Исполнитель'], data.children.map((c) => linkRow(`#/tasks/${encodeURIComponent(c.id)}`, [
       td(pill(c.status), 'nw'), td(el('a', { href: `#/tasks/${encodeURIComponent(c.id)}`, text: c.title })),
       td(c.owner ? el('span', { class: 'mono', text: c.owner }) : el('span', { class: 'muted', text: '—' }), 'nw')])))] : null,
     planned.length || actual.length ? [el('h2', { text: 'Маршрут: план и факт' }), dataTable(['План', 'Факт'], [el('tr', {},
       td(planned.length ? planned.map((r) => el('div', { text: `${r.step}${r.agent ? ` — ${r.agent}` : ''}${r.model ? ` · ${r.model}` : ''}${r.level ? ` · ${r.level}` : ''}` })) : el('span', { class: 'muted', text: 'план не записан' })),
-      td(actual.length ? actual.map((line) => el('div', { text: line })) : el('span', { class: 'muted', text: 'пока ничего' })))])] : null,
+      // Thirteen rounds by one reviewer were thirteen lines "ревью codex — changes_requested": equal lines count instead.
+      td(actual.length ? [...actual.reduce((acc, line) => acc.set(line, (acc.get(line) || 0) + 1), new Map())]
+        .map(([line, n]) => el('div', { text: n > 1 ? `${line} ×${n}` : line })) : el('span', { class: 'muted', text: 'пока ничего' })))])] : null,
     costBlock(data),
     // The verdict alone is not the review: what the reviewer found is the point.
-    [el('h2', { text: 'Ревью' }), data.reviews?.length ? data.reviews.map(reviewCard) : empty('—')],
+    [el('h2', { text: 'Ревью' }), data.reviews?.length ? reviewList(data.reviews) : empty('—')],
     // The outcome is the lead's free-text report, often a paragraph: it goes under the purpose and wraps. As a
     // no-wrap pill it pushed the row off the page and squeezed the purpose to one letter per line.
     section('Поручения субагентам', ['Кому', 'Модель', 'Поручение и итог', 'Состояние'], data.delegations || t.delegations, (d) => el('tr', {},
@@ -639,9 +641,20 @@ async function taskDetail(id) {
       td(d.finished_at || d.outcome ? el('span', { class: 'pill ok', text: 'закрыто' }) : el('span', { class: 'pill warn', text: 'без итога' }), 'nw'))),
     section('Прогоны проверок', ['Результат', 'Проверка', 'Итог'], t.runs, (r) => el('tr', {},
       td(runPill(r.status), 'nw'), td(el('span', { class: 'mono', text: r.runner }), 'nw'), td(r.headline || ''))),
-    section('Сообщения', ['От', 'Когда', 'Сообщение'], data.messages, (m) => el('tr', {},
-      td(el('span', { class: 'mono', text: m.from_agent || '?' }), 'nw'), td(el('span', { class: 'muted small', text: when(m.created_at) }), 'nw'),
-      td([m.subject ? el('strong', { text: m.subject }) : null, m.body ? prose(m.body) : null]))),
+    // The journal itself sends a message on every review request ("Review requested: <title>") and every verdict
+    // ("Review changes_requested: <title>"); each repeats a review card shown above. One task had 27 of them and no
+    // other message. They fold into one line; a message an agent actually wrote stays.
+    (() => {
+      const reviewIds = new Set((data.reviews || []).map((r) => r.id))
+      const all = data.messages || []
+      const echoes = all.filter((m) => /^review_(request|response)$/.test(m.message_type || '') && reviewIds.has(m.thread_id))
+      const rest = all.filter((m) => !echoes.includes(m))
+      const note = echoes.length ? el('div', { class: 'muted small', text: `Служебных уведомлений о ревью: ${echoes.length} (запросы и вердикты) — сами ревью в разделе «Ревью» выше.` }) : null
+      if (!rest.length && note) return [el('h2', { text: 'Сообщения' }), note]
+      return [section('Сообщения', ['От', 'Когда', 'Сообщение'], rest, (m) => el('tr', {},
+        td(el('span', { class: 'mono', text: m.from_agent || '?' }), 'nw'), td(el('span', { class: 'muted small', text: when(m.created_at) }), 'nw'),
+        td([m.subject ? el('strong', { text: m.subject }) : null, m.body ? prose(m.body) : null]))), note]
+    })(),
     t.files?.length ? [el('h2', { text: 'Файлы задачи' }), el('div', { class: 'card mono', text: t.files.join('\n') })] : null)
 }
 
@@ -751,6 +764,48 @@ function prose(value) {
   return box
 }
 
+// A description may carry a part for the owner and a part for agents, split by a line "Для агентов:" (or "For
+// agents:"). The owner's part is the card; the agents' part — paths, decision ids, slice order — folds away.
+const AGENT_PART = /^(для агентов|for agents)\s*:?\s*$/i
+function descriptionBlock(text) {
+  const lines = plain(text).split(/\r?\n/)
+  const at = lines.findIndex((line) => AGENT_PART.test(line.trim()))
+  if (at < 0) return el('div', { class: 'card' }, prose(text))
+  const human = lines.slice(0, at).join('\n').trim()
+  const agents = lines.slice(at + 1).join('\n').trim()
+  return [human ? el('div', { class: 'card' }, prose(human)) : null,
+    agents ? el('details', { class: 'stale' }, el('summary', { text: 'Для агентов — технические подробности' }), el('div', { class: 'card' }, prose(agents))) : null]
+}
+
+// Rounds of one task pile up (13 on one task, each with a long summary and every finding): all open, they were the
+// whole page. The latest review and any still waiting stay open; earlier ones are one line each, opened on a click.
+function reviewList(reviews) {
+  const sorted = [...reviews].sort((a, b) => String(a.created_at || '').localeCompare(String(b.created_at || '')))
+  const last = sorted[sorted.length - 1]
+  const isOpen = (r) => r === last || !r.verdict || r.verdict === 'pending'
+  const earlier = sorted.filter((r) => !isOpen(r))
+  const counts = Object.entries(earlier.reduce((acc, r) => ({ ...acc, [r.verdict]: (acc[r.verdict] || 0) + 1 }), {}))
+    .map(([verdict, n]) => `${statusText(verdict)} — ${n}`).join(', ')
+  const firstLine = (r) => plain(r.summary).split(/\r?\n/).map((s) => s.trim()).find(Boolean)?.replace(/\*\*/g, '').slice(0, 160) || ''
+  return [
+    earlier.length ? el('div', { class: 'muted small', text: `Прежних ревью: ${earlier.length} (${counts}). Раскрыто последнее${sorted.filter(isOpen).length > 1 ? ' и ждущие' : ''}.` }) : null,
+    ...earlier.map((r) => el('details', { class: 'stale' },
+      el('summary', {}, pill(r.verdict), ' ', `${slotText(r)}${r.reviewer ? ` · ${r.reviewer}` : ''}${r.created_at ? ` · ${when(r.created_at)}` : ''}`,
+        (r.findings || []).length ? ` · находок ${r.findings.length}` : '', firstLine(r) ? el('div', { class: 'muted small', text: firstLine(r) }) : null),
+      reviewCard(r))),
+    ...sorted.filter(isOpen).map(reviewCard)]
+}
+
+// A reviewer's summary opens with the verdict and what was checked, then runs on for screens: every file, every rule
+// with its own answer. The first paragraph is the review for the owner; the rest opens on "подробнее".
+function reviewSummary(text) {
+  const blocks = plain(text).trim().split(/\r?\n\s*\r?\n/)
+  const head = blocks[0]
+  const rest = blocks.slice(1).join('\n\n').trim()
+  return el('div', { class: 'detail' }, prose(head),
+    rest ? el('details', { class: 'stale' }, el('summary', { text: 'подробнее' }), prose(rest)) : null)
+}
+
 function reviewCard(r) {
   const findings = r.findings || []
   return el('div', { class: 'card' },
@@ -759,7 +814,7 @@ function reviewCard(r) {
       r.independence === 'same_agent_separate_session' ? el('span', { class: 'pill warn', text: 'тот же агент' }) : null,
       r.independence === 'same_vendor' ? el('span', { class: 'pill warn', text: 'тот же вендор' }) : null,
       r.reviewer_model ? el('span', { class: 'pill', text: `ревьюер: ${r.reviewer_model}${r.reviewer_model_level ? ` (${r.reviewer_model_level})` : ''}${r.author_model ? `, автор: ${r.author_model}` : ''}` }) : null),
-    r.summary ? el('div', { class: 'detail' }, prose(r.summary)) : null,
+    r.summary ? reviewSummary(r.summary) : null,
     ...findings.map((f) => el('div', { class: 'position' },
       el('span', { class: `pill ${f.severity === 'blocker' || f.severity === 'major' ? 'bad' : ''}`, text: f.severity || 'нет оценки' }),
       f.file ? el('span', { class: 'mono small', text: ` ${f.file}${f.line ? `:${f.line}` : ''}` }) : null,
