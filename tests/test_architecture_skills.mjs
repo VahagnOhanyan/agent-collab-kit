@@ -1,0 +1,60 @@
+// Architecture skills registry (docs/architecture-skills.md): it is valid for the design-skills mechanism,
+// every third-party skill is pinned and licensed, the seats it names exist, and the overrides are in view.
+import test from 'node:test'
+import assert from 'node:assert/strict'
+import fs from 'node:fs'
+import path from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { registryProblems } from '../ui-review/vd-skills.mjs'
+
+const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
+const read = (p) => fs.readFileSync(path.join(root, p), 'utf8')
+const reg = JSON.parse(read('architecture-skills/registry.json'))
+const roles = JSON.parse(read('architecture/design-roles.json')).roles
+const overrides = read('skills/architecture/references/skills.md')
+
+test('registry passes the design-skills validator', () => {
+  assert.deepEqual(registryProblems(reg), [])
+})
+
+test('every skill is a pinned git source with a licence notice and no scripts, evals or plugin files', () => {
+  for (const s of reg.skills) {
+    assert.equal(s.source.kind, 'git', s.id)
+    assert.match(s.source.commit, /^[0-9a-f]{40}$/, s.id)
+    assert.ok(s.license.notice, s.id)
+    for (const x of ['scripts/*', 'evals/**', 'examples/**', '.claude-plugin/*']) assert.ok(s.exclude.includes(x), `${s.id} excludes ${x}`)
+    assert.ok(s.strip_frontmatter.includes('allowed-tools'), s.id)
+    assert.ok(!s.stages.includes('tournament'), `${s.id}: not a visual tournament skill`)
+  }
+})
+
+test('an unlicensed source is marked for own use only', () => {
+  for (const s of reg.skills.filter((x) => !x.license.file)) {
+    assert.equal(s.license.spdx, 'LicenseRef-no-license', s.id)
+    assert.match(s.license.notice, /own work only/, s.id)
+  }
+})
+
+test('skills whose upstream text writes files or starts agents are brief-only', () => {
+  for (const id of ['domain-driven-design', 'codebase-design', 'adr-md']) {
+    const s = reg.skills.find((x) => x.id === id)
+    for (const p of ['claude', 'codex', 'gemini']) assert.equal(s.providers[p], 'brief-only', `${id}.${p}`)
+  }
+})
+
+test('the roles map names real seats and known domains, and every domain has a skill', () => {
+  const domains = new Set(Object.keys(reg.domains))
+  for (const [role, m] of Object.entries(reg.roles)) {
+    if (role === '//') continue
+    assert.ok(roles[role], `unknown seat ${role}`)
+    for (const d of [...m.always, ...Object.values(m.when).flat()]) assert.ok(domains.has(d), `${role}: ${d}`)
+  }
+  for (const d of domains) assert.ok(reg.skills.some((s) => s.domains.includes(d)), `domain ${d} has no skill`)
+})
+
+test('the overrides are linked from the design procedure and cover each known conflict', () => {
+  assert.match(read('skills/architecture/references/design.md'), /references\/skills\.md/)
+  for (const needle of ['GLOSSARY.md', 'docs/architecture/decisions/', 'process-only', 'No own fan-out', 'No test deletion', '409', 'client-version floor', 'Alternatives', 'Testability', 'Migration', 'Risks']) {
+    assert.ok(overrides.includes(needle), `references/skills.md: ${needle}`)
+  }
+})

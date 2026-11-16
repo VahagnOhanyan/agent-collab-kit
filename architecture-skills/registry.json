@@ -1,0 +1,498 @@
+{
+  "schema_version": 1,
+  "about": "Architecture skills for the design-first protocol (skills/architecture/references/design.md and references/skills.md). Same mechanism as design-skills/registry.json (ui-review/vd-skills.mjs): pinned to the audited commit, files copied without content edits except dropping `strip_frontmatter` keys, digest checked on every sync. Used with VD_SKILLS_REGISTRY=<this file> VD_SKILLS_CACHE=~/.agent-collab-kit/architecture-skills. Audit: docs/architecture-skills.md.",
+  "precedence": "The project's own architecture documents, rules and decisions win over every skill (for Aweiro: docs/architecture/architecture.md, docs/backend/architecture-rules.md, .claude/rules/); the kit's rules (rules/modules.md, rules/terminology.md, rules/orchestration.md) win over a skill's method; a skill is vocabulary and a checklist, never a reason to restructure what the project has decided. Overrides of specific skill instructions: skills/architecture/references/skills.md.",
+  "domains": {
+    "ddd": "domain modelling: bounded contexts, ubiquitous language, aggregates, invariants, where a rule lives",
+    "boundaries": "module and service boundaries, ownership, coupling, modular monolith",
+    "codebase": "deep modules, interfaces, seams, testability of a module",
+    "persistence": "data ownership, transactions, concurrency, caching, migrations design",
+    "compatibility": "backward-compatible API and schema evolution for clients that cannot be upgraded at once",
+    "idempotency": "retries and duplicate requests or jobs without duplicate side effects",
+    "decisions": "architecture decision records: options, consequences, status, supersession"
+  },
+  "roles": {
+    "//": "Which skills a design seat's brief names. `always` for every task of that seat; `when` by the facts of `design classify`: signals (public_interface, cross_module, new_module, refactor, sdk_migration) or touched paths. The lead adds the files to the brief (vd.mjs skills select --stage implement|review --domains …).",
+    "system_architect": {
+      "always": [
+        "ddd",
+        "boundaries",
+        "codebase",
+        "decisions"
+      ],
+      "when": {
+        "backend/prisma/**": [
+          "persistence"
+        ],
+        "public_interface": [
+          "compatibility",
+          "idempotency"
+        ],
+        "shared/**": [
+          "compatibility"
+        ]
+      }
+    },
+    "alternative_architect": {
+      "always": [
+        "ddd",
+        "boundaries",
+        "codebase",
+        "decisions"
+      ],
+      "when": {
+        "backend/prisma/**": [
+          "persistence"
+        ],
+        "public_interface": [
+          "compatibility",
+          "idempotency"
+        ],
+        "shared/**": [
+          "compatibility"
+        ]
+      }
+    },
+    "architecture_critic": {
+      "always": [
+        "boundaries",
+        "codebase",
+        "decisions"
+      ],
+      "when": {
+        "backend/prisma/**": [
+          "persistence"
+        ],
+        "public_interface": [
+          "compatibility",
+          "idempotency"
+        ]
+      }
+    },
+    "architecture_guardian": {
+      "always": [
+        "boundaries",
+        "codebase"
+      ],
+      "when": {
+        "backend/prisma/**": [
+          "persistence"
+        ]
+      }
+    },
+    "requirements_analyst": {
+      "always": [
+        "ddd"
+      ],
+      "when": {}
+    },
+    "test_strategist": {
+      "always": [
+        "codebase"
+      ],
+      "when": {
+        "public_interface": [
+          "compatibility",
+          "idempotency"
+        ]
+      }
+    },
+    "security_specialist": {
+      "always": [],
+      "when": {
+        "public_interface": [
+          "idempotency"
+        ],
+        "backend/prisma/**": [
+          "persistence"
+        ]
+      }
+    },
+    "platform_specialist": {
+      "always": [
+        "codebase"
+      ],
+      "when": {}
+    }
+  },
+  "skills": [
+    {
+      "id": "domain-driven-design",
+      "title": "Domain-Driven Design (eralmansouri)",
+      "source": {
+        "kind": "git",
+        "repo": "https://github.com/eralmansouri/skills",
+        "commit": "a0cad2c8755eccea344e4867d83a11e6d3652e69",
+        "path": "skills/domain-driven-design"
+      },
+      "license": {
+        "spdx": "LicenseRef-no-license",
+        "file": null,
+        "notice": "No licence in the repository (checked 15.11.2026). All rights reserved by Essam Almansouri; used for the owner's own work only, by the owner's decision of 15.11.2026. Not to be redistributed or published."
+      },
+      "include": [
+        "SKILL.md"
+      ],
+      "exclude": [
+        "scripts/*",
+        "evals/**",
+        "examples/**",
+        "agents/*",
+        ".claude-plugin/*"
+      ],
+      "strip_frontmatter": [
+        "allowed-tools"
+      ],
+      "baseline": false,
+      "domains": [
+        "ddd"
+      ],
+      "stages": [
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [
+          "SKILL.md"
+        ],
+        "by_domain": {}
+      },
+      "providers": {
+        "claude": "brief-only",
+        "codex": "brief-only",
+        "gemini": "brief-only"
+      },
+      "notes": "Brief-only: upstream tells the reader to create GLOSSARY.md per context and ADRs in docs/adr — overridden in references/skills.md, so it is never loaded natively where the override is not in view."
+    },
+    {
+      "id": "service-boundaries",
+      "title": "Service Boundaries (eralmansouri)",
+      "source": {
+        "kind": "git",
+        "repo": "https://github.com/eralmansouri/skills",
+        "commit": "a0cad2c8755eccea344e4867d83a11e6d3652e69",
+        "path": "skills/service-boundaries"
+      },
+      "license": {
+        "spdx": "LicenseRef-no-license",
+        "file": null,
+        "notice": "No licence in the repository (checked 15.11.2026). All rights reserved by Essam Almansouri; used for the owner's own work only, by the owner's decision of 15.11.2026. Not to be redistributed or published."
+      },
+      "include": [
+        "SKILL.md"
+      ],
+      "exclude": [
+        "scripts/*",
+        "evals/**",
+        "examples/**",
+        "agents/*",
+        ".claude-plugin/*"
+      ],
+      "strip_frontmatter": [
+        "allowed-tools"
+      ],
+      "baseline": false,
+      "domains": [
+        "boundaries"
+      ],
+      "stages": [
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [
+          "SKILL.md"
+        ],
+        "by_domain": {}
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "notes": "Advisory only, no file or tool instructions. Defaults to a modular monolith — matches the backend's domain packages."
+    },
+    {
+      "id": "codebase-design",
+      "title": "Codebase Design (eralmansouri)",
+      "source": {
+        "kind": "git",
+        "repo": "https://github.com/eralmansouri/skills",
+        "commit": "a0cad2c8755eccea344e4867d83a11e6d3652e69",
+        "path": "skills/codebase-design"
+      },
+      "license": {
+        "spdx": "LicenseRef-no-license",
+        "file": null,
+        "notice": "No licence in the repository (checked 15.11.2026). All rights reserved by Essam Almansouri; used for the owner's own work only, by the owner's decision of 15.11.2026. Not to be redistributed or published."
+      },
+      "include": [
+        "SKILL.md"
+      ],
+      "exclude": [
+        "scripts/*",
+        "evals/**",
+        "examples/**",
+        "agents/*",
+        ".claude-plugin/*"
+      ],
+      "strip_frontmatter": [
+        "allowed-tools"
+      ],
+      "baseline": false,
+      "domains": [
+        "codebase"
+      ],
+      "stages": [
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [
+          "SKILL.md"
+        ],
+        "by_domain": {}
+      },
+      "providers": {
+        "claude": "brief-only",
+        "codex": "brief-only",
+        "gemini": "brief-only"
+      },
+      "notes": "Brief-only: upstream suggests parallel subagents and deleting old tests of shallow modules — overridden in references/skills.md."
+    },
+    {
+      "id": "persistence-design",
+      "title": "Persistence Design (eralmansouri)",
+      "source": {
+        "kind": "git",
+        "repo": "https://github.com/eralmansouri/skills",
+        "commit": "a0cad2c8755eccea344e4867d83a11e6d3652e69",
+        "path": "skills/persistence-design"
+      },
+      "license": {
+        "spdx": "LicenseRef-no-license",
+        "file": null,
+        "notice": "No licence in the repository (checked 15.11.2026). All rights reserved by Essam Almansouri; used for the owner's own work only, by the owner's decision of 15.11.2026. Not to be redistributed or published."
+      },
+      "include": [
+        "SKILL.md"
+      ],
+      "exclude": [
+        "scripts/*",
+        "evals/**",
+        "examples/**",
+        "agents/*",
+        ".claude-plugin/*"
+      ],
+      "strip_frontmatter": [
+        "allowed-tools"
+      ],
+      "baseline": false,
+      "domains": [
+        "persistence"
+      ],
+      "stages": [
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [
+          "SKILL.md"
+        ],
+        "by_domain": {}
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "notes": "Advisory only. Design of consistency and migrations; the db-migration skill stays the procedure."
+    },
+    {
+      "id": "backward-compatibility-strategy",
+      "title": "Backward Compatibility Strategy (anilamar)",
+      "source": {
+        "kind": "git",
+        "repo": "https://github.com/anilamar/software-architecture-skills",
+        "commit": "e7813b884fa4f5c170275c7970b8d14fe1cadac3",
+        "path": "skills/backward-compatibility-strategy"
+      },
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE",
+        "notice": "MIT — Copyright (c) 2026 Anil Kumar Saini"
+      },
+      "include": [
+        "SKILL.md"
+      ],
+      "exclude": [
+        "scripts/*",
+        "evals/**",
+        "examples/**",
+        "agents/*",
+        ".claude-plugin/*"
+      ],
+      "strip_frontmatter": [
+        "allowed-tools"
+      ],
+      "baseline": false,
+      "domains": [
+        "compatibility"
+      ],
+      "stages": [
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [
+          "SKILL.md"
+        ],
+        "by_domain": {}
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "notes": "No minimum-supported-client-version mechanism: references/skills.md adds it for iOS. The api-change skill stays the procedure."
+    },
+    {
+      "id": "idempotency-design-for-apis",
+      "title": "Idempotency Design for APIs (anilamar)",
+      "source": {
+        "kind": "git",
+        "repo": "https://github.com/anilamar/software-architecture-skills",
+        "commit": "e7813b884fa4f5c170275c7970b8d14fe1cadac3",
+        "path": "skills/idempotency-design-for-apis"
+      },
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE",
+        "notice": "MIT — Copyright (c) 2026 Anil Kumar Saini"
+      },
+      "include": [
+        "SKILL.md"
+      ],
+      "exclude": [
+        "scripts/*",
+        "evals/**",
+        "examples/**",
+        "agents/*",
+        ".claude-plugin/*"
+      ],
+      "strip_frontmatter": [
+        "allowed-tools"
+      ],
+      "baseline": false,
+      "domains": [
+        "idempotency"
+      ],
+      "stages": [
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [
+          "SKILL.md"
+        ],
+        "by_domain": {}
+      },
+      "providers": {
+        "claude": "native",
+        "codex": "native",
+        "gemini": "native"
+      },
+      "notes": "Known gaps corrected in references/skills.md: 425 Too Early is the wrong status for an in-flight retry (use 409 + Retry-After); an in_progress key needs a lease and recovery; the dedup record and the side effect need one transaction or an outbox."
+    },
+    {
+      "id": "adr-md",
+      "title": "ADR register (cdvel)",
+      "source": {
+        "kind": "git",
+        "repo": "https://github.com/cdvel/architecture-skills",
+        "commit": "fb1be75f5ba572f718a90e1a82dc34f0f543b7fb",
+        "path": "skills/adr-md"
+      },
+      "license": {
+        "spdx": "MIT",
+        "file": "LICENSE",
+        "notice": "MIT — cdvel/architecture-skills"
+      },
+      "include": [
+        "SKILL.md",
+        "references/*.md"
+      ],
+      "exclude": [
+        "scripts/*",
+        "evals/**",
+        "examples/**",
+        "agents/*",
+        ".claude-plugin/*"
+      ],
+      "strip_frontmatter": [
+        "allowed-tools"
+      ],
+      "baseline": false,
+      "domains": [
+        "decisions"
+      ],
+      "stages": [
+        "implement",
+        "review",
+        "validate"
+      ],
+      "brief": {
+        "always": [
+          "SKILL.md"
+        ],
+        "by_domain": {}
+      },
+      "providers": {
+        "claude": "brief-only",
+        "codex": "brief-only",
+        "gemini": "brief-only"
+      },
+      "notes": "Brief-only: upstream picks the first existing register among docs/adr, docs/decisions, … — in Aweiro that is the process-only register. The register path and the glossary hand-off are overridden in references/skills.md."
+    }
+  ],
+  "evaluated_not_taken": [
+    {
+      "id": "eralmansouri/design-review",
+      "why": "Duplicates the critic and the guardian; runs its own sub-agent fan-out outside the journal. Its lenses are taken as questions in references/skills.md."
+    },
+    {
+      "id": "eralmansouri/vertical-slice-architecture",
+      "why": "CQRS handlers per feature contradict Aweiro's Features/<Name>/Presentation·Application·Infrastructure and the backend's controller/services/presenters."
+    },
+    {
+      "id": "eralmansouri/event-sourcing, event-driven-systems",
+      "why": "Not used by the project; BullMQ jobs are covered by idempotency and persistence."
+    },
+    {
+      "id": "anilamar/api-versioning-strategy",
+      "why": "Wrong standard for the Deprecation header (RFC 9745, not 8594); one local /v2 API."
+    },
+    {
+      "id": "anilamar/architecture-decision-record-authoring, architecture-fitness-function-design",
+      "why": "adr-md is stricter; fitness rules are the engine's own."
+    },
+    {
+      "id": "anilamar/microservices, service mesh, multi-region, DR, saga, serverless and 30 others",
+      "why": "Distributed-enterprise scope; a solo, local-only modular monolith."
+    },
+    {
+      "id": "cdvel/architecture-md, glossary-md, brief",
+      "why": "Aweiro owns docs/architecture/architecture.md and a generated dependency map with a preflight gate; terms live by rules/terminology.md."
+    },
+    {
+      "id": "Artificium",
+      "why": "Collection not found (15.11.2026); skipped by the owner's decision."
+    }
+  ]
+}
