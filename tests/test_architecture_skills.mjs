@@ -52,6 +52,12 @@ test('the roles map names real seats and known domains, and every domain has a s
   for (const d of domains) assert.ok(reg.skills.some((s) => s.domains.includes(d)), `domain ${d} has no skill`)
 })
 
+test('Aweiro runs the skills under ADR-0089: no panel, no new gates, the eight points of ADR-0088', () => {
+  const aw = overrides.slice(overrides.indexOf('## Aweiro — the skills under ADR-0089'))
+  for (const needle of ['ADR-0089', 'ADR-0088', 'one contract on a page', 'no new gates', 'design protocol is **off**', '8. the next feature']) assert.ok(aw.includes(needle), needle)
+  assert.ok(!/preflight gates `/.test(overrides), 'no gate names of the project in the overrides — they change')
+})
+
 test('every skill carries the digest recorded at the audited sync', () => {
   for (const s of reg.skills) assert.match(s.digest || '', /^[0-9a-f]{64}$/, s.id)
 })

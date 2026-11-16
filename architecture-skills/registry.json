@@ -12,7 +12,7 @@
     "decisions": "architecture decision records: options, consequences, status, supersession"
   },
   "roles": {
-    "//": "Which skills a design seat's brief names. `always` for every task of that seat; `when` by the facts of `design classify`: signals (public_interface, cross_module, new_module, refactor, sdk_migration) or touched paths. The lead adds the files to the brief (vd.mjs skills select --stage implement|review --domains …).",
+    "//": "Which skills a design seat's brief names. `always` for every task of that seat; `when` by the facts of `design classify`: signals (public_interface, cross_module, new_module, refactor, sdk_migration) or touched paths. The lead adds the files to the brief (vd.mjs skills select --stage implement|review --domains …). Projects that switched the design protocol off (Aweiro, ADR-0089) use the table of their section in references/skills.md instead of these seats.",
     "system_architect": {
       "always": [
         "ddd",
