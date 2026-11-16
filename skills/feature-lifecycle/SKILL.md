@@ -5,6 +5,8 @@ description: Carry one feature through Discovery → Specification → Architect
 
 # feature-lifecycle — one feature, one package, stages the engine checks
 
+**Not in Aweiro.** The owner decided on 16.11.2026 that Aweiro does not use this skill or its stages (feature-spec, ux-design-spec, implementation-planner, documentation-sync): a feature there follows the eleven-step order of the project's ADR-0089, and its documents follow the project's own document set. Other projects use it as below.
+
 `ARCH=$HOME/.agent-collab-kit/current/architecture/arch.mjs`, always `node $ARCH feature …` from inside the repository (any worktree: the package read and written is that worktree's). The engine keeps nothing in your head: `node $ARCH feature check <id>` says what the next stage needs, pass/fail with the reason.
 
 Stage procedures (paths relative to this file, for agents that read skills as files): `../feature-spec/SKILL.md`, `../ux-design-spec/SKILL.md`, `../implementation-planner/SKILL.md`, `../documentation-sync/SKILL.md`, `../handoff/SKILL.md`, `../architecture/references/design.md`, `../verify/SKILL.md`; templates — `templates/`.
