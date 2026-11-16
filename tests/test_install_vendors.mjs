@@ -30,15 +30,24 @@ test('Codex gets the rules in a managed block of ~/.codex/AGENTS.md; the text ar
   assert.doesNotMatch(text, /# Оркестрация агентов/, 'the rules themselves are not inlined')
   assert.ok(Buffer.byteLength(text) < 8 * 1024, `the block stays small (${Buffer.byteLength(text)} bytes)`)
 
+  // codex-guard is retired (16.11.2026): no hooks.json is written for nothing…
   const hooksFile = join(W.home, '.codex', 'hooks.json')
-  const hooks = JSON.parse(readFileSync(hooksFile, 'utf8'))
-  assert.ok(hooks.hooks.PreToolUse.some((g) => g.hooks.some((h) => h.command.endsWith(`${join('.agent-collab-kit', 'current', 'bin', 'agent-collab-kit-hook')}" codex-guard`))))
-  assert.match(r.stdout, /trust it once in Codex with \/hooks/)
+  assert.ok(!existsSync(hooksFile), 'no Codex hooks file is created')
+  assert.doesNotMatch(r.stdout, /codex-guard/)
 
   const again = W.run(['--source', world.source, '--skip-kit-tests'])
   assert.equal(again.status, 0, again.all)
   assert.equal(readFileSync(file, 'utf8'), text, 'a second install changes nothing')
-  assert.deepEqual(JSON.parse(readFileSync(hooksFile, 'utf8')), hooks, 'nor the hooks')
+
+  // …and an earlier install's entry is removed, the person's own staying.
+  const cur = join(W.home, '.agent-collab-kit', 'current')
+  const theirs = { type: 'command', command: 'my-own-check.sh' }
+  const guard = { type: 'command', command: `"${NODE}" "${join(cur, 'bin', 'agent-collab-kit-hook')}" codex-guard`, timeout: 30 }
+  writeFileSync(hooksFile, JSON.stringify({ hooks: { PreToolUse: [{ matcher: '^(Bash|apply_patch)$', hooks: [guard, theirs] }] } }))
+  const third = W.run(['--source', world.source, '--skip-kit-tests'])
+  assert.equal(third.status, 0, third.all)
+  assert.deepEqual(JSON.parse(readFileSync(hooksFile, 'utf8')), { hooks: { PreToolUse: [{ matcher: '^(Bash|apply_patch)$', hooks: [theirs] }] } })
+  assert.match(third.stdout, /removed the retired .*codex-guard.* entries from/)
 })
 
 test('a dirty source (or one without commits) is refused and the files are named', () => {

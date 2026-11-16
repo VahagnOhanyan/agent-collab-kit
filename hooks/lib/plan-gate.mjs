@@ -1,5 +1,4 @@
-// План до правки — общая проверка для ведущих сессий (Claude Code: hooks/plan-gate.mjs, Codex:
-// hooks/codex-guard.mjs). Настройка — только из доверенного реестра проекта (`collab project --json` →
+// План до правки — проверка ведущей сессии Claude Code (hooks/plan-gate.mjs; codex-guard снят 16.11.2026). Настройка — только из доверенного реестра проекта (`collab project --json` →
 // `<registryDir>/<projectId>/project.json`, ключ `plan_gate: {"plans_dir": …, "paths": […]}`), не из
 // репозитория. Правка файла под `paths` без плана со строками «Маршрут:» и `ux_impact:` — запрет.
 // Текущий план — последний файл `plans_dir/*.md`, упомянутый в транскрипте этой сессии (каталог планов

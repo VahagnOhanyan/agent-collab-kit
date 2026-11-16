@@ -1,0 +1,116 @@
+// Moving an installed kit to a release that ships less (docs/plans/2026-11-16-kit-slim.md, stage 1):
+// retired hooks lose their registrations, retired copies are removed only while they are ours as installed,
+// a rollback rebuilds Codex's index for the release it goes to, and the launcher lets a retired hook's call through.
+
+import { test } from 'node:test'
+import assert from 'node:assert/strict'
+import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { join } from 'node:path'
+import { spawnSync } from 'node:child_process'
+import { setup, lib, NODE, KIT, makeSource, commitChange, makeWorld } from './helpers/install-world.mjs'
+
+setup()
+
+const launcher = (name) => spawnSync(process.execPath, [join(KIT, 'bin', 'agent-collab-kit-hook'), name], { input: '{}', encoding: 'utf8', timeout: 20000 })
+
+test('launcher: a retired hook answers 0 without running; a missing live one still blocks', () => {
+  for (const name of lib.RETIRED_HOOKS) {
+    const r = launcher(name)
+    assert.equal(r.status, 0, `${name}: ${r.stderr}`)
+    assert.match(r.stderr, /снят из набора/)
+  }
+  const missing = launcher('no-such-hook')
+  assert.equal(missing.status, 2, 'a hook that is not retired and cannot load is still a block')
+})
+
+test('an install over an older one removes every retired hook from both Claude directories and keeps the person\'s', () => {
+  const W = makeWorld('transition-hooks')
+  const second = join(W.home, '.claude-account-2')
+  mkdirSync(second, { recursive: true })
+  const source = makeSource('transition-hooks')
+  const cur = join(W.home, '.agent-collab-kit', 'current')
+  const theirs = { type: 'command', command: 'my-own-hook' }
+  const old = (name) => ({ type: 'command', command: lib.claudeHookCommand('/old/node', cur, name), timeout: 10 })
+  // What an install of 15.11.2026 left in settings.json.
+  for (const dir of [join(W.home, '.claude'), second]) {
+    writeFileSync(join(dir, 'settings.json'), JSON.stringify({ hooks: {
+      PreToolUse: [{ matcher: 'Agent', hooks: [old('model-guard')] }],
+      PostToolUse: [{ matcher: '.*', hooks: [old('context-watch')] }, { matcher: 'Bash|Agent|Task', hooks: [old('idle-watch'), theirs] }],
+      UserPromptSubmit: [{ hooks: [old('context-watch')] }],
+      Stop: [{ hooks: [old('idle-watch')] }]
+    } }))
+  }
+  const r = W.run(['--source', source, '--skip-kit-tests', '--claude-config-dir', second])
+  assert.equal(r.status, 0, r.all)
+  for (const dir of [join(W.home, '.claude'), second]) {
+    const commands = Object.values(JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8')).hooks).flat().flatMap((g) => g.hooks.map((h) => h.command))
+    for (const name of lib.RETIRED_HOOKS) assert.ok(!commands.some((c) => c.endsWith(` ${name}`)), `${dir}: ${name} is gone`)
+    assert.ok(commands.includes('my-own-hook'), `${dir}: the person's hook stays`)
+    assert.ok(commands.includes(lib.claudeHookCommand(NODE, cur, 'push-gate')), `${dir}: live hooks are there`)
+  }
+})
+
+test('a retired copy is removed while it is as installed, left when the person changed it; nothing else is touched', () => {
+  const W = makeWorld('transition-copies')
+  const source = makeSource('transition-copies')
+  assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)
+  const skills = join(W.home, '.claude', 'skills')
+  const manifestFile = W.kit('posix-copies.json')
+  const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'))
+  // Two copies an earlier release shipped: same content as a live skill, so the recorded hash is the live one's.
+  for (const name of ['zz-retired', 'zz-retired-changed']) {
+    cpSync(join(skills, 'handoff'), join(skills, name), { recursive: true })
+    manifest[join(skills, name)] = manifest[join(skills, 'handoff')]
+  }
+  writeFileSync(join(skills, 'zz-retired-changed', 'SKILL.md'), 'edited by the person\n')
+  manifest[join(W.home, '.claude', 'rules', 'zz-gone.md')] = 'deadbeef' // recorded, already deleted by hand
+  writeFileSync(manifestFile, JSON.stringify(manifest))
+
+  const dry = W.run(['--source', source, '--skip-kit-tests', '--dry-run'])
+  assert.equal(dry.status, 0, dry.all)
+  assert.match(dry.stdout, /remove .*zz-retired \(no longer shipped\)/)
+  assert.ok(existsSync(join(skills, 'zz-retired')), 'a dry run removes nothing')
+
+  commitChange(source, 'rules/orchestration.md', 'rule v2\n')
+  const r = W.run(['--source', source, '--skip-kit-tests'])
+  assert.equal(r.status, 0, r.all)
+  assert.ok(!existsSync(join(skills, 'zz-retired')), 'ours as installed: removed')
+  assert.equal(readFileSync(join(skills, 'zz-retired-changed', 'SKILL.md'), 'utf8'), 'edited by the person\n', 'changed: left')
+  assert.match(r.stdout, /left .*zz-retired-changed: no longer shipped, but changed/)
+  assert.ok(existsSync(join(skills, 'my-own-skill', 'SKILL.md')), 'a skill the installer never wrote is not looked at')
+  assert.ok(existsSync(join(skills, 'handoff', 'SKILL.md')), 'live copies stay')
+  const after = JSON.parse(readFileSync(manifestFile, 'utf8'))
+  for (const key of Object.keys(after)) assert.doesNotMatch(key, /zz-/, `${key} is out of the manifest`)
+
+  const again = W.run(['--source', source, '--skip-kit-tests'])
+  assert.equal(again.status, 0, again.all)
+  assert.doesNotMatch(again.stdout, /zz-retired/, 'a second run has nothing to say about them')
+})
+
+test('a config directory this run was not given keeps its copies', () => {
+  const W = makeWorld('transition-other-dir')
+  const second = join(W.home, '.claude-account-2')
+  mkdirSync(second, { recursive: true })
+  const source = makeSource('transition-other-dir')
+  assert.equal(W.run(['--source', source, '--skip-kit-tests', '--claude-config-dir', second]).status, 0)
+  const r = W.run(['--source', source, '--skip-kit-tests', '--dry-run'])
+  assert.equal(r.status, 0, r.all)
+  assert.doesNotMatch(r.stdout, /claude-account-2.*no longer shipped/, 'run without the flag: the second directory is not retired')
+})
+
+test('rollback rebuilds Codex\'s index for the release it goes to', () => {
+  const W = makeWorld('transition-codex-rollback')
+  const source = makeSource('transition-codex-rollback')
+  assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)
+  const cur = join(W.home, '.agent-collab-kit', 'current')
+  const rule = join(cur, 'rules', 'development.md')
+  // Make the installed release look like one from before rules/development.md existed.
+  rmSync(join(realpathSync(cur), 'rules', 'development.md'))
+  commitChange(source, 'rules/orchestration.md', 'rule v2\n')
+  assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)
+  const agents = join(W.home, '.codex', 'AGENTS.md')
+  assert.ok(readFileSync(agents, 'utf8').includes(rule), 'the new release lists it')
+  const back = W.run(['--rollback', '--skip-kit-tests'])
+  assert.equal(back.status, 0, back.all)
+  assert.ok(!readFileSync(agents, 'utf8').includes(rule), 'after the rollback the index no longer names a file the release lacks')
+})

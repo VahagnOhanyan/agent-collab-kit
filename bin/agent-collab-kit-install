@@ -109,18 +109,15 @@ const REQUIRED_PATHS = Object.freeze([
   'architecture/arch-feature.mjs',
   'rules/vendor-codex.md',
   'rules/vendor-claude.md',
-  'hooks/codex-guard.mjs',
   'hooks/scope-guard.mjs',
   'hooks/claim-guard.mjs',
   'hooks/stash-guard.mjs',
   'hooks/readonly-guard.mjs',
-  'hooks/model-guard.mjs',
   'hooks/plan-gate.mjs',
   'hooks/push-gate.mjs',
   'hooks/post-edit.mjs',
   'hooks/session-start.mjs',
-  'hooks/context-watch.mjs',
-  'hooks/idle-watch.mjs',
+  'hooks/retired.json',
   'hooks/lib/paths.mjs',
   'hooks/lib/plan-gate.mjs',
   'hooks/lib/project.mjs',
@@ -1636,6 +1633,66 @@ function applyLinksPosix(ctx, plan, journal, changes) {
   if (manifestChanged) writeCopiedFilesManifest(ctx, manifest_, journal)
 }
 
+// ── Retired copies (16.11.2026) ─────────────────────────────────────────────
+// A skill, agent or rule the kit stops shipping was copied by an earlier install and stays in every config
+// directory: applyLinks only walks what this release ships. The copy manifest knows every destination this
+// installer wrote, so a destination in it that no adapter of this release would write is retired:
+//   - its content still matches the hash written    → ours as it was; removed (undo restores it);
+//   - it was changed since                          → the person's now; left in place, named, dropped from the manifest;
+//   - it is gone already                            → dropped from the manifest.
+// "No adapter would write it" is asked with every adapter on, so a flag or a vendor not present on this machine
+// never retires anything. Only destinations inside a directory this run manages (the Claude config directories
+// and Gemini's config) are considered: a config directory this run was not given keeps its copies.
+// Install only, not rollback: a rollback to an older release keeps copies it lacks (see applyLinksPosix), and
+// the newer release's install retires them again. POSIX only: the Windows manifest is left as it is.
+function planRetiredCopies(ctx) {
+  if (IS_WINDOWS) return []
+  const manifest_ = readCopiedFilesManifest(ctx)
+  const all = { ...ctx, codexPresent: true, geminiPresent: Boolean(ctx.geminiConfig), personalPresent: true }
+  const shipped = new Set(linkSpecs(all).map((spec) => spec.dest))
+  const roots = [...(ctx.claudeDirs || [path.join(ctx.home, '.claude')]), ...(ctx.geminiConfig ? [path.dirname(ctx.geminiConfig)] : [])]
+  const inside = (dest) => roots.some((root) => dest.startsWith(root + path.sep))
+  const plan = []
+  for (const [dest, hash] of Object.entries(manifest_)) {
+    if (shipped.has(dest) || !inside(dest)) continue
+    const st = lstatOrNull(dest)
+    if (!st) {
+      plan.push({ dest, action: 'forget' })
+      continue
+    }
+    const onDisk = st.isDirectory() ? dirTreeHash(dest) : st.isFile() ? sha256(fs.readFileSync(dest)) : null
+    plan.push({ dest, action: onDisk === hash ? 'remove' : 'leave', dir: st.isDirectory() })
+  }
+  return plan
+}
+
+function summarizeRetiredCopies(plan) {
+  return plan
+    .filter((item) => item.action !== 'forget')
+    .map((item) => (item.action === 'remove' ? `remove ${item.dest} (no longer shipped)` : `leave ${item.dest} (no longer shipped, changed since installed — yours now)`))
+}
+
+function applyRetiredCopies(ctx, plan, journal, changes) {
+  if (!plan.length) return
+  const manifest_ = readCopiedFilesManifest(ctx)
+  for (const item of plan) {
+    if (item.action === 'remove') {
+      const st = lstatOrNull(item.dest)
+      if (!st) continue
+      const before = item.dir ? readDirBuffers(item.dest) : fs.readFileSync(item.dest)
+      const now = item.dir ? dirTreeHash(item.dest) : sha256(before)
+      if (now !== manifest_[item.dest]) throw new InstallError(`${item.dest} changed while the installer was running`)
+      fs.rmSync(item.dest, { recursive: true, force: true })
+      journal.add(`removed ${item.dest}`, () => (item.dir ? writeDirBuffers(item.dest, before) : writeFileAtomic(item.dest, before, 0o644)))
+      changes.push(`removed ${item.dest} (no longer shipped)`)
+    } else if (item.action === 'leave') {
+      changes.push(`left ${item.dest}: no longer shipped, but changed since it was installed — yours now, delete it yourself if unneeded`)
+    }
+    delete manifest_[item.dest]
+  }
+  writeCopiedFilesManifest(ctx, manifest_, journal)
+}
+
 // ── Windows link strategy ───────────────────────────────────────────────────
 // Three different mechanisms behind one plan/apply pair, because Windows has
 // no single equivalent of "a symlink, POSIX ignores the type":
@@ -2260,20 +2317,16 @@ function mergePreToolUseHook(existing, marks, group, event = 'PreToolUse') {
   return { ...base, hooks: { ...hooks, [event]: groups } }
 }
 
-const codexHookCommand = (nodePath, currentPath) => hookCommand(nodePath, currentPath, 'codex-guard')
-
-function mergeCodexHooks(existing, command, currentPath = null) {
-  return mergePreToolUseHook(existing, hookMarks('codex-guard', currentPath ? legacyCurrentOf(currentPath) : null), {
-    matcher: '^(Bash|apply_patch)$',
-    hooks: [{ type: 'command', command, timeout: 30, statusMessage: 'agent-collab-kit: explicit model, plan before code' }]
-  })
+// Codex has no hook of the kit since 16.11.2026 (codex-guard is retired: the lead is Claude). What is left to do
+// in ~/.codex/hooks.json is removing the entries an earlier install wrote; a person's own hooks stay.
+function mergeCodexHooks(existing, currentPath = null) {
+  return removeRetiredHooks(existing, currentPath)
 }
 
 // A Claude Code lead's hooks go in every config directory's settings.json, so they hold in every project
 // of the machine without a line in the project: model-guard reads nothing from the project, plan-gate
 // reads its plan_gate from the project's registry entry and lets everything through without one.
 const CLAUDE_HOOKS = Object.freeze([
-  { name: 'model-guard', matcher: 'Agent', timeout: 10 },
   { name: 'plan-gate', matcher: 'Edit|Write|MultiEdit|NotebookEdit', timeout: 15 },
   // Holds a task's claim_files inside the working copy bound to it (collab worktree add); passes everywhere else.
   { name: 'claim-guard', matcher: 'Edit|Write|MultiEdit|NotebookEdit', timeout: 15 },
@@ -2283,18 +2336,32 @@ const CLAUDE_HOOKS = Object.freeze([
   { name: 'stash-guard', matcher: 'Bash', timeout: 15 },
   { name: 'push-gate', matcher: 'Bash', timeout: 180 },
   { name: 'post-edit', event: 'PostToolUse', matcher: 'Edit|Write|MultiEdit', timeout: 60 },
-  { name: 'session-start', event: 'SessionStart', timeout: 15 },
-  // Context watch: once the model's context window passes a threshold, the model is asked to offer the owner
-  // a handoff. Two events — a chat turn and a long autonomous run of tools — one module.
-  { name: 'context-watch', event: 'UserPromptSubmit', timeout: 10 },
-  { name: 'context-watch', event: 'PostToolUse', matcher: '.*', timeout: 10 },
-  // Idle watch: after a background launch the lead is reminded to put the free agents to work; a turn with a
-  // launch and no "occupancy" section in its last answer is not let to end (once). One module, two events.
-  { name: 'idle-watch', event: 'PostToolUse', matcher: 'Bash|Agent|Task', timeout: 10 },
-  { name: 'idle-watch', event: 'Stop', timeout: 10 }
+  { name: 'session-start', event: 'SessionStart', timeout: 15 }
 ])
+const CLAUDE_HOOK_NAMES = [...new Set(CLAUDE_HOOKS.map((h) => h.name))].join(', ')
 
-const claudeHookCommand = (nodePath, currentPath, name = 'model-guard') => hookCommand(nodePath, currentPath, name)
+// Hooks the kit no longer ships (hooks/retired.json; owner's decisions of 16.11.2026: model-guard, context-watch,
+// idle-watch, codex-guard). Every install and rollback removes their entries — on every event, in every Claude
+// config directory and in Codex's hooks.json — by the same whole-command recognition as our live hooks, so a
+// person's own hooks stay. The launcher answers 0 for these names, so an entry left in a directory the installer
+// did not reach lets calls through instead of blocking them.
+const RETIRED_HOOKS = Object.freeze(JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'hooks', 'retired.json'), 'utf8')).names)
+
+function removeRetiredHooks(existing, currentPath) {
+  const base = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {}
+  const hooks = base.hooks && typeof base.hooks === 'object' && !Array.isArray(base.hooks) ? base.hooks : {}
+  let settings = base
+  for (const name of RETIRED_HOOKS) {
+    const marks = hookMarks(name, currentPath ? legacyCurrentOf(currentPath) : null)
+    for (const event of Object.keys(hooks)) {
+      if (!Array.isArray(settings.hooks?.[event])) continue
+      settings = mergePreToolUseHook(settings, marks, null, event)
+    }
+  }
+  return settings
+}
+
+const claudeHookCommand = (nodePath, currentPath, name = 'plan-gate') => hookCommand(nodePath, currentPath, name)
 
 // `available(name)` — does the release being pointed at have this hook's module? A rollback to a release
 // without one removes its entry: the launcher exits 2 for a missing module, which would block every call.
@@ -2312,7 +2379,7 @@ function mergeClaudeHooks(existing, nodePath, currentPath, available = () => tru
           : null,
         event
       ),
-    existing
+    removeRetiredHooks(existing, currentPath)
   )
 }
 
@@ -2363,30 +2430,32 @@ function planClaudeHooks(ctx, available, { cleanOnly = false } = {}) {
 function applyClaudeHooks(ctx, plan, journal, changes) {
   if (plan.skipped) return
   for (const file of plan.files) {
-    if (applyJsonHooks(file, journal)) changes.push(`claude: model-guard, plan-gate, claim-guard, stash-guard, push-gate, post-edit, session-start, context-watch and idle-watch hooks in ${file.file} — a new session picks them up`)
+    if (applyJsonHooks(file, journal)) changes.push(`claude: ${CLAUDE_HOOK_NAMES} hooks in ${file.file} (retired ones removed) — a new session picks them up`)
   }
 }
 
 function summarizeClaudeHooks(ctx, plan) {
   if (plan.skipped) return null
   const changed = plan.files.filter((f) => f.changed).map((f) => f.file)
-  return changed.length ? `claude: add the model-guard, plan-gate, claim-guard, stash-guard, push-gate, post-edit, session-start, context-watch and idle-watch hooks to ${changed.join(', ')}` : null
+  return changed.length ? `claude: sync the ${CLAUDE_HOOK_NAMES} hooks (retired ones removed) in ${changed.join(', ')}` : null
 }
 
 function planCodexHooks(ctx) {
   if (ctx.opts.skipCodex) return { skipped: true, reason: 'requested with --skip-codex' }
-  if (!codexAdapterWanted(ctx)) return { skipped: true, reason: 'codex is not installed' }
-  const command = codexHookCommand(ctx.node.path, ctx.currentPath)
-  return planJsonHooks(path.join(path.dirname(ctx.codexConfig), 'hooks.json'), (parsed) => mergeCodexHooks(parsed, command, ctx.currentPath))
+  if (!ctx.codexConfig) return { skipped: true, reason: 'no codex config' }
+  const file = path.join(path.dirname(ctx.codexConfig), 'hooks.json')
+  // Nothing of ours can be in a file that is not there, and an empty one is not written for nothing.
+  if (!lstatOrNull(file)) return { skipped: true, reason: `${file} does not exist` }
+  return planJsonHooks(file, (parsed) => mergeCodexHooks(parsed, ctx.currentPath))
 }
 
 function applyCodexHooks(ctx, plan, journal, changes) {
   if (plan.skipped || !applyJsonHooks(plan, journal)) return
-  changes.push(`codex: codex-guard hook in ${plan.file} — trust it once in Codex with /hooks, it does not run until then`)
+  changes.push(`codex: removed the retired ${RETIRED_HOOKS.join(', ')} entries from ${plan.file}`)
 }
 
 function summarizeCodexHooks(ctx, plan) {
-  return plan.changed ? `codex: add the codex-guard hook to ${plan.file}` : null
+  return plan.changed ? `codex: remove the retired kit hooks from ${plan.file}` : null
 }
 
 function summarizeCodex(ctx, plan) {
@@ -3450,7 +3519,7 @@ const MCP_CLIENTS = [
 ]
 
 function planAll(ctx) {
-  return { current: readCurrent(ctx), links: planLinks(ctx), clients: Object.fromEntries(MCP_CLIENTS.map((c) => [c.id, c.plan(ctx)])) }
+  return { current: readCurrent(ctx), links: planLinks(ctx), retired: planRetiredCopies(ctx), clients: Object.fromEntries(MCP_CLIENTS.map((c) => [c.id, c.plan(ctx)])) }
 }
 
 // A machine installed under the old name (see LEGACY_*): ~/.agent-kit becomes ~/.agent-collab-kit in one rename —
@@ -3551,6 +3620,7 @@ async function install(ctx) {
           : `link ${l.dest} -> ${l.target} (${l.action}${l.old ? `, was ${l.old}` : ''})`
       )
     }
+    planned.push(...summarizeRetiredCopies(plan.retired))
     for (const c of MCP_CLIENTS) {
       const p = plan.clients[c.id]
       if (p.skipped) continue
@@ -3599,6 +3669,7 @@ async function install(ctx) {
     }
     assertConfigDirsInside(ctx)
     applyLinks(ctx, plan.links, journal, changes)
+    applyRetiredCopies(ctx, plan.retired, journal, changes)
     const broken = brokenLinks(ctx)
     if (broken.length) throw new InstallError(`links do not resolve after install: ${broken.join(', ')}`)
     for (const c of MCP_CLIENTS) {
@@ -3706,11 +3777,17 @@ function rollback(baseCtx) {
     }
   }
   const hooksPlan = planClaudeHooks({ ...ctx, node }, hasHook, { cleanOnly: true })
+  // Codex reads its rules through the index in ~/.codex/AGENTS.md, which names files of the release by path:
+  // rebuilt for the release rolled back to, so it never lists a rule or skill that release lacks.
+  const codexRulesPlan = planCodexRules(ctx)
+  const codexHooksPlan = planCodexHooks(ctx)
 
   if (ctx.opts.dryRun) {
     out(`DRY RUN — nothing was changed.`)
     out(`would switch current: ${current.sha} -> ${target}`)
     for (const f of hooksPlan.files ?? []) if (f.changed) out(`would update hooks in ${f.file}`)
+    if (!codexRulesPlan.skipped) out(`would ${summarizeCodexRules(ctx, codexRulesPlan)}`)
+    if (!codexHooksPlan.skipped && codexHooksPlan.changed) out(`would ${summarizeCodexHooks(ctx, codexHooksPlan)}`)
     for (const l of links) {
       if (l.action === 'ok') continue
       out(l.posixCopy || l.content === null ? `would ${plannedAction(l)} copy ${l.dest} <- ${l.target}` : `would ${l.action} link ${l.dest} -> ${l.target}`)
@@ -3739,6 +3816,8 @@ function rollback(baseCtx) {
     assertConfigDirsInside(ctx)
     applyLinks(ctx, links, journal, changes)
     applyClaudeHooks(ctx, hooksPlan, journal, changes)
+    if (!codexRulesPlan.skipped) applyCodexRules(ctx, codexRulesPlan, journal, changes)
+    applyCodexHooks(ctx, codexHooksPlan, journal, changes)
   } catch (error) {
     const undone = journal.rollback()
     if (undone.length) error.message += `\nthis run was rolled back:\n${undone.map((u) => `  ${u}`).join('\n')}`
@@ -3776,7 +3855,8 @@ async function main(argv) {
 
 module.exports = {
   mergeCodexHooks,
-  codexHookCommand,
+  removeRetiredHooks,
+  RETIRED_HOOKS,
   mergeClaudeHooks,
   claudeHookCommand,
   replaceManagedBlock,
@@ -3809,6 +3889,7 @@ module.exports = {
   // exactly where a missing source in `current` used to refuse the install
   // (2026-09-17). A direct unit test is the only check this machine can run.
   linkSpecs,
+  planRetiredCopies,
   planLinksWindows,
   applyLinksWindows,
   Journal,

@@ -200,70 +200,69 @@ test('Windows file links: a source missing at plan time defers to apply, and a r
   assert.equal(readFileSync(join(home, '.claude', 'agents', 'verifier.md'), 'utf8'), 'verifier v3\n')
 })
 
-test('Codex hooks: ours is added once and replaced in place; the person\'s hooks stay', () => {
+test('Codex hooks: an earlier install\'s codex-guard is removed (the python one too); the person\'s hooks stay', () => {
+  const cur = '/Users/x/.agent-collab-kit/current'
   const theirs = { type: 'command', command: 'my-own-check.sh' }
-  const existing = { other: 1, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [theirs] }], Stop: [{ hooks: [theirs] }] } }
-  const command = lib.codexHookCommand('/opt/node/bin/node', '/Users/x/.agent-collab-kit/current')
-  const once = lib.mergeCodexHooks(existing, command)
-  const twice = lib.mergeCodexHooks(once, command)
-  assert.deepEqual(twice, once, 'idempotent')
+  const guard = { type: 'command', command: `"/opt/node/bin/node" "${cur}/bin/agent-collab-kit-hook" codex-guard`, timeout: 30 }
+  const python = { type: 'command', command: '/usr/bin/python3 "$HOME/.agent-collab-kit/current/hooks/codex-guard.py"' }
+  const existing = { other: 1, hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [theirs] }, { matcher: '^(Bash|apply_patch)$', hooks: [guard] }, { matcher: 'x', hooks: [python, theirs] }], Stop: [{ hooks: [theirs] }] } }
+  const once = lib.mergeCodexHooks(existing, cur)
+  assert.deepEqual(lib.mergeCodexHooks(once, cur), once, 'idempotent')
   assert.equal(once.other, 1)
   assert.deepEqual(once.hooks.Stop, existing.hooks.Stop)
-  assert.deepEqual(once.hooks.PreToolUse[0], { matcher: 'Bash', hooks: [theirs] })
-  const ours = once.hooks.PreToolUse.filter((g) => g.hooks.some((h) => h.command === command))
-  assert.equal(ours.length, 1)
-  assert.equal(ours[0].matcher, '^(Bash|apply_patch)$')
-  assert.deepEqual(lib.mergeCodexHooks(null, command).hooks.PreToolUse.length, 1, 'no file yet')
+  assert.deepEqual(once.hooks.PreToolUse, [{ matcher: 'Bash', hooks: [theirs] }, { matcher: 'x', hooks: [theirs] }])
+  assert.ok(!JSON.stringify(once).includes('codex-guard'))
 })
 
-test('Claude settings: model-guard, plan-gate, push-gate, post-edit and session-start added once; an old python entry is replaced; other hooks stay', () => {
+test('Claude settings: plan-gate, claim-guard, stash-guard, push-gate, post-edit and session-start added once; retired hooks removed on every event; other hooks stay', () => {
   const node = '/opt/node/bin/node'
   const cur = '/Users/x/.agent-collab-kit/current'
-  const command = lib.claudeHookCommand(node, cur)
   const gate = lib.claudeHookCommand(node, cur, 'plan-gate')
   const push = lib.claudeHookCommand(node, cur, 'push-gate')
-  assert.equal(command, '"/opt/node/bin/node" "/Users/x/.agent-collab-kit/current/bin/agent-collab-kit-hook" model-guard')
+  assert.equal(gate, '"/opt/node/bin/node" "/Users/x/.agent-collab-kit/current/bin/agent-collab-kit-hook" plan-gate')
+  assert.deepEqual([...lib.RETIRED_HOOKS].sort(), ['codex-guard', 'context-watch', 'idle-watch', 'model-guard'])
   const theirs = { type: 'command', command: 'push-gate.py', timeout: 180 }
+  const old = (name) => ({ type: 'command', command: lib.claudeHookCommand('/old/node', cur, name), timeout: 10 })
   const existing = {
     permissions: { allow: ['Bash(ls)'] },
     hooks: {
       PreToolUse: [
         { matcher: 'Bash', hooks: [theirs] },
-        { matcher: 'Agent', hooks: [{ type: 'command', command: '/usr/bin/python3 "$HOME/.agent-collab-kit/current/hooks/model-guard.py" || exit 2', timeout: 10 }] }
+        { matcher: 'Agent', hooks: [{ type: 'command', command: '/usr/bin/python3 "$HOME/.agent-collab-kit/current/hooks/model-guard.py" || exit 2', timeout: 10 }] },
+        { matcher: 'Agent', hooks: [old('model-guard')] }
       ],
+      PostToolUse: [{ matcher: '.*', hooks: [old('context-watch')] }, { matcher: 'Bash|Agent|Task', hooks: [old('idle-watch'), theirs] }],
+      UserPromptSubmit: [{ hooks: [old('context-watch')] }],
+      Stop: [{ hooks: [old('idle-watch')] }, { hooks: [theirs] }],
       SessionStart: [{ hooks: [theirs] }]
     }
   }
   const once = lib.mergeClaudeHooks(existing, node, cur)
   assert.deepEqual(lib.mergeClaudeHooks(once, node, cur), once, 'idempotent')
   assert.deepEqual(once.permissions, existing.permissions)
+  for (const name of lib.RETIRED_HOOKS) assert.ok(!JSON.stringify(once).includes(name), `${name} is gone`)
   const post = lib.claudeHookCommand(node, cur, 'post-edit')
   const start = lib.claudeHookCommand(node, cur, 'session-start')
   assert.deepEqual(once.hooks.SessionStart, [...existing.hooks.SessionStart, { hooks: [{ type: 'command', command: start, timeout: 15 }] }], 'no matcher on SessionStart; theirs stay')
-  const watch = lib.claudeHookCommand(node, cur, 'context-watch')
-  const idle = lib.claudeHookCommand(node, cur, 'idle-watch')
   assert.deepEqual(once.hooks.PostToolUse, [
-    { matcher: 'Edit|Write|MultiEdit', hooks: [{ type: 'command', command: post, timeout: 60 }] },
-    { matcher: '.*', hooks: [{ type: 'command', command: watch, timeout: 10 }] },
-    { matcher: 'Bash|Agent|Task', hooks: [{ type: 'command', command: idle, timeout: 10 }] }
-  ], 'one module, its own entry next to post-edit')
-  assert.deepEqual(once.hooks.Stop, [{ hooks: [{ type: 'command', command: idle, timeout: 10 }] }], 'idle-watch: also at the end of a turn, no matcher')
-  assert.deepEqual(once.hooks.UserPromptSubmit, [{ hooks: [{ type: 'command', command: watch, timeout: 10 }] }], 'and on the chat turn')
+    { matcher: 'Bash|Agent|Task', hooks: [theirs] },
+    { matcher: 'Edit|Write|MultiEdit', hooks: [{ type: 'command', command: post, timeout: 60 }] }
+  ], 'a person\'s hook sharing a group with a retired one stays')
+  assert.deepEqual(once.hooks.Stop, [{ hooks: [theirs] }])
+  assert.deepEqual(once.hooks.UserPromptSubmit, [])
   assert.deepEqual(once.hooks.PreToolUse, [
     { matcher: 'Bash', hooks: [theirs] },
-    { matcher: 'Agent', hooks: [{ type: 'command', command, timeout: 10 }] },
     { matcher: 'Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: gate, timeout: 15 }] },
     { matcher: 'Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: lib.claudeHookCommand(node, cur, 'claim-guard'), timeout: 15 }] },
     { matcher: 'Bash', hooks: [{ type: 'command', command: lib.claudeHookCommand(node, cur, 'stash-guard'), timeout: 15 }] },
     { matcher: 'Bash', hooks: [{ type: 'command', command: push, timeout: 180 }] }
   ])
-  assert.doesNotMatch(command + gate + push, /exit 2/, 'not a boundary: a broken launch must not block every call')
+  assert.doesNotMatch(gate + push, /exit 2/, 'not a boundary: a broken launch must not block every call')
   const project = { type: 'command', command: '"$(git rev-parse --show-toplevel)"/scripts/claude-hooks/plan-gate.py' }
-  const kept = lib.mergeClaudeHooks({ hooks: { PreToolUse: [
-    { matcher: 'x', hooks: [{ type: 'command', command: lib.codexHookCommand('/n', '/c') }] },
-    { matcher: 'Edit|Write', hooks: [project] }
-  ] } }, node, cur)
-  assert.equal(kept.hooks.PreToolUse.length, 7, 'a codex-guard entry and a project\'s own plan-gate script are not taken for ours')
+  const wrapper = { type: 'command', command: `my-wrapper "${cur}/bin/agent-collab-kit-hook" idle-watch --extra` }
+  const kept = lib.mergeClaudeHooks({ hooks: { PreToolUse: [{ matcher: 'Edit|Write', hooks: [project] }], Stop: [{ hooks: [wrapper] }] } }, node, cur)
+  assert.equal(kept.hooks.PreToolUse.length, 5, 'a project\'s own plan-gate script is not taken for ours')
+  assert.deepEqual(kept.hooks.Stop, [{ hooks: [wrapper] }], 'a wrapper that merely mentions a retired hook is the person\'s')
 })
 
 test('Claude settings: a wrapper that merely mentions the launcher is not ours; our entry is replaced in place, keeping the order', () => {
@@ -299,18 +298,6 @@ test('Claude settings: a launcher from another install root is not ours; our ent
   const merged = lib.mergeClaudeHooks({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [before, oldPush, after] }] } }, '/new/node', cur)
   const flat = merged.hooks.PreToolUse.filter((g) => g.matcher === 'Bash').flatMap((g) => g.hooks.map((h) => h.command))
   assert.deepEqual(flat, [before.command, lib.claudeHookCommand('/new/node', cur, 'push-gate'), after.command, lib.claudeHookCommand('/new/node', cur, 'stash-guard')], 'order before, ours, after; the hook that was not there yet is appended')
-})
-
-test('Codex hooks: node and launcher by absolute quoted path; the old python entry is replaced', () => {
-  const command = lib.codexHookCommand('C:\\Program Files\\nodejs\\node.exe', 'C:\\Users\\x\\.agent-collab-kit\\current')
-  assert.match(command, /^"C:\\Program Files\\nodejs\\node\.exe" ".*agent-collab-kit-hook" codex-guard$/)
-  assert.doesNotMatch(command, /python|\$HOME/)
-  const old = { hooks: { PreToolUse: [{ matcher: '^(Bash|apply_patch)$', hooks: [{ type: 'command', command: '/usr/bin/python3 "$HOME/.agent-collab-kit/current/hooks/codex-guard.py"' }] }] } }
-  const merged = lib.mergeCodexHooks(old, command)
-  assert.equal(merged.hooks.PreToolUse.length, 1, 'the python entry is gone, not kept next to the new one')
-  assert.equal(merged.hooks.PreToolUse[0].hooks[0].command, command)
-  const moved = lib.mergeCodexHooks(merged, lib.codexHookCommand('/usr/local/bin/node', '/h/.agent-collab-kit/current'))
-  assert.equal(moved.hooks.PreToolUse.length, 1, 'a moved node replaces our entry in place')
 })
 
 test('the Codex rules block: appended once, replaced in place, never touching the text around it', () => {

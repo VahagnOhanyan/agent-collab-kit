@@ -38,6 +38,9 @@ function makeOld(W) {
     const bin = join(old, 'releases', release, 'bin')
     if (existsSync(join(bin, 'agent-collab-kit-hook'))) renameSync(join(bin, 'agent-collab-kit-hook'), join(bin, 'agent-kit-hook'))
   }
+  // The old installer also wrote codex-guard into Codex's hooks.json (retired since 16.11.2026; a new install writes no file).
+  const guard = `"/usr/bin/node" "${join(fresh, 'current', 'bin', 'agent-collab-kit-hook')}" codex-guard`
+  writeFileSync(join(W.home, '.codex', 'hooks.json'), JSON.stringify({ hooks: { PreToolUse: [{ matcher: '^(Bash|apply_patch)$', hooks: [{ type: 'command', command: guard }] }] } }))
   for (const file of [join(W.home, '.claude', 'settings.json'), join(W.home, '.codex', 'hooks.json'), join(W.home, '.codex', 'AGENTS.md'), join(W.home, '.codex', 'config.toml'), join(W.root, 'claude-state.json')]) rewriteOld(file)
   for (const name of readdirSync(W.bindir)) {
     const link = join(W.bindir, name)
@@ -85,7 +88,7 @@ test('an install over a machine installed as agent-kit moves it and rewrites wha
   assert.equal(occurrences(settings, '/.agent-kit/'), 0, 'no hook left on the old path')
   assert.equal(occurrences(settings, 'agent-kit-hook'), 0)
   const commands = Object.values(JSON.parse(settings).hooks || {}).flat().flatMap((group) => (group.hooks || []).map((hook) => hook.command))
-  for (const hook of ['model-guard', 'push-gate']) {
+  for (const hook of ['plan-gate', 'push-gate']) {
     assert.equal(commands.filter((command) => command.endsWith(`agent-collab-kit-hook" ${hook}`)).length, 1, `${hook} once, not beside an old copy`)
   }
   const server = join(W.home, '.agent-collab-kit', 'current', 'collab', 'src', 'mcp', 'server.mjs')
@@ -96,6 +99,7 @@ test('an install over a machine installed as agent-kit moves it and rewrites wha
   assert.equal(occurrences(agents, '<!-- agent-kit: begin'), 0, 'the old block is replaced where it stood')
   assert.equal(occurrences(readFileSync(join(W.home, '.codex', 'config.toml'), 'utf8'), '/.agent-kit/'), 0)
   assert.equal(occurrences(readFileSync(join(W.home, '.codex', 'hooks.json'), 'utf8'), '/.agent-kit/'), 0)
+  assert.equal(occurrences(readFileSync(join(W.home, '.codex', 'hooks.json'), 'utf8'), 'codex-guard'), 0, 'the old-name codex-guard entry is removed')
   for (const name of readdirSync(W.bindir)) {
     const link = join(W.bindir, name)
     if (lstatSync(link).isSymbolicLink()) assert.equal(readlinkSync(link).includes('/.agent-kit/'), false, `${name} points at the new place`)

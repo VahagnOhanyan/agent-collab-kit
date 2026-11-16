@@ -1,0 +1,4 @@
+{
+  "_": "Hooks the kit no longer ships (owner's decisions of 16.11.2026, docs/plans/2026-11-16-kit-slim.md). The installer removes their registrations from every Claude config directory's settings.json and from Codex's hooks.json, on every event; the launcher answers 0 for these names, so a registration left behind (a config directory the installer did not reach) lets the call through instead of blocking it.",
+  "names": ["model-guard", "context-watch", "idle-watch", "codex-guard"]
+}
