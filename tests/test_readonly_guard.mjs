@@ -577,3 +577,31 @@ test('`cd` в незаписанную копию, в корень, без && и
   const noGit = taskCopyWorld({ gitFile: false });
   assert.match(runGuard(bash(`cd ${noGit.copy} && ls`, { cwd: noGit.root }), { env: noGit.env }).err, /не git-копия/);
 });
+
+test('feature documentation: verify may run the reading feature commands of the installed engine, nothing else', () => {
+  const home = tempDir('rg-feature-');
+  const arch = join(home, '.agent-collab-kit', 'current', 'architecture');
+  mkdirSync(arch, { recursive: true });
+  writeFileSync(join(arch, 'arch.mjs'), '');
+  writeFileSync(join(arch, 'arch-feature.mjs'), '');
+  const other = tempDir('rg-feature-other-');
+  writeFileSync(join(other, 'arch.mjs'), '');
+  writeFileSync(join(other, 'arch-feature.mjs'), '');
+  const env = envFor(home);
+  const engine = join(arch, 'arch.mjs');
+  const allowed = (command) => assert.equal(runGuard(bash(command), { env }).code, 0, command);
+  const blocked = (command) => assert.equal(runGuard(bash(command), { env }).code, 2, command);
+  allowed(`node ${engine} feature sync-check`);
+  allowed(`node ${engine} feature sync-check --json`);
+  allowed(`node ${engine} feature check travel-stats --for done`);
+  allowed(`node ${engine} feature status`);
+  allowed(`node ${engine} feature status travel-stats --json`);
+  for (const sub of ['stage travel-stats done', 'synced travel-stats', 'evidence travel-stats', 'render travel-stats', 'new x --title y', 'note x --text y', 'handoff x --session y']) blocked(`node ${engine} feature ${sub}`);
+  blocked(`node ${engine} feature check`);
+  blocked(`node ${engine} feature check a b`);
+  blocked(`node ${engine} feature check a --for nowhere`);
+  blocked(`node ${engine} feature sync-check extra`);
+  blocked(`node ${engine} spec check`);
+  blocked(`node ${join(other, 'arch.mjs')} feature sync-check`);
+  blocked('node arch.mjs feature sync-check');
+});

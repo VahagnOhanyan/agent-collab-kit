@@ -414,7 +414,7 @@ export function classify(ctx, facts, { task } = {}) {
 // ---------- the change being judged ----------
 
 // A file's identity: its bytes, whether it may be executed, and — for a link — where it points.
-function hashFile(tree, file) {
+export function hashFile(tree, file) {
   const abs = path.join(tree, file)
   let st
   try {
@@ -435,7 +435,7 @@ function hashFile(tree, file) {
 }
 // File names exactly as they are: NUL-delimited and untrimmed, so a name git would quote, or one that begins with
 // a space, is still that name.
-function zNames(tree, args) {
+export function zNames(tree, args) {
   const r = spawnSync('git', args, { cwd: tree, encoding: 'utf8', maxBuffer: 512 * 1024 * 1024 })
   if (r.status !== 0) fail(`git ${args.join(' ')} failed in ${tree}: ${(r.stderr || '').trim()}`)
   return r.stdout.split('\0').filter(Boolean)

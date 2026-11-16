@@ -95,10 +95,17 @@ const REQUIRED_PATHS = Object.freeze([
   'skills/db-migration/SKILL.md',
   'skills/api-change/SKILL.md',
   'skills/architecture/SKILL.md',
+  'skills/feature-lifecycle/SKILL.md',
+  'skills/feature-spec/SKILL.md',
+  'skills/ux-design-spec/SKILL.md',
+  'skills/implementation-planner/SKILL.md',
+  'skills/documentation-sync/SKILL.md',
+  'skills/feature-lifecycle/templates/feature.json',
   'architecture/arch.mjs',
   'architecture/arch-lib.mjs',
   'architecture/run-child.mjs',
   'architecture/arch-spec.mjs',
+  'architecture/arch-feature.mjs',
   'rules/vendor-codex.md',
   'rules/vendor-claude.md',
   'hooks/codex-guard.mjs',
@@ -1312,6 +1319,13 @@ function linkSpecs(ctx) {
     // the state, the checks, the reviewer call and the integration held by architecture/arch.mjs in the release,
     // not by the skill's text. Project-neutral; a project's settings are its registry entry (architecture.json, .md).
     { dest: path.join(dir, 'skills', 'architecture'), rel: 'skills/architecture', kind: 'dir', posixCopy: true },
+    // The feature lifecycle (15.11.2026): one feature's documentation package and stage gates, held by
+    // architecture/arch-feature.mjs; the lifecycle skill orchestrates, the four others are its stages. Project-neutral.
+    { dest: path.join(dir, 'skills', 'feature-lifecycle'), rel: 'skills/feature-lifecycle', kind: 'dir', posixCopy: true },
+    { dest: path.join(dir, 'skills', 'feature-spec'), rel: 'skills/feature-spec', kind: 'dir', posixCopy: true },
+    { dest: path.join(dir, 'skills', 'ux-design-spec'), rel: 'skills/ux-design-spec', kind: 'dir', posixCopy: true },
+    { dest: path.join(dir, 'skills', 'implementation-planner'), rel: 'skills/implementation-planner', kind: 'dir', posixCopy: true },
+    { dest: path.join(dir, 'skills', 'documentation-sync'), rel: 'skills/documentation-sync', kind: 'dir', posixCopy: true },
     { dest: path.join(dir, 'agents', 'implementer.md'), rel: 'agents/implementer.md', kind: 'file', posixCopy: true },
     { dest: path.join(dir, 'agents', 'verifier.md'), rel: 'agents/verifier.md', kind: 'file', posixCopy: true },
     { dest: path.join(dir, 'rules', 'orchestration.md'), rel: 'rules/orchestration.md', kind: 'file', posixCopy: true },
@@ -2087,7 +2101,7 @@ function applyCodex(ctx, plan, journal, changes) {
 const CODEX_RULES_BEGIN = '<!-- agent-collab-kit: begin — managed by agent-collab-kit-install; edit ~/agent-collab-kit, not this block -->'
 const CODEX_RULES_END = '<!-- agent-collab-kit: end -->'
 const CODEX_RULES_SOURCES = ['rules/orchestration.md', 'rules/modules.md', 'rules/terminology.md', 'rules/apple-toolchain.md']
-const CODEX_TEAM_SKILLS = ['ux-guidance', 'ux-critic-review', 'claude-review', 'vendor-probe', 'verify', 'architecture']
+const CODEX_TEAM_SKILLS = ['ux-guidance', 'ux-critic-review', 'claude-review', 'vendor-probe', 'verify', 'architecture', 'feature-lifecycle']
 
 function skillDescription(file) {
   const text = fs.readFileSync(file, 'utf8')

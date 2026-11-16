@@ -12,6 +12,7 @@ import path from 'node:path'
 import * as arch from './arch-lib.mjs'
 import * as spec from './arch-spec.mjs'
 import * as design from './arch-design.mjs'
+import * as feature from './arch-feature.mjs'
 
 const HELP = `architecture pipeline — node arch.mjs <command>
 
@@ -52,6 +53,16 @@ const HELP = `architecture pipeline — node arch.mjs <command>
   sources archive                            OWNER, at a terminal: move obsolete and superseded documents to the archive
   sources unarchive                          OWNER, at a terminal: move the last archive run back
 
+ one feature's documentation package and lifecycle (arch-feature.mjs, skills/feature-lifecycle) — no roadmap needed
+  feature new <id> --title <t> [--size light|full] [--arch-impact LOW|MEDIUM|HIGH] [--ux-impact NONE|LOW|MEDIUM|HIGH] [--paths a,b] [--stage <s> --reason <why>]
+  feature status [<id>] | check <id> [--for <stage>]   where each feature stands | the checks of a stage, pass/fail (exit 65 on a fail)
+  feature stage <id> <stage> [--reason <text>]  enter a stage (its checks and every earlier one must pass) or go back (reason required)
+  feature evidence <id>                      export what verified it (immutable, into the package, with its fingerprints)
+  feature synced <id>                        the documents were reconciled with the code: record both fingerprints
+  feature sync-check                         every done feature still matches its documents? (exit 65 if not; no packages: ok)
+  feature handoff <id> --session <slug>      a new handoff file for this session (never overwritten)
+  feature note <id> --text <t> | render <id> append to the history | rewrite README.md from the card
+
  design first, for ONE task (arch-design.mjs, skills/architecture/references/design.md) — no roadmap needed
   design classify <id> --file <facts.json> [--task <journal id>]   compute the architectural impact (LOW | MEDIUM | HIGH)
   design next <id> | status <id> | list      what to do now | the gate, criterion by criterion | every design here
@@ -74,7 +85,7 @@ const HELP = `architecture pipeline — node arch.mjs <command>
 // Flags are declared: a switch never swallows the argument after it, a flag that takes a value must have one,
 // and a flag nobody knows is an error rather than something silently ignored.
 const SWITCHES = new Set(['json', 'deny', 'help', 'manual', 'list'])
-const VALUED = new Set(['config', 'base', 'file', 'kind', 'mode', 'author', 'adopt', 'reason', 'min-tokens', 'threshold', 'tail', 'note', 'role', 'task', 'criterion', 'stage', 'objection', 'outcome', 'inputs'])
+const VALUED = new Set(['title', 'size', 'paths', 'session', 'text', 'for', 'arch-impact', 'ux-impact', 'config', 'base', 'file', 'kind', 'mode', 'author', 'adopt', 'reason', 'min-tokens', 'threshold', 'tail', 'note', 'role', 'task', 'criterion', 'stage', 'objection', 'outcome', 'inputs'])
 function parse(argv) {
   const pos = []
   const flags = {}
@@ -163,6 +174,33 @@ function main() {
     if (readTerminalLine() !== token) throw new arch.ArchError('not confirmed: what was typed does not match', 77)
     return true
   }
+  // A feature's package lives in the repository; the pipeline, if there is one, only lends its ticks and config.
+  if (command === 'feature') {
+    const [sub, id, ...more] = pos
+    const ctx = feature.open(cwd)
+    const one = (n = 1) => {
+      if (pos.length !== n + 1) throw new arch.ArchError(`feature ${sub} takes ${n === 1 ? 'one feature id' : `${n} names`}`, 64)
+      return id
+    }
+    const author = flags.author === true ? undefined : flags.author
+    const gated = (result) => {
+      emit(result)
+      if (!result.ok) process.exitCode = 65
+    }
+    switch (sub) {
+      case 'new': one(); return emit(feature.create(ctx, id, { title: flags.title, size: flags.size, stage: flags.stage, paths: flags.paths, archImpact: flags['arch-impact'], uxImpact: flags['ux-impact'], author, reason: flags.reason }))
+      case 'status': if (pos.length > 2) throw new arch.ArchError('feature status [<id>]', 64); return emit(feature.status(ctx, id))
+      case 'check': one(); return gated(feature.check(ctx, id, { target: flags.for }))
+      case 'stage': one(2); return emit(feature.setStage(ctx, id, more[0], { reason: flags.reason, author }))
+      case 'evidence': one(); return emit(feature.exportEvidence(ctx, id, { author }))
+      case 'synced': one(); return emit(feature.reconcile(ctx, id, { author }))
+      case 'sync-check': if (pos.length !== 1) throw new arch.ArchError('feature sync-check takes no names', 64); return gated(feature.syncCheck(ctx))
+      case 'handoff': one(); return emit(feature.handoff(ctx, id, { session: flags.session, author }))
+      case 'note': one(); return emit(feature.note(ctx, id, { text: flags.text, author }))
+      case 'render': one(); return emit(feature.render(ctx, id))
+      default: throw new arch.ArchError('usage: feature new|status|check|stage|evidence|synced|sync-check|handoff|note|render — see `arch.mjs help`', 64)
+    }
+  }
   // The design-first protocol of one task keeps its own state and needs no roadmap pipeline in the repository.
   if (command === 'design') {
     const [sub, id, ...more] = pos
@@ -250,6 +288,9 @@ function main() {
     const rt = ctx.state.tasks[id]
     return ownerGate(`${what}: ${t.id} — ${t.title}`, id, `  kind ${t.kind} · level ${t.level} · risk ${t.risk_class}\n  files ${t.files.join(', ')}\n  plan  ${rt.plan ? `${rt.plan.copy} (sha256 ${rt.plan.sha256.slice(0, 12)})` : '—'}${rt.blocked ? `\n  blocked: ${rt.blocked.reason}` : ''}`)
   }
+  // The specification and its tests are files of the tree this was called from (a worktree, too); the ticks stay in
+  // the shared state.
+  if (command === 'spec' || command === 'usecase') ctx.root = arch.git(cwd, ['rev-parse', '--show-toplevel']).out
   switch (command) {
     case 'audit': return emit(arch.audit(ctx))
     case 'findings': return emit(arch.setFindings(ctx, readFileJson(need(flags.file, '--file'))))

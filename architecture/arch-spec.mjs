@@ -33,6 +33,11 @@ const pathspecs = (paths) => paths.map((p) => (/[*?]/.test(p) ? `:(glob)${p}` : 
 export const CONFIRMED_BY = Object.freeze(['code', 'test', 'none'])
 export const VERDICTS = Object.freeze(['current', 'superseded', 'obsolete'])
 export const RULE_KINDS = Object.freeze(['observed', 'required'])
+// Where a rule stands in the product's life. "Verified" is not one of them: it is worked out from the use cases'
+// records, never written. A rule without `state` is `implemented` — every specification written before states
+// existed reads as it did.
+export const RULE_STATES = Object.freeze(['planned', 'implemented', 'deprecated'])
+export const ruleState = (r) => r.state || 'implemented'
 
 const specDir = (ctx) => path.join(ctx.root, ctx.config.spec.dir)
 const archiveDir = (ctx) => path.join(ctx.root, ctx.config.spec.archive_dir)
@@ -62,10 +67,17 @@ export function validateSpec(ctx, data, feature) {
     // ("observed") and what the product is supposed to do ("required" — and then somebody decided it: say who).
     if (!RULE_KINDS.includes(r.kind || 'observed')) fail(`${at}: rule ${r.id}: kind is one of ${RULE_KINDS.join(', ')}`, 64)
     if (r.kind === 'required' && !text(r.source)) fail(`${at}: rule ${r.id} is a requirement — name its source (the owner's decision, a decision record, a document)`, 64)
+    if (!RULE_STATES.includes(ruleState(r))) fail(`${at}: rule ${r.id}: state is one of ${RULE_STATES.join(', ')}`, 64)
+    // A planned rule is not in the code yet, so nothing can confirm it there.
+    if (ruleState(r) === 'planned' && r.confirmed_by !== 'none') fail(`${at}: rule ${r.id} is planned — it cannot be confirmed by ${r.confirmed_by} yet (confirmed_by: "none")`, 64)
+    if (r.deferred !== undefined && (ruleState(r) !== 'planned' || !text(r.deferred))) fail(`${at}: rule ${r.id}: "deferred" is the reason a planned rule stays out of this iteration, and only a planned rule has one`, 64)
+    // A deprecated rule keeps its old evidence as history: the files it names may be gone. What replaced it, or why
+    // it was dropped, is said in the note.
+    if (ruleState(r) === 'deprecated' && !text(r.note)) fail(`${at}: rule ${r.id} is deprecated — say in "note" why, or what replaced it`, 64)
     const evidence = r.evidence || []
     // A rule read from the code names where. One that nobody could find in the code says so, and is shown as such.
     if (r.confirmed_by !== 'none' && !(Array.isArray(evidence) && evidence.length)) fail(`${at}: rule ${r.id} is "confirmed by ${r.confirmed_by}" and names no place in the code — give evidence (file:line), or confirmed_by: "none"`, 64)
-    for (const e of evidence) {
+    if (ruleState(r) !== 'deprecated') for (const e of evidence) {
       const file = String(e).replace(/:\d+.*$/, '')
       if (!plainPath(file) || !fs.existsSync(path.join(ctx.root, file))) fail(`${at}: rule ${r.id}: evidence '${e}' names a file that does not exist`, 64)
     }
@@ -108,14 +120,26 @@ export function readSpecs(ctx) {
   })
 }
 
-const defHash = (usecase) => sha256(canonical(usecase))
+// What a tick stands on: the use case as written AND the rules it exercises. Rewriting a rule's text — the
+// requirement a passing test was taken to prove — makes the tick "check again", even if the use case and the
+// code did not change. A rule the use case does not name does not touch its tick.
+export const runnerHash = (ctx, usecase) => {
+  const def = usecase.test && ctx.config.spec.runners[usecase.test.runner]
+  return def ? sha256(canonical({ runner: usecase.test.runner, def, args: usecase.test.args })) : null
+}
+export const defHash = (spec, usecase) => {
+  const rules = (usecase.rules || []).map((id) => spec.rules.find((r) => r.id === id)).filter(Boolean).map((r) => ({ id: r.id, kind: r.kind || 'observed', state: ruleState(r), text: r.text, source: r.source || null }))
+  return sha256(canonical({ usecase, rules }))
+}
 
 // The tick, worked out from the record: never stored as "ticked".
 export function usecaseStatus(ctx, spec, usecase) {
   const v = ctx.state.verifications?.[usecase.id]
   if (!v) return { status: 'none', has_test: Boolean(usecase.test), last_failure: ctx.state.verification_failures?.[usecase.id] || null }
   const base = { kind: v.kind, at: v.at, head: v.head, note: v.note || null, has_test: Boolean(usecase.test) }
-  if (v.def_hash !== defHash(usecase)) return { ...base, status: 'recheck', why: 'the use case was rewritten after it was verified' }
+  // What ran is part of what was proven: a runner whose command or success conditions changed since did not run.
+  if (!usecase.test || v.kind !== 'test') {} else if (v.runner_hash !== runnerHash(ctx, usecase)) return { ...base, status: 'recheck', why: 'the runner it was verified with changed since (or the record predates runner identities)' }
+  if (v.def_hash !== defHash(spec, usecase)) return { ...base, status: 'recheck', why: 'the use case, or a rule it exercises, was rewritten after it was verified' }
   const changed = git(ctx.root, ['diff', '--name-only', v.head, 'HEAD', '--', ...pathspecs(spec.paths)], { allowFail: true })
   if (changed.code !== 0) return { ...base, status: 'recheck', why: 'the commit it was verified on is not in this history' }
   if (changed.out) return { ...base, status: 'recheck', why: `the feature's code changed since: ${changed.out.split('\n').slice(0, 3).join(', ')}` }
@@ -134,7 +158,8 @@ export function renderSpec(ctx, data) {
   lines.push(`Код функционала: ${data.paths.map((p) => `\`${p}\``).join(', ')}`, '', '## Правила', '')
   if (!data.rules.length) lines.push('Пока не записаны.', '')
   for (const r of data.rules) {
-    lines.push(`- **${r.id}** — ${r.kind === 'required' ? `*(требование: ${r.source.trim()})* ` : ''}${r.text.trim()}`, `  - ${CONFIRMED_MD[r.confirmed_by]}${(r.evidence || []).length ? `: ${r.evidence.map((e) => `\`${e}\``).join(', ')}` : ''}`)
+    const state = ruleState(r) === 'planned' ? `*(запланировано${text(r.deferred) ? `, отложено: ${r.deferred.trim()}` : ''})* ` : ruleState(r) === 'deprecated' ? '*(устарело)* ' : ''
+    lines.push(`- **${r.id}** — ${state}${r.kind === 'required' ? `*(требование: ${r.source.trim()})* ` : ''}${r.text.trim()}`, `  - ${CONFIRMED_MD[r.confirmed_by]}${(r.evidence || []).length ? `: ${r.evidence.map((e) => `\`${e}\``).join(', ')}` : ''}`)
     if (text(r.note)) lines.push(`  - ${r.note.trim()}`)
   }
   lines.push('', '## Сценарии', '', 'Какие из них проверены и чем — `arch.mjs spec status` и экран «Сценарии» в панели.', '')
@@ -184,7 +209,7 @@ export function verifyUsecase(ctx, id, { manual = false, note = null, owner = fa
       state.verifications = state.verifications || {}
       state.verification_failures = state.verification_failures || {}
       if (v.ok) {
-        state.verifications[id] = { kind: v.kind, at: new Date().toISOString(), head, def_hash: defHash(usecase), note: v.note || null, log: v.log || null, user: v.kind === 'manual' ? os.userInfo().username : null, dirty_elsewhere: v.dirty_elsewhere || 0 }
+        state.verifications[id] = { kind: v.kind, at: new Date().toISOString(), head, def_hash: defHash(spec, usecase), runner_hash: v.kind === 'test' ? runnerHash(ctx, usecase) : null, argv: v.argv || null, note: v.note || null, log: v.log || null, user: v.kind === 'manual' ? os.userInfo().username : null, dirty_elsewhere: v.dirty_elsewhere || 0 }
         delete state.verification_failures[id]
       } else {
         // A test that is red takes the tick away: what was true on an older commit is not true of this one.
@@ -222,7 +247,7 @@ export function verifyUsecase(ctx, id, { manual = false, note = null, owner = fa
   const missing = runner.require_output && !new RegExp(runner.require_output, 'm').test(printed) ? `output does not match ${runner.require_output}` : null
   const forbidden = runner.forbid_output && new RegExp(runner.forbid_output, 'm').test(printed) ? `output matches ${runner.forbid_output}` : null
   const why = r.timedOut ? 'timed out' : r.status !== 0 ? `exit ${r.status}` : missing || forbidden
-  return record({ ok: !why, kind: 'test', why, log: logFile, dirty_elsewhere: dirtyElsewhere })
+  return record({ ok: !why, kind: 'test', why, log: logFile, argv, dirty_elsewhere: dirtyElsewhere })
 }
 
 export function specStatus(ctx) {

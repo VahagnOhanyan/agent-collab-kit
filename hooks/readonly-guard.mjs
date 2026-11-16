@@ -19,7 +19,7 @@
 // Семантика Claude Code: код 2 = блок (stderr уходит агенту); любой другой код, падение или таймаут —
 // команда ПРОХОДИТ. Поэтому любой нештатный путь заканчивается кодом 2 (лаунчер тоже: сбой загрузки
 // хука, падение main, незакрытый stdin у хука с failClosed).
-import { accessSync, constants, readFileSync, statSync } from 'node:fs';
+import { accessSync, constants, existsSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
 import {
   CapTimeout, IS_WINDOWS, cleanEnv, killActiveChildren, realpathLoose, runCapped,
@@ -511,9 +511,38 @@ const NODE_TEST_VALUE = ['--test-name-pattern', '--test-skip-pattern', '--test-c
   '--test-reporter', '--test-isolation', '--test-shard'];
 const NODE_REPORTERS = ['spec', 'tap', 'dot', 'junit', 'lcov'];
 
+// Документация функционала (arch-feature.mjs): verify перед «готово» обязан выполнить `feature sync-check` и
+// `feature check`. Разрешены только эти читающие подкоманды и только у движка из установленного набора
+// (~/.agent-collab-kit, после realpath), с перечисленными аргументами; stage/synced/evidence/render/new — блок.
+const FEATURE_READS = ['check', 'status', 'sync-check'];
+const FEATURE_STAGES = ['discovery', 'spec', 'architecture', 'design', 'planning', 'implementation', 'verification', 'sync', 'done'];
+const FEATURE_ID = /^[a-z0-9][a-z0-9-]{0,47}$/;
+function policyFeatureRead(t) {
+  const home = process.env.HOME || process.env.USERPROFILE || '';
+  if (!home || !path.isAbsolute(t[0])) throw new Blocked('движок `arch.mjs` — только абсолютным путём к установленному набору (`$HOME` хук не раскрывает)');
+  const kit = realpathLoose(path.join(home, '.agent-collab-kit'));
+  const engine = realpathLoose(t[0]);
+  const inside = path.relative(kit, engine);
+  if (!inside || inside.startsWith('..') || path.isAbsolute(inside) || path.basename(engine) !== 'arch.mjs' || !existsSync(path.join(path.dirname(engine), 'arch-feature.mjs'))) {
+    throw new Blocked(`\`${t[0]}\` — не движок установленного набора (${path.join(home, '.agent-collab-kit')})`);
+  }
+  const sub = t[2];
+  const rest = t.slice(3);
+  let ids = 0;
+  for (let i = 0; i < rest.length; i++) {
+    const a = rest[i];
+    if (a === '--json') continue;
+    if (a === '--for' && sub === 'check' && FEATURE_STAGES.includes(rest[i + 1])) { i++; continue; }
+    if (FEATURE_ID.test(a) && sub !== 'sync-check' && ids === 0) { ids++; continue; }
+    throw new Blocked(`\`feature ${sub}\`: аргумент \`${a}\` не разрешён`);
+  }
+  if (sub === 'check' && ids !== 1) throw new Blocked('`feature check` — ровно один id функционала');
+}
+
 function policyNode(cmd, args, cwd) {
   const t = texts(args);
   if (same(t, ['--version']) || same(t, ['-v'])) return;
+  if (t.length >= 3 && t[1] === 'feature' && FEATURE_READS.includes(t[2])) return policyFeatureRead(t);
   if (t.length === 2 && (t[0] === '--check' || t[0] === '-c')) {
     checkRelativePath('node --check', t[1], cwd);
     return;

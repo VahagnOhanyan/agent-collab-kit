@@ -40,6 +40,8 @@ The feature ids are the project's own list of features if it has one (its `archi
 - `confirmed_by`: `code` (you read it there — give `file:line`), `test` (a test pins it — name the test file too), `none` (believed, not found in one place; say why in `note`). A wall of `none` is honest; a `code` without evidence is refused.
 - A rule copied from an old document is `none` until you have seen it in the code. Numbers are re-measured, not copied.
 
+**`state`** (optional; default `implemented`) — where the rule stands in the product's life: `planned` (not built yet; `confirmed_by: none`; `deferred: "<why>"` if it stays out of the current iteration), `implemented`, `deprecated` (`note` required — why, or what replaced it; its old evidence is kept as history and need not exist any more). "Verified" is never a state: it is the tick of the use cases that exercise the rule. A tick stands on the use case **and the text of the rules it names** — rewriting one of those rules makes the tick `recheck`.
+
 **Use cases** are what a user does and what must happen: concrete steps, one expected result, the rules it exercises. Cover the feature's main path, its edges (empty, offline, interrupted, permission denied) and what must NOT happen.
 - `test` names a runner from the project's config (`spec.runners`, owner-installed) and plain arguments — which test. A use case cannot bring its own command.
 - No `test` → it can only be ticked by hand. That is the right answer for what only a device shows (gestures, map, camera, animation); do not invent a test that asserts nothing to get a tick.

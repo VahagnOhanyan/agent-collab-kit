@@ -25,6 +25,7 @@ Honest boundary: the engine is a process with the owner's rights, like the journ
 | `report` | `node $ARCH report` — verified improvements (with their evidence), remaining work, metrics, assessment |
 | `spec [<feature>]` / "что проверено", "сценарии" | `node $ARCH spec status` — features, use cases and their ticks (`references/spec.md`). The owner sees the same in the panel: `collab ui` → «Сценарии»; progress of the run → «Архитектура» |
 | `design <task>` / a plan with `arch_impact` MEDIUM or HIGH / "архитектура до кода" | **Read `references/design.md`** — architecture first for one task: `node $ARCH design classify` → `design next` loop. Needs no roadmap, no `init` and no owner's `run`: it is part of doing a task, not a programme |
+| a feature's whole lifecycle — its documentation package, stages, reconciliation | `feature-lifecycle` skill (`node $ARCH feature …`): the card links this skill's specification and designs, it never replaces them |
 | "проверь сценарий <id>" | `node $ARCH usecase verify <id>` (runs its test). By hand it is the owner's: give them `node $ARCH usecase verify <id> --manual --note "…"` (asks to type the id) |
 | "убери устаревшие документы" | `node $ARCH sources archive --list`, show it; the move is the owner's: `node $ARCH sources archive` (asks to type `archive`; nothing is deleted, `sources unarchive` brings it back) |
 
