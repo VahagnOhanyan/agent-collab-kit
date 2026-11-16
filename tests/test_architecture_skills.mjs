@@ -54,7 +54,7 @@ test('the roles map names real seats and known domains, and every domain has a s
 
 test('Aweiro runs the skills under ADR-0089: no panel, no new gates, the eight points of ADR-0088', () => {
   const aw = overrides.slice(overrides.indexOf('## Aweiro — the skills under ADR-0089'))
-  for (const needle of ['ADR-0089', 'ADR-0088', 'one contract on a page', 'no new gates', 'design protocol is **off**', '8. the next feature']) assert.ok(aw.includes(needle), needle)
+  for (const needle of ['ADR-0089', 'ADR-0088', 'one contract on a page', 'no new gates', 'design protocol is **off**', '8. the next feature', 'blind second shape', 'ADR-0090', 'held by a test, not a gate']) assert.ok(aw.includes(needle), needle)
   assert.ok(!/preflight gates `/.test(overrides), 'no gate names of the project in the overrides — they change')
 })
 
