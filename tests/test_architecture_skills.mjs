@@ -52,18 +52,19 @@ test('the roles map names real seats and known domains, and every domain has a s
   for (const d of domains) assert.ok(reg.skills.some((s) => s.domains.includes(d)), `domain ${d} has no skill`)
 })
 
-test('Aweiro runs the skills in the eleven-step order of ADR-0089: no panel, the eight points of ADR-0088, gates by the five conditions', () => {
-  const aw = overrides.slice(overrides.indexOf('## Aweiro — the skills in the order of ADR-0089'))
-  for (const needle of ['ADR-0089', 'ADR-0088', 'ADR-0090', 'eleven-step order', 'design protocol is **off**', 'Step 3', 'Step 5', '8. the next feature', 'a gate adds to them', 'five conditions']) assert.ok(aw.includes(needle), needle)
-  assert.ok(!/no new gates|held by a test, not a gate/.test(overrides), 'no stale ban on gates')
-  assert.ok(!/preflight gates `/.test(overrides), 'no gate names of the project in the overrides — they change')
+test('the default order lives in the kit: development.md, installed everywhere, with the heavy protocol off by default', () => {
+  const dev = read('rules/development.md')
+  for (const needle of ['## Размер задачи', '## Полный порядок', 'Две формы, независимо', 'Эксперты читают обе формы', '## Оценка — восемь пунктов, порог 9', '## Код', '## Дефекты', '## Проверки', '## Ветки, документы, параллельные сессии', '## Решения и ADR', '## Тяжёлый протокол — не по умолчанию', 'Client–server seam']) assert.ok(dev.includes(needle), `development.md: ${needle}`)
+  const inst = read('bin/agent-collab-kit-install')
+  assert.ok((inst.match(/rules\/development\.md/g) || []).length >= 3, 'required, linked for Claude and indexed for Codex')
+  assert.match(read('rules/orchestration.md'), /Тяжёлый протокол `\/architecture design`[^]*не применяется по умолчанию/)
+  assert.match(read('skills/architecture/SKILL.md'), /ONLY when the owner asks for it by name/)
+  assert.match(read('skills/architecture/references/design.md'), /Not the default/)
 })
 
-test('the client–server seam and the idempotency correction are in the general part, and Aweiro\'s steps 4 and 5 use them', () => {
-  const general = overrides.slice(0, overrides.indexOf('## Aweiro'))
-  for (const needle of ['## Client–server seam', 'The write\'s answer is final', 'Retry by key', 'Data for display, not ids', 'does not compensate for the server', 'idempotent in **state**, not in **response**', 'never removed without its replacement']) assert.ok(general.includes(needle), needle)
-  const aw = overrides.slice(overrides.indexOf('## Aweiro'))
-  assert.ok((aw.match(/client–server seam/g) || []).length >= 2, 'steps 4 and 5 name the seam')
+test('the skills reference is general: the order, the seam, the idempotency correction; no project bindings', () => {
+  for (const needle of ['## Where the skills enter the default order', '## Client–server seam', 'The write\'s answer is final', 'Retry by key', 'Data for display, not ids', 'does not compensate for the server', 'idempotent in **state**, not in **response**', 'never removed without its replacement', '8. the next feature']) assert.ok(overrides.includes(needle), needle)
+  assert.ok(!/Aweiro|ADR-00\d\d|backend\/prisma|Mapbox/.test(overrides), 'project bindings live in the project')
 })
 
 test('the owner-question rule and the analyst\'s mechanism rule are in the kit', () => {
@@ -79,7 +80,7 @@ test('every skill carries the digest recorded at the audited sync', () => {
 
 test('the overrides are linked from the design procedure and cover each known conflict', () => {
   assert.match(read('skills/architecture/references/design.md'), /references\/skills\.md/)
-  for (const needle of ['GLOSSARY.md', 'docs/architecture/decisions/', 'process-only', 'No own fan-out', 'No test deletion', '409', 'client-version floor', 'One Prisma schema', 'register\'s template wins', 'No documents of a skill\'s own', 'Alternatives', 'Testability', 'Migration', 'Risks']) {
+  for (const needle of ['GLOSSARY.md', 'pick a register by itself', 'No own fan-out', 'No test deletion', '409', 'client-version floor', 'One shared database schema', 'register\'s template wins', 'No documents of a skill\'s own', 'alternatives', 'testability', 'migration', 'risks']) {
     assert.ok(overrides.includes(needle), `references/skills.md: ${needle}`)
   }
 })

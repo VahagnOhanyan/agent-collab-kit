@@ -1,5 +1,7 @@
 # design — architecture first, for one task
 
+> **Not the default** (owner's decision 16.11.2026). This protocol runs only when the owner asks for it by name for one task. The default way to design — task size, the plan page, the blind second shape, experts, the eight-point score — is `~/agent-collab-kit/rules/development.md`.
+
 `node $ARCH design <command>` (same `$ARCH` as the rest of the skill). No roadmap and no `init` of the pipeline are needed: one task, one design, its state in `<git-common-dir>/architecture-pipeline/design/<id>/` (`state.json`, `events.jsonl`, `artifacts/`). Bind it to the journal task: `--task <journal id>` — the critic and the guardian are reviews of that task.
 
 **The loop is the same as the pipeline's: `design next <id>` → do exactly that → `design next <id>`.** Nothing here is kept in your head; an interrupted session resumes with `next`. Every step `next` names either changes the state or says who is waited for.

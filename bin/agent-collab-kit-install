@@ -76,6 +76,7 @@ const REQUIRED_PATHS = Object.freeze([
   'rules/modules.md',
   'rules/terminology.md',
   'rules/apple-toolchain.md',
+  'rules/development.md',
   'skills/codex-review/SKILL.md',
   'skills/claude-review/SKILL.md',
   'skills/gemini-review/SKILL.md',
@@ -1345,7 +1346,13 @@ function linkSpecs(ctx) {
     // Xcode, the simulators and the phone are one resource per machine, and
     // sessions of different projects broke each other's test runs by using
     // them at once. One regulation and one lock (bin/apple-lock) for all.
-    { dest: path.join(dir, 'rules', 'apple-toolchain.md'), rel: 'rules/apple-toolchain.md', kind: 'file', posixCopy: true }
+    { dest: path.join(dir, 'rules', 'apple-toolchain.md'), rel: 'rules/apple-toolchain.md', kind: 'file', posixCopy: true },
+    // rules/development.md joined on 16.11.2026 by the owner's decision: the
+    // general approach to architecture and the order of development (task
+    // size, the plan page, the blind second shape, experts, the eight-point
+    // score, tests before gates, branches, documents) live in the kit, not in
+    // one project's ADRs; a project keeps only what is its own.
+    { dest: path.join(dir, 'rules', 'development.md'), rel: 'rules/development.md', kind: 'file', posixCopy: true }
   ]
   // ctx.claudeDirs is what makeContext computed; a bare ctx (the unit tests build
   // one by hand) falls back to the single default directory.
@@ -2100,7 +2107,7 @@ function applyCodex(ctx, plan, journal, changes) {
 // never touched.
 const CODEX_RULES_BEGIN = '<!-- agent-collab-kit: begin — managed by agent-collab-kit-install; edit ~/agent-collab-kit, not this block -->'
 const CODEX_RULES_END = '<!-- agent-collab-kit: end -->'
-const CODEX_RULES_SOURCES = ['rules/orchestration.md', 'rules/modules.md', 'rules/terminology.md', 'rules/apple-toolchain.md']
+const CODEX_RULES_SOURCES = ['rules/orchestration.md', 'rules/development.md', 'rules/modules.md', 'rules/terminology.md', 'rules/apple-toolchain.md']
 const CODEX_TEAM_SKILLS = ['ux-guidance', 'ux-critic-review', 'claude-review', 'vendor-probe', 'verify', 'architecture', 'feature-lifecycle']
 
 function skillDescription(file) {
