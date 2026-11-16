@@ -39,7 +39,7 @@
         "facts",
         "lessons"
       ],
-      "output": "Markdown: numbered requirements (R1…), each with its acceptance criterion; edge cases; constraints from existing decisions (ADR paths); assumptions that were NOT verified, marked as such; non-goals.",
+      "output": "Markdown: numbered requirements (R1…), each with its acceptance criterion; edge cases; constraints from existing decisions (ADR paths); assumptions that were NOT verified, marked as such; non-goals. A mechanism (key, journal, transaction, response format) is not a requirement: state what the person sees and mark the mechanism OPEN for the architects. 'Desirable' on a failure path (retry, lost response, dropped connection, duplicate) is not a technical choice: write it as required behaviour or as a question for the owner with its price.",
       "title": "business analyst"
     },
     "system_architect": {
@@ -61,7 +61,7 @@
         "requirements",
         "lessons"
       ],
-      "output": "Markdown proposal: responsibilities and module boundaries; interfaces and contracts; dependency rules; data flow, state ownership, concurrency, error handling; integration with existing components; tradeoffs and what you rejected; two realistic future changes and what each would cost; fitness functions (what a machine can check, and what only a reviewer can); ADRs it relies on or needs.",
+      "output": "Markdown proposal: responsibilities and module boundaries; interfaces and contracts; dependency rules; data flow, state ownership, concurrency, error handling; integration with existing components; tradeoffs and what you rejected; two realistic future changes and what each would cost; fitness functions (what a machine can check, and what only a reviewer can); ADRs it relies on or needs. Re-examine every requirement that is in fact a choice of mechanism and every 'desirable' on a failure path; price each option on the server, the client and the screen, and name any working mechanism an option removes.",
       "title": "system architect"
     },
     "alternative_architect": {
@@ -81,7 +81,7 @@
         "requirements",
         "lessons"
       ],
-      "output": "Markdown proposal, same sections as the system architect's. Another architect is designing the same thing in a separate session; you were not shown their work — do not look for it. Prefer a genuinely different shape over a variation.",
+      "output": "Markdown proposal, same sections as the system architect's. Another architect is designing the same thing in a separate session; you were not shown their work — do not look for it. Prefer a genuinely different shape over a variation. Re-examine every requirement that is in fact a choice of mechanism and every 'desirable' on a failure path; price each option on the server, the client and the screen, and name any working mechanism an option removes.",
       "title": "alternative architect"
     },
     "architecture_critic": {

@@ -34,7 +34,18 @@ Native installs (any session, any project): `service-boundaries`, `persistence-d
 - **No test deletion from a skill's advice.** Replacing tests of a shallow module with tests at the deepened interface is a slice of the plan, with the old tests' coverage shown to be kept; never a side effect.
 - **Read-only git only** (`git log`, `git show`) inside a seat. Nothing that changes the repository.
 - **Mobile clients.** `backward-compatibility-strategy` has no client-version floor. For an iOS client: every response change is additive until the oldest build still in use is retired; a removal names the minimum client version that no longer reads the field and how the server knows it (build header or explicit endpoint), and is a separate, later task.
-- **Idempotency corrections.** An in-flight duplicate gets `409` with `Retry-After`, not `425`. A key left `in_progress` has a lease and a recovery path. The dedup record and the side effect commit in one PostgreSQL transaction, or the side effect goes through an outbox; a Redis-only dedup store is a cache, not a guarantee. BullMQ jobs: a stable `jobId` plus an idempotent handler, because delivery is at-least-once.
+- **Idempotency corrections.** A version-conditional write (`If-Match`, a version in the body) is idempotent in **state**, not in **response**: `idempotency-design-for-apis` line 21 calls it idempotent by construction, but a retry after a lost response gets a conflict instead of the first answer, and the client is left to guess what happened. A command a person can retry ("Try again", a resend after a timeout) carries a key, and the server replays the stored answer. A working key is never removed without its replacement. An in-flight duplicate gets `409` with `Retry-After`, not `425`. A key left `in_progress` has a lease and a recovery path. The dedup record and the side effect commit in one PostgreSQL transaction, or the side effect goes through an outbox; a Redis-only dedup store is a cache, not a guarantee. BullMQ jobs: a stable `jobId` plus an idempotent handler, because delivery is at-least-once.
+
+## Client–server seam — for every command a screen sends
+
+Applies in every project with a client, in the design protocol and outside it (Aweiro: the plan page, step 4; the plan review, step 5). A missing line is a major finding.
+
+1. **The write's answer is final.** After success the client reads nothing: the answer carries everything any visible screen shows that the command changed — including another trip's card or a list row, not only "the affected entity".
+2. **Retry by key.** "Try again" resends the same key; the server returns the stored answer (see the idempotency correction above).
+3. **Data for display, not ids.** Everything the server names to a screen — in a prompt, a refusal, a conflict — comes with what the screen shows (name, time, status); the client never reads to find a name.
+4. **The client does not compensate for the server.** A new client state "re-read / guess / wait" needs a reason on the page; the default fix of a screen finding is a change to what the server returns.
+
+Old consumers, the lost-answer path in the first slice and "one rule in one place" are already rules elsewhere (`backward-compatibility-strategy`, ADR-0089 step 7, `api-change`).
 
 ## What every proposal contains (MEDIUM and HIGH, in the design protocol)
 
@@ -61,8 +72,8 @@ Owner's decisions of 16.11.2026: in Aweiro the design protocol is **off** — no
 Where the skills enter the order:
 
 - **Step 3 — blind second shape** (only for a shape decision): Codex gets the owner's architecture, the task and the skill files of the table below — never the lead's draft.
-- **Step 4 — the plan page**: the lead thinks with the same skills while writing the boundary decisions and scoring the eight points before code.
-- **Step 5 — the one plan review**: Codex gets this section, the page and the same skill files, with the eight points as its rubric.
+- **Step 4 — the plan page**: the lead thinks with the same skills while writing the boundary decisions and scoring the eight points before code; the page answers the client–server seam above for every command a screen sends.
+- **Step 5 — the one plan review**: Codex gets this section, the client–server seam, the page and the same skill files, with the eight points as its rubric.
 - Steps 6–11 (the owner's decisions, the slice, code, the screen, the stage review, the commit) take no skill of their own; the stage review scores the eight points again.
 
 Nothing in the skills adds a document, a stage, a seat or a check.

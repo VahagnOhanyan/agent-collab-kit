@@ -59,6 +59,20 @@ test('Aweiro runs the skills in the eleven-step order of ADR-0089: no panel, the
   assert.ok(!/preflight gates `/.test(overrides), 'no gate names of the project in the overrides — they change')
 })
 
+test('the client–server seam and the idempotency correction are in the general part, and Aweiro\'s steps 4 and 5 use them', () => {
+  const general = overrides.slice(0, overrides.indexOf('## Aweiro'))
+  for (const needle of ['## Client–server seam', 'The write\'s answer is final', 'Retry by key', 'Data for display, not ids', 'does not compensate for the server', 'idempotent in **state**, not in **response**', 'never removed without its replacement']) assert.ok(general.includes(needle), needle)
+  const aw = overrides.slice(overrides.indexOf('## Aweiro'))
+  assert.ok((aw.match(/client–server seam/g) || []).length >= 2, 'steps 4 and 5 name the seam')
+})
+
+test('the owner-question rule and the analyst\'s mechanism rule are in the kit', () => {
+  const orch = read('rules/orchestration.md')
+  for (const needle of ['## Решение, вынесенное владельцу', 'Вопрос — файлом, дословно', 'Цена — на каждой стороне', '«Желательное» на пути сбоя — не технический выбор', 'Механизм — не требование', 'Комментарий в коде объясняет «почему»']) assert.ok(orch.includes(needle), needle)
+  assert.match(roles.requirements_analyst.output, /mechanism .* is not a requirement/)
+  for (const r of ['system_architect', 'alternative_architect']) assert.match(roles[r].output, /price each option on the server, the client and the screen/)
+})
+
 test('every skill carries the digest recorded at the audited sync', () => {
   for (const s of reg.skills) assert.match(s.digest || '', /^[0-9a-f]{64}$/, s.id)
 })
