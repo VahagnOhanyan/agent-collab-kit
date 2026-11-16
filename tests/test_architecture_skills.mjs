@@ -36,7 +36,7 @@ test('an unlicensed source is marked for own use only', () => {
 })
 
 test('skills whose upstream text writes files or starts agents are brief-only', () => {
-  for (const id of ['domain-driven-design', 'codebase-design', 'adr-md']) {
+  for (const id of ['domain-driven-design', 'codebase-design', 'adr-md', 'backward-compatibility-strategy', 'idempotency-design-for-apis']) {
     const s = reg.skills.find((x) => x.id === id)
     for (const p of ['claude', 'codex', 'gemini']) assert.equal(s.providers[p], 'brief-only', `${id}.${p}`)
   }
@@ -52,9 +52,13 @@ test('the roles map names real seats and known domains, and every domain has a s
   for (const d of domains) assert.ok(reg.skills.some((s) => s.domains.includes(d)), `domain ${d} has no skill`)
 })
 
+test('every skill carries the digest recorded at the audited sync', () => {
+  for (const s of reg.skills) assert.match(s.digest || '', /^[0-9a-f]{64}$/, s.id)
+})
+
 test('the overrides are linked from the design procedure and cover each known conflict', () => {
   assert.match(read('skills/architecture/references/design.md'), /references\/skills\.md/)
-  for (const needle of ['GLOSSARY.md', 'docs/architecture/decisions/', 'process-only', 'No own fan-out', 'No test deletion', '409', 'client-version floor', 'Alternatives', 'Testability', 'Migration', 'Risks']) {
+  for (const needle of ['GLOSSARY.md', 'docs/architecture/decisions/', 'process-only', 'No own fan-out', 'No test deletion', '409', 'client-version floor', 'One Prisma schema', 'register\'s template wins', 'No documents of a skill\'s own', 'Alternatives', 'Testability', 'Migration', 'Risks']) {
     assert.ok(overrides.includes(needle), `references/skills.md: ${needle}`)
   }
 })

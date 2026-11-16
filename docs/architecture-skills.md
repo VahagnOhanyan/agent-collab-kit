@@ -13,12 +13,12 @@
 | service-boundaries | eralmansouri/skills @ a0cad2c | нет лицензии — только для своей работы | boundaries | native |
 | codebase-design | eralmansouri/skills @ a0cad2c | нет лицензии — только для своей работы | codebase | только бриф |
 | persistence-design | eralmansouri/skills @ a0cad2c | нет лицензии — только для своей работы | persistence | native |
-| backward-compatibility-strategy | anilamar/software-architecture-skills @ e7813b8 | MIT | compatibility | native |
-| idempotency-design-for-apis | anilamar/software-architecture-skills @ e7813b8 | MIT | idempotency | native |
+| backward-compatibility-strategy | anilamar/software-architecture-skills @ e7813b8 | MIT | compatibility | только бриф |
+| idempotency-design-for-apis | anilamar/software-architecture-skills @ e7813b8 | MIT | idempotency | только бриф |
 | adr-md | cdvel/architecture-skills @ fb1be75 | MIT | decisions | только бриф |
 
 «Только бриф» — скилл не ставится в загрузчики вендоров: его текст сам пишет файлы (`GLOSSARY.md`, `docs/adr`,
-выбор реестра ADR) или запускает субагентов, а переопределение этого лежит в `references/skills.md`, которого
+выбор реестра ADR, свои документы в `docs/architecture/`) или запускает субагентов, а переопределение этого лежит в `references/skills.md`, которого
 в произвольной сессии рядом нет. Такой скилл попадает только в бриф места проектирования вместе с переопределением.
 
 ## Решения владельца 15.11.2026
@@ -39,9 +39,13 @@
 удаление тестов, неверный код 425 и пробелы в идемпотентности, нет пола версии мобильного клиента), —
 переопределены в `references/skills.md`, текст скиллов не правится.
 
-**Digest ещё не записан.** Сеть к GitHub из среды агента закрыта; `sync --record` делает владелец в своём
-терминале (ниже), после чего агент читает кэш целиком — это окончательный аудит текста — и вносит digest в реестр.
-Без digest `install` пропускает скилл (`skipped: cache stale`).
+**Окончательный аудит — 16.11.2026.** Владелец сделал `sync --record` (сеть); все десять файлов кэша (62 КБ)
+прочитаны целиком. Вредоносного и скрытых указаний нет; команд, сети, выдачи инструментов нет. Новые расхождения,
+найденные только в полном тексте и переопределённые в `references/skills.md`: у `adr-md` свой шаблон и формат
+индекса (уступают шаблону реестра); `service-boundaries` запрещает читать чужую схему (у бэкенда одна схема Prisma —
+владение по тому, чей сервис пишет); скиллы anilamar предлагают свои документы в `docs/architecture/` и ссылаются
+на не установленные соседние скиллы — поэтому переведены в «только бриф»; «гейт совместимости в CI» — это
+существующие гейты preflight. Digest записаны в реестр; `cacheStatus` всех семи — `ok`; полный пакет брифа — 52 КБ.
 
 ## Не взяты
 

@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "about": "Architecture skills for the design-first protocol (skills/architecture/references/design.md and references/skills.md). Same mechanism as design-skills/registry.json (ui-review/vd-skills.mjs): pinned to the audited commit, files copied without content edits except dropping `strip_frontmatter` keys, digest checked on every sync. Used with VD_SKILLS_REGISTRY=<this file> VD_SKILLS_CACHE=~/.agent-collab-kit/architecture-skills. Audit: docs/architecture-skills.md.",
+  "about": "Architecture skills for the design-first protocol (skills/architecture/references/design.md and references/skills.md). Same mechanism as design-skills/registry.json (ui-review/vd-skills.mjs): pinned to the audited commit, files copied without content edits except dropping `strip_frontmatter` keys, digest checked on every sync. Used with VD_SKILLS_REGISTRY=<this file> VD_SKILLS_CACHE=~/.agent-collab-kit/architecture-skills. Audit (full text read 16.11.2026 from the synced cache): docs/architecture-skills.md.",
   "precedence": "The project's own architecture documents, rules and decisions win over every skill (for Aweiro: docs/architecture/architecture.md, docs/backend/architecture-rules.md, .claude/rules/); the kit's rules (rules/modules.md, rules/terminology.md, rules/orchestration.md) win over a skill's method; a skill is vocabulary and a checklist, never a reason to restructure what the project has decided. Overrides of specific skill instructions: skills/architecture/references/skills.md.",
   "domains": {
     "ddd": "domain modelling: bounded contexts, ubiquitous language, aggregates, invariants, where a rule lives",
@@ -163,7 +163,8 @@
         "codex": "brief-only",
         "gemini": "brief-only"
       },
-      "notes": "Brief-only: upstream tells the reader to create GLOSSARY.md per context and ADRs in docs/adr — overridden in references/skills.md, so it is never loaded natively where the override is not in view."
+      "notes": "Brief-only: upstream tells the reader to create GLOSSARY.md per context and ADRs in docs/adr — overridden in references/skills.md, so it is never loaded natively where the override is not in view.",
+      "digest": "4e6ae5841efc3cbde2099a70641ed9ca766d4403c4b9e45d69323dbb386fe5a4"
     },
     {
       "id": "service-boundaries",
@@ -212,7 +213,8 @@
         "codex": "native",
         "gemini": "native"
       },
-      "notes": "Advisory only, no file or tool instructions. Defaults to a modular monolith — matches the backend's domain packages."
+      "notes": "Advisory only, no file or tool instructions. Defaults to a modular monolith — matches the backend's domain packages. Its default 'no module reads another's internal schema' is narrowed for one shared Prisma schema in references/skills.md.",
+      "digest": "ed136ec412bc701b7a210e8b5e9633aec33fe3228dc4da50c1c3b9be61226132"
     },
     {
       "id": "codebase-design",
@@ -261,7 +263,8 @@
         "codex": "brief-only",
         "gemini": "brief-only"
       },
-      "notes": "Brief-only: upstream suggests parallel subagents and deleting old tests of shallow modules — overridden in references/skills.md."
+      "notes": "Brief-only: upstream suggests parallel subagents and deleting old tests of shallow modules — overridden in references/skills.md.",
+      "digest": "c7bbe8927dc17be76691532d32a7101d8c9d30bc6cbc91e6ae02bb70054f6639"
     },
     {
       "id": "persistence-design",
@@ -310,7 +313,8 @@
         "codex": "native",
         "gemini": "native"
       },
-      "notes": "Advisory only. Design of consistency and migrations; the db-migration skill stays the procedure."
+      "notes": "Advisory only. Design of consistency and migrations; the db-migration skill stays the procedure.",
+      "digest": "4cbe07ec064e7bcb8927858712ca1bfa1b452fbccfb35ed9acf4581e8ed0102d"
     },
     {
       "id": "backward-compatibility-strategy",
@@ -355,11 +359,12 @@
         "by_domain": {}
       },
       "providers": {
-        "claude": "native",
-        "codex": "native",
-        "gemini": "native"
+        "claude": "brief-only",
+        "codex": "brief-only",
+        "gemini": "brief-only"
       },
-      "notes": "No minimum-supported-client-version mechanism: references/skills.md adds it for iOS. The api-change skill stays the procedure."
+      "notes": "Brief-only: upstream names its own output files under docs/architecture/ and points to sibling skills that are not installed — overridden in references/skills.md. No minimum-supported-client-version mechanism: references/skills.md adds it for iOS. The api-change skill stays the procedure.",
+      "digest": "a006d1f6657600fe9442f270baf307f1f3c0bd917fd2de6d2c9523e1c9310988"
     },
     {
       "id": "idempotency-design-for-apis",
@@ -404,11 +409,12 @@
         "by_domain": {}
       },
       "providers": {
-        "claude": "native",
-        "codex": "native",
-        "gemini": "native"
+        "claude": "brief-only",
+        "codex": "brief-only",
+        "gemini": "brief-only"
       },
-      "notes": "Known gaps corrected in references/skills.md: 425 Too Early is the wrong status for an in-flight retry (use 409 + Retry-After); an in_progress key needs a lease and recovery; the dedup record and the side effect need one transaction or an outbox."
+      "notes": "Brief-only: upstream names its own output files under docs/architecture/ and points to sibling skills that are not installed — overridden in references/skills.md. Known gaps corrected in references/skills.md: 425 Too Early is the wrong status for an in-flight retry (use 409 + Retry-After); an in_progress key needs a lease and recovery; the dedup record and the side effect need one transaction or an outbox.",
+      "digest": "1d0499b52208b4269c978639981cc5d155042c62ded42c56a3531d14f7e2c535"
     },
     {
       "id": "adr-md",
@@ -458,7 +464,8 @@
         "codex": "brief-only",
         "gemini": "brief-only"
       },
-      "notes": "Brief-only: upstream picks the first existing register among docs/adr, docs/decisions, … — in Aweiro that is the process-only register. The register path and the glossary hand-off are overridden in references/skills.md."
+      "notes": "Brief-only: upstream picks the first existing register among docs/adr, docs/decisions, … — in Aweiro that is the process-only register. The register path and the glossary hand-off are overridden in references/skills.md. Its template.md and index format yield to the register's own README template.",
+      "digest": "df77fe2c0cf1be4320b2deae8cb37e87e839d7c2d7e7cb8e1618319f6cf709ef"
     }
   ],
   "evaluated_not_taken": [
