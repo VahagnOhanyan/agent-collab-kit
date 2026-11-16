@@ -52,12 +52,14 @@ test('the roles map names real seats and known domains, and every domain has a s
   for (const d of domains) assert.ok(reg.skills.some((s) => s.domains.includes(d)), `domain ${d} has no skill`)
 })
 
-test('the default order lives in the kit: development.md, installed everywhere, with the heavy protocol off by default', () => {
-  const dev = read('rules/development.md')
-  for (const needle of ['## Размер задачи', '## Полный порядок', 'Две формы, независимо', 'Эксперты читают обе формы', '## Оценка — восемь пунктов, порог 9', '## Код', '## Дефекты', '## Проверки', '## Ветки, документы, параллельные сессии', '## Решения и ADR', '## Тяжёлый протокол — не по умолчанию', 'Client–server seam']) assert.ok(dev.includes(needle), `development.md: ${needle}`)
+test('the default order lives in the kit: the development skill and rule, installed everywhere, with the heavy protocol off by default', () => {
+  const dev = read('skills/development/SKILL.md')
+  for (const needle of ['## Размер задачи', '## Полный порядок', 'Две формы, независимо', 'Эксперты читают обе формы', '## Оценка — восемь пунктов, порог 9', '## Код', '## Дефекты', '## Проверки', '## Ветки, документы, параллельные сессии', '## Решения и ADR', '## Тяжёлый протокол — не по умолчанию', 'Client–server seam']) assert.ok(dev.includes(needle), `skills/development: ${needle}`)
   const inst = read('bin/agent-collab-kit-install')
   assert.ok((inst.match(/rules\/development\.md/g) || []).length >= 3, 'required, linked for Claude and indexed for Codex')
-  assert.match(read('rules/orchestration.md'), /Тяжёлый протокол `\/architecture design`[^]*не применяется по умолчанию/)
+  assert.ok((inst.match(/skills\/development/g) || []).length >= 2, 'the skill is required and linked')
+  assert.match(read('rules/development.md'), /Тяжёлый протокол `\/architecture design` не применяется по умолчанию/)
+  assert.match(read('skills/orchestration/SKILL.md'), /Тяжёлый протокол `\/architecture design`[^]*не применяется по умолчанию/)
   assert.match(read('skills/architecture/SKILL.md'), /ONLY when the owner asks for it by name/)
   assert.match(read('skills/architecture/references/design.md'), /Not the default/)
 })
@@ -68,8 +70,11 @@ test('the skills reference is general: the order, the seam, the idempotency corr
 })
 
 test('the owner-question rule and the analyst\'s mechanism rule are in the kit', () => {
-  const orch = read('rules/orchestration.md')
-  for (const needle of ['## Решение, вынесенное владельцу', 'Вопрос — файлом, дословно', 'Цена — на каждой стороне', '«Желательное» на пути сбоя — не технический выбор', 'Механизм — не требование', 'Комментарий в коде объясняет «почему»']) assert.ok(orch.includes(needle), needle)
+  // The short form is always loaded; the full one (the measured case, the mechanism rule) is the orchestration skill.
+  const rule = read('rules/orchestration.md')
+  for (const needle of ['## Решение, вынесенное владельцу', 'Вопрос — файлом, дословно', 'Цена — на каждой стороне', 'не «желательное»', 'Комментарий в коде объясняет «почему»']) assert.ok(rule.includes(needle), `rule: ${needle}`)
+  const orch = read('skills/orchestration/SKILL.md')
+  for (const needle of ['## Решение, вынесенное владельцу', '«Желательное» на пути сбоя — не технический выбор', 'Механизм — не требование']) assert.ok(orch.includes(needle), `skill: ${needle}`)
   assert.match(roles.requirements_analyst.output, /mechanism .* is not a requirement/)
   for (const r of ['system_architect', 'alternative_architect']) assert.match(roles[r].output, /price each option on the server, the client and the screen/)
 })

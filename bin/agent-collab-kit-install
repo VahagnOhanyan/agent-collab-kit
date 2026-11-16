@@ -77,6 +77,11 @@ const REQUIRED_PATHS = Object.freeze([
   'rules/terminology.md',
   'rules/apple-toolchain.md',
   'rules/development.md',
+  'skills/orchestration/SKILL.md',
+  'skills/development/SKILL.md',
+  'skills/development/references/plan-examples.md',
+  'skills/modules/SKILL.md',
+  'skills/parallel/SKILL.md',
   'skills/codex-review/SKILL.md',
   'skills/claude-review/SKILL.md',
   'skills/gemini-review/SKILL.md',
@@ -1324,6 +1329,13 @@ function linkSpecs(ctx) {
     { dest: path.join(dir, 'skills', 'ux-design-spec'), rel: 'skills/ux-design-spec', kind: 'dir', posixCopy: true },
     { dest: path.join(dir, 'skills', 'implementation-planner'), rel: 'skills/implementation-planner', kind: 'dir', posixCopy: true },
     { dest: path.join(dir, 'skills', 'documentation-sync'), rel: 'skills/documentation-sync', kind: 'dir', posixCopy: true },
+    // The rules on a diet (16.11.2026, kit-slim stage 6): what holds in every session stays in rules/ (≤250 lines in
+    // all); the procedures moved out of them into four skills that a session reads only for that job — how work is
+    // routed and checked, the order of development with example plan pages, module boundaries, the parallel mode.
+    { dest: path.join(dir, 'skills', 'orchestration'), rel: 'skills/orchestration', kind: 'dir', posixCopy: true },
+    { dest: path.join(dir, 'skills', 'development'), rel: 'skills/development', kind: 'dir', posixCopy: true },
+    { dest: path.join(dir, 'skills', 'modules'), rel: 'skills/modules', kind: 'dir', posixCopy: true },
+    { dest: path.join(dir, 'skills', 'parallel'), rel: 'skills/parallel', kind: 'dir', posixCopy: true },
     { dest: path.join(dir, 'agents', 'implementer.md'), rel: 'agents/implementer.md', kind: 'file', posixCopy: true },
     { dest: path.join(dir, 'agents', 'verifier.md'), rel: 'agents/verifier.md', kind: 'file', posixCopy: true },
     { dest: path.join(dir, 'rules', 'orchestration.md'), rel: 'rules/orchestration.md', kind: 'file', posixCopy: true },
@@ -2157,7 +2169,8 @@ function applyCodex(ctx, plan, journal, changes) {
 // Codex reads ~/.codex/AGENTS.md, not Claude Code's rules/ or skills/. And it
 // reads at most project_doc_max_bytes (32 KiB by default) of ALL instruction
 // files combined, the global one included, dropping the rest silently — the
-// rules alone are several times that. So the managed block is an INDEX, not a
+// rules and the procedures together are several times that, and the budget is
+// shared with each project's own AGENTS.md. So the managed block is an INDEX, not a
 // copy: which rule files to read whole before working, and which procedure
 // (a Claude Code skill, here plain text) to read for which job, by absolute
 // path into the installed release. The person's text outside the block is
@@ -2165,7 +2178,7 @@ function applyCodex(ctx, plan, journal, changes) {
 const CODEX_RULES_BEGIN = '<!-- agent-collab-kit: begin — managed by agent-collab-kit-install; edit ~/agent-collab-kit, not this block -->'
 const CODEX_RULES_END = '<!-- agent-collab-kit: end -->'
 const CODEX_RULES_SOURCES = ['rules/orchestration.md', 'rules/development.md', 'rules/modules.md', 'rules/terminology.md', 'rules/apple-toolchain.md']
-const CODEX_TEAM_SKILLS = ['ux-guidance', 'ux-critic-review', 'claude-review', 'vendor-probe', 'verify', 'architecture', 'feature-lifecycle']
+const CODEX_TEAM_SKILLS = ['orchestration', 'development', 'modules', 'parallel', 'ux-guidance', 'ux-critic-review', 'claude-review', 'vendor-probe', 'verify', 'architecture', 'feature-lifecycle']
 
 function skillDescription(file) {
   const text = fs.readFileSync(file, 'utf8')
@@ -2188,7 +2201,7 @@ function codexRulesBlock(ctx) {
     '',
     '# agent-collab-kit — orchestration rules and procedures',
     '',
-    'These files are the rules you work by on this machine, the same ones a Claude Code lead gets. They are not inlined here: Codex reads at most 32 KiB of all AGENTS.md files combined and they are larger. Before any task above L0 in a session, read these whole (once per session; again if they change):',
+    'These files are the rules you work by on this machine, the same ones a Claude Code lead gets. They are not inlined here: Codex reads at most 32 KiB of all AGENTS.md files combined, shared with the project\'s own. Before any task above L0 in a session, read these whole (once per session; again if they change):',
     '',
     ...[...rules, ...personal].map((rel) => `- ${at(rel)}`),
     '',
@@ -3860,6 +3873,9 @@ module.exports = {
   mergeClaudeHooks,
   claudeHookCommand,
   replaceManagedBlock,
+  codexRulesBlock,
+  CODEX_RULES_SOURCES,
+  CODEX_TEAM_SKILLS,
   CODEX_RULES_BEGIN,
   CODEX_RULES_END,
   parseArgs,
