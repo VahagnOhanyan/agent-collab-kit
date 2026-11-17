@@ -58,10 +58,9 @@ test('installs into every config directory and registers each one separately', (
     assert.deepEqual(settings.hooks.PostToolUse, [
       { matcher: 'Edit|Write|MultiEdit', hooks: [{ type: 'command', command: lib.claudeHookCommand(NODE, cur, 'post-edit'), timeout: 60 }] }
     ], dir)
-    const stop = lib.claudeHookCommand(NODE, cur, 'stop-check')
-    assert.deepEqual(settings.hooks.Stop, [{ hooks: [{ type: 'command', command: stop, timeout: 45 }] }], dir)
+    assert.equal(settings.hooks.Stop, undefined, dir)
     assert.deepEqual(settings.hooks.SessionStart, [{ hooks: [{ type: 'command', command: lib.claudeHookCommand(NODE, cur, 'session-start'), timeout: 15 }] }], dir)
-    assert.deepEqual(settings.hooks.UserPromptSubmit, [{ hooks: [{ type: 'command', command: stop, timeout: 25 }] }], dir)
+    assert.equal(settings.hooks.UserPromptSubmit, undefined, dir)
   }
   const settingsBefore = readFileSync(join(second, 'settings.json'))
 
@@ -69,8 +68,8 @@ test('installs into every config directory and registers each one separately', (
   const again = W.run(['--source', source, '--skip-kit-tests', '--claude-config-dir', second])
   assert.equal(again.status, 0, again.all)
   assert.doesNotMatch(again.stdout, /registered user-scope collab/)
-  assert.match(r.stdout, /plan-gate, claim-guard, stash-guard, push-gate, post-edit, session-start, stop-check hooks in/g)
-  assert.doesNotMatch(again.stdout, /plan-gate, claim-guard, stash-guard, push-gate, post-edit, session-start, stop-check hooks in/g)
+  assert.match(r.stdout, /plan-gate, claim-guard, stash-guard, push-gate, post-edit, session-start hooks in/g)
+  assert.doesNotMatch(again.stdout, /plan-gate, claim-guard, stash-guard, push-gate, post-edit, session-start hooks in/g)
   assert.ok(readFileSync(join(second, 'settings.json')).equals(settingsBefore), 'settings.json unchanged on a second run')
 })
 
@@ -156,9 +155,8 @@ test('rollback to a release without a hook module drops that hook from settings.
   )
   assert.deepEqual(commandsOf('PostToolUse'), [])
   assert.deepEqual(commandsOf('SessionStart'), [])
-  // stop-check's module is in the release rolled back to: it stays on both of its events.
-  assert.deepEqual(commandsOf('UserPromptSubmit'), [lib.claudeHookCommand(NODE, cur, 'stop-check')])
-  assert.deepEqual(commandsOf('Stop'), [lib.claudeHookCommand(NODE, cur, 'stop-check')])
+  assert.deepEqual(commandsOf('UserPromptSubmit'), [])
+  assert.deepEqual(commandsOf('Stop'), [])
 })
 
 // Two releases where the older one has no push-gate/post-edit/session-start modules; both config directories
