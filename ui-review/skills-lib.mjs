@@ -64,6 +64,9 @@ export function loadRegistry(file = registryFile()) {
   const reg = readJson(file)
   const problems = registryProblems(reg)
   if (problems.length) throw new CliError(`design-skills registry invalid: ${problems.join('; ')}`, 65)
+  // Which registry a native copy came from: both registries install into the same skill directories, so a copy
+  // is retired by the registry that installed it, never by another one (see installNative).
+  reg.registry = path.basename(path.dirname(path.resolve(file)))
   return reg
 }
 
@@ -557,22 +560,90 @@ export function installNative(reg, { providers = PROVIDERS, ids = null, targets 
               return false
             }
           })()
-          if (!drift.length && !retired.length && markerSame) {
+          const markerTagged = (() => {
+            try {
+              return !reg.registry || readJson(path.join(dst, MARKER)).registry === reg.registry
+            } catch {
+              return false
+            }
+          })()
+          if (!drift.length && !retired.length && markerSame && markerTagged) {
             row('up to date')
             continue
           }
           if (!dryRun) {
             for (const f of drift) writeAtomic(path.join(dst, f), fs.readFileSync(path.join(src, f)))
             for (const f of retired) fs.unlinkSync(path.join(dst, f))
-            for (const f of [NOTICE, MARKER]) writeAtomic(path.join(dst, f), fs.readFileSync(path.join(src, f)))
+            writeAtomic(path.join(dst, NOTICE), fs.readFileSync(path.join(src, NOTICE)))
+            writeAtomic(path.join(dst, MARKER), markerFor(reg, src))
           }
           row(`${dryRun ? 'would update' : 'updated'}: ${drift.length} file(s) rewritten, ${retired.length} retired`)
           continue
         }
-        if (!dryRun) for (const f of [...managed, NOTICE, MARKER]) writeAtomic(path.join(dst, f), fs.readFileSync(path.join(src, f)))
+        if (!dryRun) {
+          for (const f of [...managed, NOTICE]) writeAtomic(path.join(dst, f), fs.readFileSync(path.join(src, f)))
+          writeAtomic(path.join(dst, MARKER), markerFor(reg, src))
+        }
         row(dryRun ? 'would install' : 'installed')
       }
     }
   }
+  if (!ids) rows.push(...retireNative(reg, { providers, targets, dryRun }))
   return rows
+}
+
+// The cache's marker, plus the name of the registry that installs it.
+const markerFor = (reg, src) => Buffer.from(JSON.stringify({ ...readJson(path.join(src, MARKER)), ...(reg.registry ? { registry: reg.registry } : {}) }, null, 2) + '\n')
+
+// A copy this registry installed and no longer installs for that vendor — the skill left the registry (marker
+// tagged with this registry), or the vendor is no longer `native` for it — is removed file by file while every
+// file still has the bytes the marker recorded; a copy the owner changed is theirs and is left and named. A copy
+// with an untagged marker (installed before the tag existed) whose skill is not in this registry may be another
+// registry's: left and named. Only on a full run (no IDs), so installing one skill never removes another.
+function retireNative(reg, { providers, targets, dryRun }) {
+  const rows = []
+  const byId = new Map(reg.skills.map((s) => [s.id, s]))
+  for (const p of providers) {
+    for (const t of targets[p] || []) {
+      if (!fs.existsSync(t)) continue
+      for (const name of fs.readdirSync(t).sort()) {
+        const dst = path.join(t, name)
+        if (!fs.lstatSync(dst).isDirectory() || !fs.existsSync(path.join(dst, MARKER))) continue
+        let marker
+        try {
+          marker = readJson(path.join(dst, MARKER))
+        } catch {
+          continue
+        }
+        const skill = byId.get(name)
+        if (skill && skill.providers[p] === 'native') continue
+        const row = (result) => rows.push({ id: name, provider: p, target: dst, result })
+        if (!skill && marker.registry !== reg.registry) {
+          if (!marker.registry) row('kept: no longer in this registry, but the copy does not say which registry installed it — delete it yourself if unneeded')
+          continue
+        }
+        const recorded = marker.cache_files || {}
+        const have = entries(dst)
+        const changed = have.filter((x) => !x.file || recorded[x.rel] !== sha(fs.readFileSync(path.join(dst, x.rel)))).map((x) => x.rel)
+        const why = skill ? `no longer installed for ${p}` : 'no longer in the registry'
+        if (changed.length) {
+          row(`kept: ${why}, but changed since installed (${changed.slice(0, 5).join(', ')}) — yours now`)
+          continue
+        }
+        if (!dryRun) {
+          for (const x of have) fs.unlinkSync(path.join(dst, x.rel))
+          for (const f of [NOTICE, MARKER]) fs.rmSync(path.join(dst, f), { force: true })
+          removeEmptyDirs(dst)
+        }
+        row(`${dryRun ? 'would remove' : 'removed'}: ${why}`)
+      }
+    }
+  }
+  return rows
+}
+
+// Removes `dir` and the empty directories under it, bottom up; a directory that still holds anything stays.
+function removeEmptyDirs(dir) {
+  for (const e of fs.readdirSync(dir, { withFileTypes: true })) if (e.isDirectory()) removeEmptyDirs(path.join(dir, e.name))
+  if (!fs.readdirSync(dir).length) fs.rmdirSync(dir)
 }

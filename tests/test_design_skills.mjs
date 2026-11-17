@@ -481,3 +481,45 @@ test('model.mjs gives the registry id of a ref; an unknown ref and a missing reg
   assert.equal(run('sol', path.join(dir, 'none.json')).status, 69)
   assert.equal(run(null).status, 64)
 })
+
+// ---------- retiring native copies (kit-slim stage 1b: a vendor leaves, a skill leaves) ----------
+
+test('a copy no longer installed for a vendor, or of a skill that left the registry, is removed while unchanged; changed or untagged copies stay and are named', async () => {
+  const { root, regFile, vs } = await world()
+  const targets = { claude: [path.join(root, 'c')], codex: [], gemini: [path.join(root, 'g')] }
+  const first = vs.loadRegistry(regFile)
+  vs.installNative(first, { targets })
+  assert.equal(JSON.parse(fs.readFileSync(path.join(root, 'g', 'glass', '.design-skills.json'), 'utf8')).registry, path.basename(root), 'the copy says which registry installed it')
+  // Another registry's copy and one installed before the tag existed sit in the same directory.
+  write(path.join(root, 'c', 'other', 'SKILL.md'), 'x')
+  write(path.join(root, 'c', 'other', '.design-skills.json'), JSON.stringify({ id: 'other', registry: 'architecture-skills', cache_files: { 'SKILL.md': 'h' } }))
+  write(path.join(root, 'c', 'old', 'SKILL.md'), 'x')
+  write(path.join(root, 'c', 'old', '.design-skills.json'), JSON.stringify({ id: 'old', cache_files: {} }))
+  fs.appendFileSync(path.join(root, 'g', 'motion', 'SKILL.md'), 'the owner wrote this\n')
+
+  // Gemini leaves every skill; `maps` leaves the registry.
+  const next = JSON.parse(fs.readFileSync(regFile, 'utf8'))
+  next.skills = next.skills.filter((s) => s.id !== 'maps').map((s) => ({ ...s, providers: { ...s.providers, gemini: 'none' } }))
+  fs.writeFileSync(regFile, JSON.stringify(next))
+  const reg = vs.loadRegistry(regFile)
+
+  assert.ok(vs.installNative(reg, { targets, ids: ['swift'] }).every((r) => !/remove/.test(r.result)), 'installing one skill retires nothing')
+  const dry = vs.installNative(reg, { targets, dryRun: true })
+  assert.ok(dry.some((r) => r.result === 'would remove: no longer installed for gemini'))
+  assert.ok(fs.existsSync(path.join(root, 'g', 'glass')), '--dry-run removes nothing')
+
+  const rows = vs.installNative(reg, { targets })
+  const res = (p, id) => rows.find((r) => r.provider === p && r.id === id)?.result
+  for (const id of ['swift', 'glass']) {
+    assert.equal(res('gemini', id), 'removed: no longer installed for gemini')
+    assert.ok(!fs.existsSync(path.join(root, 'g', id)), `${id}: the directory is gone`)
+  }
+  assert.match(res('gemini', 'motion'), /^kept: no longer installed for gemini, but changed since installed \(SKILL\.md\)/)
+  assert.ok(fs.existsSync(path.join(root, 'g', 'motion', 'SKILL.md')))
+  assert.equal(res('claude', 'maps'), 'removed: no longer in the registry')
+  assert.ok(!fs.existsSync(path.join(root, 'c', 'maps')))
+  assert.equal(res('claude', 'other'), undefined, "another registry's copy is not this registry's business")
+  assert.ok(fs.existsSync(path.join(root, 'c', 'other', 'SKILL.md')))
+  assert.match(res('claude', 'old'), /^kept: no longer in this registry, but the copy does not say which registry/)
+  assert.ok(fs.existsSync(path.join(root, 'c', 'swift', 'SKILL.md')), 'what is still installed stays')
+})
