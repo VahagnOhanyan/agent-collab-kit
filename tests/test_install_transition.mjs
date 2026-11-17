@@ -11,6 +11,10 @@ import { setup, lib, NODE, KIT, makeSource, commitChange, makeWorld } from './he
 
 setup()
 
+// Retiring what a release no longer ships is POSIX only: Windows keeps its install as is (owner's decision of
+// 16.11.2026, docs/plans/2026-11-16-kit-slim.md). The launcher test holds everywhere.
+const posix = { skip: process.platform === 'win32' && 'POSIX only by the owner\'s decision of 16.11.2026' }
+
 const lstatOrNull = (p) => {
   try {
     return lstatSync(p)
@@ -31,7 +35,7 @@ test('launcher: a retired hook answers 0 without running; a missing live one sti
   assert.equal(missing.status, 2, 'a hook that is not retired and cannot load is still a block')
 })
 
-test('an install over an older one removes every retired hook from both Claude directories and keeps the person\'s', () => {
+test('an install over an older one removes every retired hook from both Claude directories and keeps the person\'s', posix, () => {
   const W = makeWorld('transition-hooks')
   const second = join(W.home, '.claude-account-2')
   mkdirSync(second, { recursive: true })
@@ -58,7 +62,7 @@ test('an install over an older one removes every retired hook from both Claude d
   }
 })
 
-test('a retired copy is removed while it is as installed, left when the person changed it; nothing else is touched', () => {
+test('a retired copy is removed while it is as installed, left when the person changed it; nothing else is touched', posix, () => {
   const W = makeWorld('transition-copies')
   const source = makeSource('transition-copies')
   assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)
@@ -95,7 +99,7 @@ test('a retired copy is removed while it is as installed, left when the person c
   assert.doesNotMatch(again.stdout, /zz-retired/, 'a second run has nothing to say about them')
 })
 
-test('a link an older release made through current to what is no longer shipped is removed; a link of the person\'s stays and is named', () => {
+test('a link an older release made through current to what is no longer shipped is removed; a link of the person\'s stays and is named', posix, () => {
   const W = makeWorld('transition-links')
   const source = makeSource('transition-links')
   assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)
@@ -104,8 +108,10 @@ test('a link an older release made through current to what is no longer shipped 
   // An installed release from the time skills were links: its own installer says it shipped skills/feature-gone.
   const oldInstaller = W.kit('releases', 'aaaaaaaaaaaa', 'bin', 'agent-collab-kit-install')
   mkdirSync(join(oldInstaller, '..'), { recursive: true })
-  writeFileSync(oldInstaller, "const path = require('path')\nmodule.exports = { linkSpecs: (ctx) => ctx.claudeDirs.map((dir) => ({ dest: path.join(dir, 'skills', 'feature-gone'), rel: 'skills/feature-gone', kind: 'dir', posixCopy: false })) }\n")
+  writeFileSync(oldInstaller, "const path = require('path')\nmodule.exports = { linkSpecs: (ctx) => ctx.claudeDirs.flatMap((dir) => ['feature-gone', 'feature-repointed'].map((n) => ({ dest: path.join(dir, 'skills', n), rel: 'skills/' + n, kind: 'dir', posixCopy: false, target: path.join(ctx.currentPath, 'skills', n) }))) }\n")
   symlinkSync(join(cur, 'skills', 'feature-gone'), join(skills, 'feature-gone'))
+  // Under a name that release used, but repointed by the person to another skill of the kit: theirs.
+  symlinkSync(join(cur, 'skills', 'handoff'), join(skills, 'feature-repointed'))
   // The person's links: one into the kit under a name no release ships, one elsewhere.
   symlinkSync(join(cur, 'skills', 'handoff'), join(skills, 'my-handoff'))
   mkdirSync(join(W.home, 'elsewhere'), { recursive: true })
@@ -116,11 +122,13 @@ test('a link an older release made through current to what is no longer shipped 
   assert.match(r.stdout, /removed link .*feature-gone -> .*no longer shipped/)
   assert.ok(!lstatOrNull(join(skills, 'feature-gone')), 'the old release\'s link is gone')
   assert.ok(lstatOrNull(join(skills, 'my-handoff')), 'a link into the kit the person made stays')
-  assert.match(r.stdout, /left link .*my-handoff .*no installed release ships that name/)
+  assert.match(r.stdout, /left link .*my-handoff .*no installed release made this link/)
+  assert.ok(lstatOrNull(join(skills, 'feature-repointed')), 'a link the person repointed under a known name stays')
+  assert.match(r.stdout, /left link .*feature-repointed /)
   assert.ok(lstatOrNull(join(skills, 'my-link')), 'a link outside the kit is the person\'s')
 })
 
-test('a config directory this run was not given keeps its copies', () => {
+test('a config directory this run was not given keeps its copies', posix, () => {
   const W = makeWorld('transition-other-dir')
   const second = join(W.home, '.claude-account-2')
   mkdirSync(second, { recursive: true })
@@ -131,7 +139,7 @@ test('a config directory this run was not given keeps its copies', () => {
   assert.doesNotMatch(r.stdout, /claude-account-2.*no longer shipped/, 'run without the flag: the second directory is not retired')
 })
 
-test('rollback to a release that has a retired hook registers it again as that release did; the next install removes it again', () => {
+test('rollback to a release that has a retired hook registers it again as that release did; the next install removes it again', posix, () => {
   const W = makeWorld('transition-hook-rollback')
   const source = makeSource('transition-hook-rollback')
   assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)
@@ -162,10 +170,14 @@ test('rollback to a release that has a retired hook registers it again as that r
 // stage 6 (orchestration, development, modules, parallel). Installed by its own installer, as on a real machine.
 const OLD_COMMIT = '1cd6a0c'
 
-test('old release (its own installer) → new → install again with other flags and a new account → rollback → install', () => {
+test('old release (its own installer) → new → install again with other flags and a new account → rollback → install', posix, () => {
   const W = makeWorld('transition-chain')
   const old = makeSource('transition-chain-old', null, { commit: OLD_COMMIT })
-  const source = makeSource('transition-chain')
+  // The new source has a personal layer, the old release had none.
+  const source = makeSource('transition-chain', (dir) => {
+    mkdirSync(join(dir, 'personal', 'rules'), { recursive: true })
+    writeFileSync(join(dir, 'personal', 'rules', 'personal.md'), '# personal\n')
+  })
   const first = join(W.home, '.claude')
   const second = join(W.home, '.claude-account-2')
   const cur = join(W.home, '.agent-collab-kit', 'current')
@@ -200,6 +212,7 @@ test('old release (its own installer) → new → install again with other flags
   const r1 = W.run(['--source', source, '--skip-kit-tests', '--claude-config-dir', second])
   assert.equal(r1.status, 0, r1.all)
   for (const dir of [first, second]) {
+    assert.ok(has(dir, 'rules/personal.md'), `new ${dir}: the personal layer is copied`)
     for (const rel of NEW_ONLY) assert.ok(has(dir, rel), `new ${dir}: ${rel}`)
     for (const name of lib.RETIRED_HOOKS) assert.ok(!commands(dir).some((c) => c.endsWith(` ${name}`)), `new ${dir}: ${name} is not registered`)
   }
@@ -223,6 +236,7 @@ test('old release (its own installer) → new → install again with other flags
   assert.match(back.stdout, /left .*claude-account-2\/skills\/modules: no longer shipped, but changed/)
   for (const dir of [first, second]) {
     for (const rel of NEW_ONLY) if (join(dir, rel) !== edited) assert.ok(!has(dir, rel), `rollback ${dir}: ${rel} the old release lacks is removed`)
+    assert.ok(!has(dir, 'rules/personal.md'), `rollback ${dir}: the old release had no personal layer — its copy goes, whatever the clone has now`)
     for (const rel of ['skills/handoff/SKILL.md', 'agents/verifier.md', 'rules/orchestration.md']) assert.ok(has(dir, rel), `rollback ${dir}: ${rel} of the old release is there`)
     assert.ok(commands(dir).some((c) => c.endsWith(' model-guard')), `rollback ${dir}: the old release's hooks are back`)
   }
@@ -234,12 +248,13 @@ test('old release (its own installer) → new → install again with other flags
   assert.equal(r3.status, 0, r3.all)
   for (const dir of [first, second]) {
     for (const rel of NEW_ONLY) assert.ok(has(dir, rel), `forward ${dir}: ${rel}`)
+    assert.ok(has(dir, 'rules/personal.md'), `forward ${dir}: the personal layer is back`)
     for (const name of lib.RETIRED_HOOKS) assert.ok(!commands(dir).some((c) => c.endsWith(` ${name}`)), `forward ${dir}: ${name} is gone again`)
   }
   person('forward', [first, second])
 })
 
-test('rollback rebuilds Codex\'s index for the release it goes to', () => {
+test('rollback rebuilds Codex\'s index for the release it goes to', posix, () => {
   const W = makeWorld('transition-codex-rollback')
   const source = makeSource('transition-codex-rollback')
   assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)

@@ -1501,16 +1501,23 @@ function releaseLinkSpecs(ctx, sha, over = {}) {
   }
 }
 
+// The personal layer is a file of the release (copied in at install), not of the clone this run reads.
+const releasePersonal = (ctx, sha) => ({ personalPresent: Boolean(lstatOrNull(path.join(ctx.releasesDir, sha, 'personal', 'rules', 'personal.md'))) })
+
 // With every adapter on: what a release ships at all, so a flag or a vendor missing on this machine never makes a
 // copy look unshipped.
 const allAdapters = (ctx) => ({ codexPresent: true, geminiPresent: Boolean(ctx.geminiConfig), personalPresent: true })
 
-// Destinations any installed release ships: a link there that resolves into the kit was made by an install.
+// What an install of any installed release would have linked: destination → the targets it pointed at. A link
+// there, still pointing at that very target, was made by an install; one the person repointed is theirs.
 function knownDestinations(ctx) {
-  const known = new Set()
+  const known = new Map()
   if (!lstatOrNull(ctx.releasesDir)) return known
   for (const sha of fs.readdirSync(ctx.releasesDir)) {
-    for (const spec of releaseLinkSpecs(ctx, sha, allAdapters(ctx)) || []) known.add(spec.dest)
+    for (const spec of releaseLinkSpecs(ctx, sha, allAdapters(ctx)) || []) {
+      if (!known.has(spec.dest)) known.set(spec.dest, new Set())
+      known.get(spec.dest).add(path.resolve(spec.target))
+    }
   }
   return known
 }
@@ -1719,8 +1726,9 @@ function planRetiredCopies(ctx, shippedSpecs = linkSpecs({ ...ctx, ...allAdapter
         const dest = path.join(dir, name)
         if (shipped.has(dest) || !fs.lstatSync(dest).isSymbolicLink()) continue
         const raw = fs.readlinkSync(dest)
-        if (!insideKit(ctx, path.resolve(dir, raw))) continue
-        plan.push({ dest, action: known.has(dest) ? 'unlink' : 'leave-link', old: raw })
+        const resolved = path.resolve(dir, raw)
+        if (!insideKit(ctx, resolved)) continue
+        plan.push({ dest, action: known.get(dest)?.has(resolved) ? 'unlink' : 'leave-link', old: raw })
       }
     }
   }
@@ -1736,7 +1744,7 @@ function summarizeRetiredCopies(plan) {
         : item.action === 'unlink'
           ? `remove link ${item.dest} -> ${item.old} (no longer shipped)`
           : item.action === 'leave-link'
-            ? `leave link ${item.dest} -> ${item.old} (into the kit, but no installed release ships that name — yours)`
+            ? `leave link ${item.dest} -> ${item.old} (into the kit, but no installed release made this link — yours)`
             : `leave ${item.dest} (no longer shipped, changed since installed — yours now)`
     )
 }
@@ -1762,7 +1770,7 @@ function applyRetiredCopies(ctx, plan, journal, changes) {
       journal.add(`removed ${item.dest}`, () => (item.dir ? writeDirBuffers(item.dest, before) : writeFileAtomic(item.dest, before, 0o644)))
       changes.push(`removed ${item.dest} (no longer shipped)`)
     } else if (item.action === 'leave-link') {
-      changes.push(`left link ${item.dest} -> ${item.old}: it points into the kit, but no installed release ships that name — yours`)
+      changes.push(`left link ${item.dest} -> ${item.old}: it points into the kit, but no installed release made this link — yours`)
       continue
     } else if (item.action === 'leave') {
       changes.push(`left ${item.dest}: no longer shipped, but changed since it was installed — yours now, delete it yourself if unneeded`)
@@ -3868,8 +3876,8 @@ function rollback(baseCtx) {
   }
   // What the target release ships, asked of its own installer: its copies are put back in every config directory
   // this rollback manages, and the newer copies it lacks are retired while they are as installed.
-  const targetSpecs = IS_WINDOWS ? null : releaseLinkSpecs(ctx, target)
-  const targetAll = targetSpecs && releaseLinkSpecs(ctx, target, allAdapters(ctx))
+  const targetSpecs = IS_WINDOWS ? null : releaseLinkSpecs(ctx, target, releasePersonal(ctx, target))
+  const targetAll = targetSpecs && releaseLinkSpecs(ctx, target, { ...allAdapters(ctx), ...releasePersonal(ctx, target) })
   const links = targetSpecs ? planLinksPosix(ctx, targetSpecs) : planLinks(ctx)
   const retired = targetAll ? planRetiredCopies(ctx, targetAll) : []
   if (!targetSpecs && !IS_WINDOWS) out(`note: the installer of release ${target} cannot say what it ships: copies follow this installer's list, and none is removed`)

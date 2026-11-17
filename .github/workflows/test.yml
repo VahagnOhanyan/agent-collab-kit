@@ -16,6 +16,9 @@ jobs:
     runs-on: ${{ matrix.os }}
     steps:
       - uses: actions/checkout@v4
+        with:
+          # The transition test installs an old release of the kit by its own installer (a pinned commit).
+          fetch-depth: 0
 
       - uses: actions/setup-node@v4
         with:
