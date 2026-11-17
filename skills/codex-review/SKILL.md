@@ -1,15 +1,27 @@
 ---
 name: codex-review
-description: Hand pending collab reviews to Codex (the independent code_reviewer) and bring its verdict back to the owner. Use when the owner says "запусти Codex на ревью", "codex review", "/codex-review", optionally with a review id or task id. Codex never starts on its own — autostart is off by default in the collab config (adapter.enabled: false), this skill is the manual trigger.
+description: Hand a review to Codex (the independent code_reviewer) and bring its verdict back to the owner — a pending collab review, or, in the ordinary mode without a journal, a commit or a range of commits against a plan. Use when the owner says "запусти Codex на ревью", "codex review", "/codex-review", optionally with a review id or task id, or when a plan's stage review is due. Codex never starts on its own — autostart is off by default in the collab config (adapter.enabled: false), this skill is the manual trigger.
 ---
 
 # codex-review — manual trigger for Codex reviews
 
 `request_review(role: "code_reviewer")` only drops a `review_request` message into Codex's collab inbox. Nothing launches Codex on its own. This skill is how the lead session runs it on the owner's explicit request.
 
-No journal for this project (`collab project --json` shows `initialized: false`, or `.collab/` is simply missing) — tell the owner to run `collab init` in the project root. Do not create anything yourself.
+No journal for this project (`collab project --json` shows `initialized: false`, or `.collab/` is simply missing) — that is the ordinary mode: use **«Without a journal»** below. Do not create a journal yourself.
 
 Argument: optional `rev_…` or `tsk_…`. Without one — every pending review addressed to `codex`.
+
+## Without a journal — a commit or a range against a plan
+
+The ordinary mode (one lead session per project, `collab connect --no-journal`): the review is a file, not a journal record.
+
+1. **Fix what is reviewed**: a commit or a range (`git log A..B`, `git diff A B`), on a branch that will not move during the review — or a frozen copy (`git worktree add --detach <path> <commit>`) if the lead goes on writing; the lead removes the copy after.
+2. **Check the allowance before the run**: the last `rate_limits` in the `token_count` events of `~/.codex/sessions/<yyyy>/<mm>/<dd>/*.jsonl`. Near the limit → tell the owner, do not start.
+3. **Write the prompt to a file** in a private directory (`mktemp -d`, `chmod 700`), with a quoted heredoc (`<<'EOF'`) so the shell expands nothing. It holds: the owner's request word for word; the plan file and the section of this stage; the owner's decisions that change the plan; the exact commits; what to find — what the plan says and the code does not, correctness defects with a scenario (input → wrong result) and `file:line`, weakened or deleted checks of behaviour that stays, what the tests would not catch; "do not discuss style"; the answer's form — verdict (ready / ready with fixes / not ready), then the findings as one batch with severity.
+4. **Run it in the background**, read-only, the model explicit from `collab models` (L2 for a stage review), the journal off:
+   `codex exec -m <slug> -c model_reasoning_effort=high -s read-only -C "<tree>" -o "<dir>/review.md" "$(cat "<dir>/prompt.txt")" </dev/null`, with `-c mcp_servers.collab.enabled=false` when a collab server is registered for Codex.
+5. **Check the start** after 20–30 s (the process lives, the log grows), and **wait for its end** with a background command that waits on the process — its exit is not a harness notification by itself, so nothing else tells the lead it finished.
+6. **Relay**: verify at least the top finding against the code yourself; answer every finding in the plan — accepted (fixed), rejected with the argument, or a question to the owner; one round by default, a second only on the owner's word. Keep the verdict beside the plan (the project's place for reviews; for the kit — `~/.agent-collab-kit/plans/<plan>-<stage>.codex-review.md`) and remove the private directory.
 
 ## 0. Find the project
 
