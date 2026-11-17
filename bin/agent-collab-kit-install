@@ -1675,20 +1675,48 @@ function planRetiredCopies(ctx) {
     const onDisk = st.isDirectory() ? dirTreeHash(dest) : st.isFile() ? sha256(fs.readFileSync(dest)) : null
     plan.push({ dest, action: onDisk === hash ? 'remove' : 'leave', dir: st.isDirectory() })
   }
+  // Before skills and agents became copies, an install linked them through `current`; a link to something this
+  // release does not ship dangles once `current` moves. A link that resolves inside the kit is ours by that alone
+  // (planLinksPosix recognises "ours" the same way), so it is removed; a link elsewhere is not looked at.
+  for (const root of roots) {
+    for (const sub of ['skills', 'agents', 'rules']) {
+      const dir = path.join(root, sub)
+      if (!lstatOrNull(dir) || !fs.statSync(dir).isDirectory()) continue
+      for (const name of fs.readdirSync(dir).sort()) {
+        const dest = path.join(dir, name)
+        if (shipped.has(dest) || !fs.lstatSync(dest).isSymbolicLink()) continue
+        const raw = fs.readlinkSync(dest)
+        if (insideKit(ctx, path.resolve(dir, raw))) plan.push({ dest, action: 'unlink', old: raw })
+      }
+    }
+  }
   return plan
 }
 
 function summarizeRetiredCopies(plan) {
   return plan
     .filter((item) => item.action !== 'forget')
-    .map((item) => (item.action === 'remove' ? `remove ${item.dest} (no longer shipped)` : `leave ${item.dest} (no longer shipped, changed since installed — yours now)`))
+    .map((item) =>
+      item.action === 'remove'
+        ? `remove ${item.dest} (no longer shipped)`
+        : item.action === 'unlink'
+          ? `remove link ${item.dest} -> ${item.old} (no longer shipped)`
+          : `leave ${item.dest} (no longer shipped, changed since installed — yours now)`
+    )
 }
 
 function applyRetiredCopies(ctx, plan, journal, changes) {
   if (!plan.length) return
   const manifest_ = readCopiedFilesManifest(ctx)
   for (const item of plan) {
-    if (item.action === 'remove') {
+    if (item.action === 'unlink') {
+      const st = lstatOrNull(item.dest)
+      if (!st || !st.isSymbolicLink() || fs.readlinkSync(item.dest) !== item.old) throw new InstallError(`${item.dest} changed while the installer was running`)
+      fs.unlinkSync(item.dest)
+      journal.add(`removed link ${item.dest}`, () => fs.symlinkSync(item.old, item.dest))
+      changes.push(`removed link ${item.dest} -> ${item.old} (no longer shipped)`)
+      continue
+    } else if (item.action === 'remove') {
       const st = lstatOrNull(item.dest)
       if (!st) continue
       const before = item.dir ? readDirBuffers(item.dest) : fs.readFileSync(item.dest)

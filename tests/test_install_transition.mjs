@@ -4,12 +4,20 @@
 
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
-import { cpSync, existsSync, mkdirSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
 import { setup, lib, NODE, KIT, makeSource, commitChange, makeWorld } from './helpers/install-world.mjs'
 
 setup()
+
+const lstatOrNull = (p) => {
+  try {
+    return lstatSync(p)
+  } catch {
+    return null
+  }
+}
 
 const launcher = (name) => spawnSync(process.execPath, [join(KIT, 'bin', 'agent-collab-kit-hook'), name], { input: '{}', encoding: 'utf8', timeout: 20000 })
 
@@ -85,6 +93,25 @@ test('a retired copy is removed while it is as installed, left when the person c
   const again = W.run(['--source', source, '--skip-kit-tests'])
   assert.equal(again.status, 0, again.all)
   assert.doesNotMatch(again.stdout, /zz-retired/, 'a second run has nothing to say about them')
+})
+
+test('a link an older install made through current to something no longer shipped is removed; a link elsewhere stays', () => {
+  const W = makeWorld('transition-links')
+  const source = makeSource('transition-links')
+  assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)
+  const cur = join(W.home, '.agent-collab-kit', 'current')
+  const skills = join(W.home, '.claude', 'skills')
+  // Before skills became copies, an install linked them; this one names a skill the kit no longer ships.
+  symlinkSync(join(cur, 'skills', 'feature-gone'), join(skills, 'feature-gone'))
+  symlinkSync(join(cur, 'skills', 'handoff'), join(W.home, '.claude', 'agents', 'zz-old-agent.md'))
+  mkdirSync(join(W.home, 'elsewhere'), { recursive: true })
+  symlinkSync(join(W.home, 'elsewhere'), join(skills, 'my-link'))
+
+  const r = W.run(['--source', source, '--skip-kit-tests'])
+  assert.equal(r.status, 0, r.all)
+  assert.match(r.stdout, /removed link .*feature-gone -> .*no longer shipped/)
+  for (const p of [join(skills, 'feature-gone'), join(W.home, '.claude', 'agents', 'zz-old-agent.md')]) assert.ok(!lstatOrNull(p), `${p} is gone`)
+  assert.ok(lstatOrNull(join(skills, 'my-link')), 'a link outside the kit is the person\'s')
 })
 
 test('a config directory this run was not given keeps its copies', () => {
