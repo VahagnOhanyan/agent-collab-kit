@@ -15,7 +15,7 @@ import { basename, dirname, isAbsolute, join } from 'node:path'
 import { createApi } from '../src/api.mjs'
 import { checkConfig } from '../src/check-config.mjs'
 import { CODES } from '../src/errors.mjs'
-import { DEFAULT_CONFIG_DIR, safeRealpath } from '../src/paths.mjs'
+import { DEFAULT_CONFIG_DIR, defaultRegistryDir, safeRealpath } from '../src/paths.mjs'
 import { findProject, readProjectEntry } from '../src/projects.mjs'
 import { checkBriefings, createRegistry, loadConfig, loadConfigFrom, validateRegistry } from '../src/registry.mjs'
 import {
@@ -331,6 +331,10 @@ test('collab check-config passes on the kit registry and fails, naming the rule,
     assert.match(ok.stdout, /built-in defaults\s+ok/)
     for (const id of REGISTERED) {
       assert.match(ok.stdout, new RegExp(`project "${id}" .*ok`))
+      // The launcher reads the registry of this machine's owner (defaultRegistryDir: the persistent one once it
+      // exists), not the copy beside these tests; a project only that copy has — a release-test fixture — is not
+      // the launcher's to know.
+      if (!existsSync(join(defaultRegistryDir(), id, 'project.json'))) continue
       const viaLauncher = runCli(['check-config', '--project', id], { cwd: base, launcher: true })
       assert.equal(viaLauncher.status, 0, viaLauncher.stdout + viaLauncher.stderr)
     }

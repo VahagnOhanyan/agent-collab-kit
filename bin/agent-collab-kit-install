@@ -1204,6 +1204,7 @@ function pruneReleases(ctx, history, current, previous) {
   for (const name of fs.readdirSync(ctx.releasesDir).sort()) {
     if (!RELEASE_NAME.test(name) || keep.has(name) || !known.has(name)) continue
     fs.rmSync(path.join(ctx.releasesDir, name), { recursive: true, force: true })
+    fs.rmSync(releaseCopiesFile(ctx, name), { force: true })
     removed.push(name)
   }
   return removed
@@ -1484,11 +1485,65 @@ function copyDirAtomic(source, dest, journal) {
   })
 }
 
-function planLinksPosix(ctx) {
+// ── What each release copied (16.11.2026, kit-slim stage 1b) ─────────────────
+// A rollback goes to a release whose skills, agents and rules may differ from this installer's list. Each install
+// records the copies it made for its release in release-copies/<sha>.json; a rollback copies exactly that release's
+// set back and retires the newer copies it lacks (while they are as installed). A release installed before these
+// records existed gets one at the next install, derived from the copy manifest — what the earlier installs wrote.
+function releaseCopiesFile(ctx, sha) {
+  return path.join(ctx.kitDir, 'release-copies', `${sha}.json`)
+}
+
+function readReleaseCopies(ctx, sha) {
+  try {
+    const list = JSON.parse(fs.readFileSync(releaseCopiesFile(ctx, sha), 'utf8'))
+    return Array.isArray(list) ? list.filter((x) => x && typeof x.dest === 'string' && typeof x.rel === 'string' && (x.kind === 'dir' || x.kind === 'file')) : null
+  } catch {
+    return null
+  }
+}
+
+function writeReleaseCopies(ctx, sha, list, journal) {
+  const file = releaseCopiesFile(ctx, sha)
+  const before = lstatOrNull(file) ? fs.readFileSync(file) : null
+  ensureDir(path.dirname(file), journal)
+  writeFileAtomic(file, Buffer.from(`${JSON.stringify(list, null, 2)}\n`, 'utf8'), 0o600)
+  journal.add(`updated ${file}`, () => (before === null ? fs.rmSync(file, { force: true }) : writeFileAtomic(file, before, 0o600)))
+}
+
+const copyRecord = (specs) => specs.filter((s) => s.posixCopy).map(({ dest, rel, kind }) => ({ dest, rel, kind }))
+
+// The previous release's set as the copy manifest knows it: the release path of a copy follows from where it sits.
+function copiesFromManifest(ctx) {
+  const roots = [...(ctx.claudeDirs || [path.join(ctx.home, '.claude')]).map((dir) => ({ dir, prefix: '' })), ...(ctx.geminiConfig ? [{ dir: path.dirname(ctx.geminiConfig), prefix: 'gemini/' }] : [])]
+  const list = []
+  for (const dest of Object.keys(readCopiedFilesManifest(ctx))) {
+    const root = roots.find(({ dir }) => dest.startsWith(dir + path.sep))
+    if (!root) continue
+    const sub = path.relative(root.dir, dest).split(path.sep).join('/')
+    const rel = sub === 'rules/personal.md' && !root.prefix ? 'personal/rules/personal.md' : root.prefix + sub
+    const st = lstatOrNull(dest)
+    list.push({ dest, rel, kind: st?.isDirectory() || (!st && !path.extname(dest)) ? 'dir' : 'file' })
+  }
+  return list
+}
+
+// A rollback's link specs: the target release's recorded copies, plus the links this installer always makes.
+// Only copies inside the config directories this rollback manages (ctx.claudeDirs, Gemini's config): a directory
+// the person deleted after the record was written stays deleted.
+function rollbackLinkSpecs(ctx, record) {
+  const roots = [...(ctx.claudeDirs || [path.join(ctx.home, '.claude')]), ...(ctx.geminiConfig ? [path.dirname(ctx.geminiConfig)] : [])]
+  return [
+    ...linkSpecs(ctx).filter((spec) => !spec.posixCopy),
+    ...record.filter((x) => roots.some((root) => x.dest.startsWith(root + path.sep))).map((x) => ({ ...x, posixCopy: true, target: path.join(ctx.currentPath, x.rel) }))
+  ]
+}
+
+function planLinksPosix(ctx, specs = linkSpecs(ctx)) {
   const manifest_ = readCopiedFilesManifest(ctx)
   const plan = []
   const refused = []
-  for (const spec of linkSpecs(ctx)) {
+  for (const spec of specs) {
     const parent = lstatOrNull(path.dirname(spec.dest))
     if (parent && !fs.statSync(path.dirname(spec.dest)).isDirectory()) {
       refused.push(`${path.dirname(spec.dest)} exists and is not a directory`)
@@ -1655,13 +1710,13 @@ function applyLinksPosix(ctx, plan, journal, changes) {
 // "No adapter would write it" is asked with every adapter on, so a flag or a vendor not present on this machine
 // never retires anything. Only destinations inside a directory this run manages (the Claude config directories
 // and Gemini's config) are considered: a config directory this run was not given keeps its copies.
-// Install only, not rollback: a rollback to an older release keeps copies it lacks (see applyLinksPosix), and
-// the newer release's install retires them again. POSIX only: the Windows manifest is left as it is.
-function planRetiredCopies(ctx) {
+// A rollback retires too, against the copies the target release recorded (release-copies/<sha>.json); without a
+// record it retires nothing. POSIX only: the Windows manifest is left as it is (owner's decision of 16.11.2026).
+function planRetiredCopies(ctx, shippedDests = null) {
   if (IS_WINDOWS) return []
   const manifest_ = readCopiedFilesManifest(ctx)
   const all = { ...ctx, codexPresent: true, geminiPresent: Boolean(ctx.geminiConfig), personalPresent: true }
-  const shipped = new Set(linkSpecs(all).map((spec) => spec.dest))
+  const shipped = new Set([...(shippedDests || linkSpecs(all).map((spec) => spec.dest)), ...linkSpecs(ctx).filter((spec) => !spec.posixCopy).map((spec) => spec.dest)])
   const roots = [...(ctx.claudeDirs || [path.join(ctx.home, '.claude')]), ...(ctx.geminiConfig ? [path.dirname(ctx.geminiConfig)] : [])]
   const inside = (dest) => roots.some((root) => dest.startsWith(root + path.sep))
   const plan = []
@@ -2208,10 +2263,15 @@ const CODEX_RULES_END = '<!-- agent-collab-kit: end -->'
 const CODEX_RULES_SOURCES = ['rules/orchestration.md', 'rules/development.md', 'rules/modules.md', 'rules/terminology.md', 'rules/apple-toolchain.md']
 const CODEX_TEAM_SKILLS = ['orchestration', 'development', 'modules', 'parallel', 'ux-guidance', 'ux-critic-review', 'claude-review', 'vendor-probe', 'verify', 'architecture', 'feature-lifecycle']
 
+// In Codex's index only the part of a skill's description that says when to read it ("Use when…"), at most 300
+// characters: Codex reads at most 32 KiB of all AGENTS.md combined, shared with the project's own (one project here
+// has 27 KB), and the whole description is in the file the line points at.
 function skillDescription(file) {
   const text = fs.readFileSync(file, 'utf8')
   const match = /^---\n[\s\S]*?^description:\s*(.+)$/m.exec(text)
-  return match ? match[1].trim().replace(/\s+/g, ' ') : ''
+  const full = match ? match[1].trim().replace(/\s+/g, ' ') : ''
+  const when = /\bUse (when|before|after|for|at|whenever|only)\b[\s\S]*$/.exec(full)?.[0] || full
+  return when.length <= 300 ? when : `${when.slice(0, when.lastIndexOf(' ', 297))}…`
 }
 
 function codexRulesBlock(ctx) {
@@ -2509,12 +2569,12 @@ function planCodexHooks(ctx, { retiredHas, nodePath } = {}) {
   // A rollback to a release with codex-guard writes the file that release would have written.
   const restores = retiredHas && RETIRED.registrations.codex.some(({ name }) => retiredHas(name))
   if (!lstatOrNull(file) && !restores) return { skipped: true, reason: `${file} does not exist` }
-  return planJsonHooks(file, (parsed) => mergeCodexHooks(parsed, ctx.currentPath, { nodePath: nodePath || ctx.node?.path || 'node', retiredHas }))
+  return { ...planJsonHooks(file, (parsed) => mergeCodexHooks(parsed, ctx.currentPath, { nodePath: nodePath || ctx.node?.path || 'node', retiredHas })), restores }
 }
 
 function applyCodexHooks(ctx, plan, journal, changes) {
   if (plan.skipped || !applyJsonHooks(plan, journal)) return
-  changes.push(`codex: retired kit hooks in ${plan.file} follow the release (removed, or registered again where it has the module)`)
+  changes.push(plan.restores ? `codex: registered the retired ${RETIRED_HOOKS.join(', ')} entries again in ${plan.file} — the release rolled back to has them` : `codex: removed the retired ${RETIRED_HOOKS.join(', ')} entries from ${plan.file}`)
 }
 
 function summarizeCodexHooks(ctx, plan) {
@@ -3731,8 +3791,10 @@ async function install(ctx) {
       }
     }
     assertConfigDirsInside(ctx)
+    if (!IS_WINDOWS && previous && previous !== source.sha && !readReleaseCopies(ctx, previous)) writeReleaseCopies(ctx, previous, copiesFromManifest(ctx), journal)
     applyLinks(ctx, plan.links, journal, changes)
     applyRetiredCopies(ctx, plan.retired, journal, changes)
+    if (!IS_WINDOWS) writeReleaseCopies(ctx, source.sha, copyRecord(linkSpecs(ctx)), journal)
     const broken = brokenLinks(ctx)
     if (broken.length) throw new InstallError(`links do not resolve after install: ${broken.join(', ')}`)
     for (const c of MCP_CLIENTS) {
@@ -3822,7 +3884,11 @@ function rollback(baseCtx) {
   if (!lstatOrNull(path.join(ctx.releasesDir, target, 'bin', 'agent-collab-kit-hook'))) {
     throw new InstallError(`release ${target} predates the rename to agent-collab-kit: its hook launcher has the old name, so the hooks would stop working. To go back that far, install that commit with its own installer.`)
   }
-  const links = planLinks(ctx)
+  // The target release's own set of copies when it is recorded; otherwise this installer's list, as before.
+  const record = IS_WINDOWS ? null : readReleaseCopies(ctx, target)
+  const links = record ? planLinksPosix(ctx, rollbackLinkSpecs(ctx, record)) : planLinks(ctx)
+  const retired = record ? planRetiredCopies(ctx, record.map((x) => x.dest)) : []
+  if (!record && !IS_WINDOWS) out(`note: release ${target} has no record of its copies (installed before they were recorded): copies follow this installer's list, and none is removed`)
   const missing = REQUIRED_PATHS.filter((rel) => !lstatOrNull(path.join(ctx.releasesDir, target, rel)))
 
   // settings.json keeps calling hooks through `current`: without this, a release that lacks a module
@@ -3851,6 +3917,7 @@ function rollback(baseCtx) {
     for (const f of hooksPlan.files ?? []) if (f.changed) out(`would update hooks in ${f.file}`)
     if (!codexRulesPlan.skipped) out(`would ${summarizeCodexRules(ctx, codexRulesPlan)}`)
     if (!codexHooksPlan.skipped && codexHooksPlan.changed) out(`would ${summarizeCodexHooks(ctx, codexHooksPlan)}`)
+    for (const line of summarizeRetiredCopies(retired)) out(`would ${line}`)
     for (const l of links) {
       if (l.action === 'ok') continue
       out(l.posixCopy || l.content === null ? `would ${plannedAction(l)} copy ${l.dest} <- ${l.target}` : `would ${l.action} link ${l.dest} -> ${l.target}`)
@@ -3878,6 +3945,7 @@ function rollback(baseCtx) {
     changes.push(`current -> releases/${target} (was ${current.sha})`)
     assertConfigDirsInside(ctx)
     applyLinks(ctx, links, journal, changes)
+    applyRetiredCopies(ctx, retired, journal, changes)
     applyClaudeHooks(ctx, hooksPlan, journal, changes)
     if (!codexRulesPlan.skipped) applyCodexRules(ctx, codexRulesPlan, journal, changes)
     applyCodexHooks(ctx, codexHooksPlan, journal, changes)
