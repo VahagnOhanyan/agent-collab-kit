@@ -91,7 +91,8 @@ export function killActiveChildren() {
 
 // Запуск без оболочки; по таймауту убивается всё дерево процессов. Ждёт закрытия stdout/stderr,
 // как communicate() в Python: внук, держащий канал, — это таймаут, а не тихий пропуск.
-export function runCapped(argv, { cwd, env, timeoutMs }) {
+// `maxBytes` — сколько последних байт каждого потока держать в памяти (по умолчанию — всё).
+export function runCapped(argv, { cwd, env, timeoutMs, maxBytes = Infinity }) {
   return new Promise((resolve, reject) => {
     let child;
     try {
@@ -103,8 +104,18 @@ export function runCapped(argv, { cwd, env, timeoutMs }) {
     ACTIVE_CHILDREN.add(child);
     const out = [];
     const err = [];
-    child.stdout.on('data', (chunk) => out.push(chunk));
-    child.stderr.on('data', (chunk) => err.push(chunk));
+    const sizes = { out: 0, err: 0 };
+    const keep = (list, key) => (chunk) => {
+      list.push(chunk);
+      sizes[key] += chunk.length;
+      while (sizes[key] > maxBytes && list.length > 1) sizes[key] -= list.shift().length;
+      if (sizes[key] > maxBytes) {
+        list[0] = list[0].subarray(list[0].length - maxBytes);
+        sizes[key] = list[0].length;
+      }
+    };
+    child.stdout.on('data', keep(out, 'out'));
+    child.stderr.on('data', keep(err, 'err'));
     let settled = false;
     const finish = (action) => {
       if (settled) return;
