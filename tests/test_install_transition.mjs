@@ -125,6 +125,33 @@ test('a config directory this run was not given keeps its copies', () => {
   assert.doesNotMatch(r.stdout, /claude-account-2.*no longer shipped/, 'run without the flag: the second directory is not retired')
 })
 
+test('rollback to a release that has a retired hook registers it again as that release did; the next install removes it again', () => {
+  const W = makeWorld('transition-hook-rollback')
+  const source = makeSource('transition-hook-rollback')
+  assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)
+  const cur = join(W.home, '.agent-collab-kit', 'current')
+  // Make the installed release look like one from before the hooks were retired: their modules are there.
+  for (const name of lib.RETIRED_HOOKS) writeFileSync(join(realpathSync(cur), 'hooks', `${name}.mjs`), '// old\n')
+  commitChange(source, 'rules/orchestration.md', 'rule v2\n')
+  assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)
+  const settings = join(W.home, '.claude', 'settings.json')
+  const codexHooks = join(W.home, '.codex', 'hooks.json')
+  const groups = (file) => (existsSync(file) ? Object.entries(JSON.parse(readFileSync(file, 'utf8')).hooks || {}) : []).flatMap(([event, gs]) => gs.flatMap((g) => g.hooks.map((h) => ({ event, matcher: g.matcher, command: h.command, timeout: h.timeout }))))
+  const named = (file, name) => groups(file).filter((h) => h.command.endsWith(` ${name}`))
+
+  const back = W.run(['--rollback', '--skip-kit-tests'])
+  assert.equal(back.status, 0, back.all)
+  for (const r of lib.RETIRED.registrations.claude) {
+    assert.ok(named(settings, r.name).some((h) => h.event === r.event && h.matcher === r.matcher && h.timeout === r.timeout), `${r.name} on ${r.event} is back`)
+  }
+  assert.deepEqual(named(codexHooks, 'codex-guard').map((h) => [h.event, h.matcher, h.timeout]), [['PreToolUse', '^(Bash|apply_patch)$', 30]], 'codex-guard is back in Codex')
+  assert.ok(named(settings, 'push-gate').length, 'live hooks stay')
+
+  const again = W.run(['--source', source, '--skip-kit-tests'])
+  assert.equal(again.status, 0, again.all)
+  for (const name of lib.RETIRED_HOOKS) assert.equal(named(settings, name).length + named(codexHooks, name).length, 0, `${name} is gone again`)
+})
+
 test('rollback rebuilds Codex\'s index for the release it goes to', () => {
   const W = makeWorld('transition-codex-rollback')
   const source = makeSource('transition-codex-rollback')

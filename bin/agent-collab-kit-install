@@ -2360,8 +2360,8 @@ function mergePreToolUseHook(existing, marks, group, event = 'PreToolUse') {
 
 // Codex has no hook of the kit since 16.11.2026 (codex-guard is retired: the lead is Claude). What is left to do
 // in ~/.codex/hooks.json is removing the entries an earlier install wrote; a person's own hooks stay.
-function mergeCodexHooks(existing, currentPath = null) {
-  return removeRetiredHooks(existing, currentPath)
+function mergeCodexHooks(existing, currentPath = null, { nodePath = 'node', retiredHas = () => false } = {}) {
+  return restoreRetiredHooks(removeRetiredHooks(existing, currentPath), nodePath, currentPath, RETIRED.registrations.codex, retiredHas)
 }
 
 // A Claude Code lead's hooks go in every config directory's settings.json, so they hold in every project
@@ -2386,7 +2386,26 @@ const CLAUDE_HOOK_NAMES = [...new Set(CLAUDE_HOOKS.map((h) => h.name))].join(', 
 // config directory and in Codex's hooks.json — by the same whole-command recognition as our live hooks, so a
 // person's own hooks stay. The launcher answers 0 for these names, so an entry left in a directory the installer
 // did not reach lets calls through instead of blocking them.
-const RETIRED_HOOKS = Object.freeze(JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'hooks', 'retired.json'), 'utf8')).names)
+const RETIRED = JSON.parse(fs.readFileSync(path.join(__dirname, '..', 'hooks', 'retired.json'), 'utf8'))
+const RETIRED_HOOKS = Object.freeze(RETIRED.names)
+
+// A rollback to a release that still has a retired hook's module registers it again as that release did
+// (`registrations` of hooks/retired.json); `has(name)` says whether the release pointed at has the module.
+// An install passes nothing: the release it installs has none of them.
+function restoreRetiredHooks(settings, nodePath, currentPath, registrations, has) {
+  return registrations.reduce(
+    (acc, { name, event, matcher, timeout, statusMessage }) =>
+      has(name)
+        ? mergePreToolUseHook(
+            acc,
+            hookMarks(name, legacyCurrentOf(currentPath)),
+            { ...(matcher ? { matcher } : {}), hooks: [{ type: 'command', command: hookCommand(nodePath, currentPath, name), timeout, ...(statusMessage ? { statusMessage } : {}) }] },
+            event
+          )
+        : acc,
+    settings
+  )
+}
 
 function removeRetiredHooks(existing, currentPath) {
   const base = existing && typeof existing === 'object' && !Array.isArray(existing) ? existing : {}
@@ -2406,8 +2425,8 @@ const claudeHookCommand = (nodePath, currentPath, name = 'plan-gate') => hookCom
 
 // `available(name)` — does the release being pointed at have this hook's module? A rollback to a release
 // without one removes its entry: the launcher exits 2 for a missing module, which would block every call.
-function mergeClaudeHooks(existing, nodePath, currentPath, available = () => true) {
-  return CLAUDE_HOOKS.reduce(
+function mergeClaudeHooks(existing, nodePath, currentPath, available = () => true, retiredHas = () => false) {
+  const merged = CLAUDE_HOOKS.reduce(
     (settings, { name, event = 'PreToolUse', matcher, timeout }) =>
       mergePreToolUseHook(
         settings,
@@ -2422,6 +2441,7 @@ function mergeClaudeHooks(existing, nodePath, currentPath, available = () => tru
       ),
     removeRetiredHooks(existing, currentPath)
   )
+  return restoreRetiredHooks(merged, nodePath, currentPath, RETIRED.registrations.claude, retiredHas)
 }
 
 function planJsonHooks(file, merge) {
@@ -2456,14 +2476,14 @@ function applyJsonHooks(plan, journal) {
 
 // `cleanOnly` (a rollback): the settings.json files that already exist are cleaned even when the Claude CLI is
 // not on PATH — our entries in them call a launcher whose release may have just lost the module.
-function planClaudeHooks(ctx, available, { cleanOnly = false } = {}) {
+function planClaudeHooks(ctx, available, { cleanOnly = false, retiredHas } = {}) {
   if (ctx.opts.skipClaude) return { skipped: true, reason: 'requested with --skip-claude' }
   const noCli = !commandExists(ctx.claudeBin)
   if (noCli && !cleanOnly) return { skipped: true, reason: `${ctx.claudeBin} not found on PATH` }
   const dirs = noCli ? ctx.claudeDirs.filter((dir) => lstatOrNull(path.join(dir, 'settings.json'))) : ctx.claudeDirs
   return {
     files: dirs.map((dir) =>
-      planJsonHooks(path.join(dir, 'settings.json'), (parsed) => mergeClaudeHooks(parsed, ctx.node.path, ctx.currentPath, available))
+      planJsonHooks(path.join(dir, 'settings.json'), (parsed) => mergeClaudeHooks(parsed, ctx.node.path, ctx.currentPath, available, retiredHas))
     )
   }
 }
@@ -2481,18 +2501,20 @@ function summarizeClaudeHooks(ctx, plan) {
   return changed.length ? `claude: sync the ${CLAUDE_HOOK_NAMES} hooks (retired ones removed) in ${changed.join(', ')}` : null
 }
 
-function planCodexHooks(ctx) {
+function planCodexHooks(ctx, { retiredHas, nodePath } = {}) {
   if (ctx.opts.skipCodex) return { skipped: true, reason: 'requested with --skip-codex' }
   if (!ctx.codexConfig) return { skipped: true, reason: 'no codex config' }
   const file = path.join(path.dirname(ctx.codexConfig), 'hooks.json')
   // Nothing of ours can be in a file that is not there, and an empty one is not written for nothing.
-  if (!lstatOrNull(file)) return { skipped: true, reason: `${file} does not exist` }
-  return planJsonHooks(file, (parsed) => mergeCodexHooks(parsed, ctx.currentPath))
+  // A rollback to a release with codex-guard writes the file that release would have written.
+  const restores = retiredHas && RETIRED.registrations.codex.some(({ name }) => retiredHas(name))
+  if (!lstatOrNull(file) && !restores) return { skipped: true, reason: `${file} does not exist` }
+  return planJsonHooks(file, (parsed) => mergeCodexHooks(parsed, ctx.currentPath, { nodePath: nodePath || ctx.node?.path || 'node', retiredHas }))
 }
 
 function applyCodexHooks(ctx, plan, journal, changes) {
   if (plan.skipped || !applyJsonHooks(plan, journal)) return
-  changes.push(`codex: removed the retired ${RETIRED_HOOKS.join(', ')} entries from ${plan.file}`)
+  changes.push(`codex: retired kit hooks in ${plan.file} follow the release (removed, or registered again where it has the module)`)
 }
 
 function summarizeCodexHooks(ctx, plan) {
@@ -3817,11 +3839,11 @@ function rollback(baseCtx) {
       out('warning: Node was not found; hooks that stay in settings.json are written with a bare `node`')
     }
   }
-  const hooksPlan = planClaudeHooks({ ...ctx, node }, hasHook, { cleanOnly: true })
+  const hooksPlan = planClaudeHooks({ ...ctx, node }, hasHook, { cleanOnly: true, retiredHas: hasHook })
   // Codex reads its rules through the index in ~/.codex/AGENTS.md, which names files of the release by path:
   // rebuilt for the release rolled back to, so it never lists a rule or skill that release lacks.
   const codexRulesPlan = planCodexRules(ctx)
-  const codexHooksPlan = planCodexHooks(ctx)
+  const codexHooksPlan = planCodexHooks(ctx, { retiredHas: hasHook, nodePath: node.path })
 
   if (ctx.opts.dryRun) {
     out(`DRY RUN — nothing was changed.`)
@@ -3898,6 +3920,7 @@ module.exports = {
   mergeCodexHooks,
   removeRetiredHooks,
   RETIRED_HOOKS,
+  RETIRED,
   mergeClaudeHooks,
   claudeHookCommand,
   replaceManagedBlock,
