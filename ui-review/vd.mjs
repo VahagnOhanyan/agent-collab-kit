@@ -28,7 +28,6 @@
 //   vd.mjs diff RUN STATE --concept ID [--inventory FILE]   pixel comparison → pixels-<STATE>.json + diff-*.png
 //   vd.mjs validate-gate RUN                   exit 0 if validate.json has no blocking mismatch
 //   vd.mjs check-json FILE SCHEMA              validate any file against one of the schemas here
-//   vd.mjs model REF                           model id for a registry ref (collab models), for the shell scripts
 //   vd.mjs approval-revoke RUN REASON          drop the approval before implementation; the apr id goes to the
 //                                              revocation journal (VD_REVOCATIONS_FILE, default ~/.agent-collab-kit/vd-revocations.jsonl)
 //   vd.mjs policy                              activation policy MANUAL|SUGGEST|AUTO (VD_ACTIVATION, ui-review.json visual_design.activation)
@@ -64,7 +63,7 @@ import { fileURLToPath } from 'node:url'
 import * as vd from './vd-lib.mjs'
 import * as vt from './vd-tournament.mjs'
 import * as board from './vd-board.mjs'
-import * as vs from './vd-skills.mjs'
+import * as vs from './skills-lib.mjs'
 import * as va from './vd-adaptive.mjs'
 
 const here = path.dirname(fileURLToPath(import.meta.url))
@@ -633,16 +632,6 @@ function main(argv) {
       out(errors.length ? errors.join('\n') : 'valid')
       return errors.length ? 1 : 0
     }
-    case 'model': {
-      const ref = args[0]
-      if (!ref) throw new vd.VdError('usage: vd.mjs model REF', 64)
-      const file = modelsFile()
-      if (!fs.existsSync(file)) throw new vd.VdError(`model registry not found at ${file}`, 69)
-      const m = readJson(file).models.find((x) => x.ref === ref)
-      if (!m) throw new vd.VdError(`no model with ref '${ref}' in ${file}`, 65)
-      out(m.id)
-      return 0
-    }
     // ---------- tournament (vd-tournament.mjs) ----------
     case 'brief': {
       const designBrief = flag(args, '--design-brief')
@@ -985,61 +974,8 @@ function main(argv) {
       for (const r of rows) out(`${r.config.padEnd(15)} ${r.status.padEnd(15)} ${r.report ? `${r.report.issues.length} issue(s): ${[...new Set(r.report.issues.map((i) => i.check))].join(', ')}` : r.reason || ''}`)
       return 0
     }
-    // ---------- design skills (vd-skills.mjs) ----------
-    case 'skills': {
-      const sub = args.shift()
-      const reg = vs.loadRegistry()
-      if (sub === 'list' || sub === 'status') {
-        for (const s of reg.skills) {
-          const st = vs.cacheStatus(s)
-          out(`${s.id.padEnd(32)} ${s.license.spdx.padEnd(26)} ${(s.baseline ? 'baseline' : s.domains.join(',')).padEnd(28)} ${s.stages.join(',').padEnd(34)} cache:${st.status}`)
-        }
-        return 0
-      }
-      if (sub === 'sync') {
-        const record = boolFlag(args, '--record')
-        const ids = args.length ? args : null
-        let bad = 0
-        for (const s of reg.skills) {
-          if (ids && !ids.includes(s.id)) continue
-          try {
-            const r = vs.syncSkill(s, { record })
-            out(`${s.id}: ${r.files} file(s) → ${r.dir}${record ? `  digest ${r.digest}${r.build ? `  build ${r.build}` : ''}` : ''}`)
-          } catch (e) {
-            if (!(e instanceof vd.VdError)) throw e
-            bad++
-            out(`${s.id}: FAILED — ${e.message}`)
-          }
-        }
-        return bad ? 1 : 0
-      }
-      if (sub === 'select') {
-        const domains = (flag(args, '--domains') || '').split(',').filter(Boolean)
-        const stage = flag(args, '--stage') || 'tournament'
-        const sel = vs.select(reg, { domains, stage })
-        out(`domains: ${sel.domains.join(', ')} · stage ${stage} · ${Math.round(sel.bytes / 1024)} KB`)
-        for (const it of sel.items) out(`  ${it.id}: ${it.files.join(', ')}`)
-        for (const d of sel.dropped) out(`  left out ${d.skill}/${d.file} — covered by ${d.because}`)
-        return 0
-      }
-      if (sub === 'domains') {
-        const screen = args[0]
-        const inv = readJson(flag(args, '--inventory') || path.join(repoRoot(), '.ui-review', 'inventory.json'))
-        const s = inv.screens.find((x) => x.id === screen)
-        if (!s) throw new vd.VdError(`no screen ${screen} in the inventory`, 64)
-        out(vs.domainsForScreen(s).join(','))
-        return 0
-      }
-      if (sub === 'install') {
-        const providers = (flag(args, '--providers') || 'claude,codex,gemini').split(',').filter(Boolean)
-        const dryRun = boolFlag(args, '--dry-run')
-        for (const r of vs.installNative(reg, { providers, ids: args.length ? args : null, dryRun })) out(`${r.provider.padEnd(7)} ${r.id.padEnd(32)} ${r.result}  (${r.target})`)
-        return 0
-      }
-      throw new vd.VdError('usage: vd.mjs skills list|sync [--record] [ID…]|select --domains a,b [--stage S]|domains SCREEN|install [--providers …] [--dry-run] [ID…]', 64)
-    }
     default:
-      process.stderr.write(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split('\n').slice(1, 58).map((l) => l.replace(/^\/\/ ?/, '')).join('\n') + '\n')
+      process.stderr.write(fs.readFileSync(fileURLToPath(import.meta.url), 'utf8').split("\n").slice(1, 57).map((l) => l.replace(/^\/\/ ?/, '')).join('\n') + '\n')
       return 64
   }
 }

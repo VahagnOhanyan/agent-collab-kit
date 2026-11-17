@@ -464,13 +464,13 @@ test('the codex output schemas follow strict structured-output rules (every prop
   }
 })
 
-test('model resolves a registry ref and refuses an unknown one', () => {
+test('model.mjs (the lookup the scripts use) resolves a registry ref and refuses an unknown one', () => {
   const r = root()
   const models = path.join(r, 'models.json')
   fs.writeFileSync(models, JSON.stringify({ models: [{ ref: 'sol', id: 'gpt-x-sol' }] }))
-  const ok = spawnSync(process.execPath, [cli, 'model', 'sol'], { encoding: 'utf8', env: { ...process.env, KIT_MODELS_JSON: models } })
+  const ok = spawnSync(process.execPath, [path.join(uireview, 'model.mjs'), 'sol'], { encoding: 'utf8', env: { ...process.env, KIT_MODELS_JSON: models } })
   assert.equal(ok.stdout.trim(), 'gpt-x-sol')
-  const bad = spawnSync(process.execPath, [cli, 'model', 'nope'], { encoding: 'utf8', env: { ...process.env, KIT_MODELS_JSON: models } })
+  const bad = spawnSync(process.execPath, [path.join(uireview, 'model.mjs'), 'nope'], { encoding: 'utf8', env: { ...process.env, KIT_MODELS_JSON: models } })
   assert.equal(bad.status, 65)
 })
 

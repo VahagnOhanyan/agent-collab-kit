@@ -278,7 +278,7 @@ function buildBriefUnlocked(runDir, state, { devices, designBrief, competitors =
       fs.copyFileSync(path.join(assets, e.name), path.join(bdir, 'assets', e.name))
     }
   }
-  // `skills` — a function (destDir) → package manifest (vd-skills.mjs buildPackage), or null for no package.
+  // `skills` — a function (destDir) → package manifest (skills-lib.mjs buildPackage), or null for no package.
   // The package is inside brief/, so it is in the fingerprint: every competitor reads the same guidance.
   const skillsManifest = skills ? skills(path.join(bdir, 'skills')) : null
   const travel = !!(skillsManifest && skillsManifest.domains.includes('travel'))

@@ -23,7 +23,7 @@
 #
 # Env:
 #   VD_MODEL_CLAUDE / VD_MODEL_CODEX / VD_MODEL_GEMINI  model id override; default: the registry rung in
-#                     vd-tournament.mjs VENDOR_REF (all L2: opus, sol, gemini-pro-low) via `vd.mjs model`.
+#                     vd-tournament.mjs VENDOR_REF (all L2: opus, sol, gemini-pro-low) via `model.mjs`.
 #   VD_CODEX_EFFORT   default: high.   VD_TIMEOUT  seconds per agent call, default 2400 (a Claude-opus concept with the full skill package and the device matrix took over 25 min on 16.10.2026).
 #   VD_CODEX / VD_CLAUDE / VD_AGY       binaries (tests only).   KIT_COLLAB_BIN  collab binary (project context).
 #   VD_GEMINI_AGENT   visual-critic (default) or readonly-reviewer.
@@ -73,7 +73,7 @@ if ! command -v "$bin" >/dev/null 2>&1; then
   exit 69
 fi
 model="${!var:-}"
-[ -n "$model" ] || model="$(vd model "$ref")" || { echo "tournament.sh: cannot resolve $ref from the model registry" >&2; exit 69; }
+[ -n "$model" ] || model="$(node "$here/model.mjs" "$ref")" || { echo "tournament.sh: cannot resolve $ref from the model registry" >&2; exit 69; }
 
 # --- cleanup: whatever ends this script ends the vendor's whole process tree, and a participant that was
 # begun but not finished is recorded as aborted instead of staying `running` forever (Codex review 16.10.2026,

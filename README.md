@@ -177,13 +177,14 @@ collab ui --no-open --port 4870 [--project <id>]
 ```bash
 node --test collab/test/*.test.mjs ui/test/*.test.mjs          # журнал и панель
 node --test tests/test_*_guard.mjs tests/test_agent_hook_commands.mjs tests/test_context_watch.mjs tests/test_idle_watch.mjs   # хуки, ~40 с
-bash tests/test_ui_review_scripts.sh
+bash tests/test_ui_review_scripts.sh                             # capture.sh, codex.sh, compare.sh
+bash tests/test_ui_review_tournament.sh                          # gemini.sh, tournament.sh (уходят на этапе 4 kit-slim)
 node --test tests/test_visual_design.mjs                         # Visual Design Studio: стадии, гейт одобрения, resume
 node --test tests/test_architecture.mjs                          # конвейер оздоровления архитектуры: полный цикл в одноразовом репозитории, ~25 с
 node --test tests/test_architecture_design.mjs                   # архитектура до кода для одной задачи: LOW/MEDIUM/HIGH, панель ролей, гейт, дрейф, эскалация, действительность улик, ~20 с
-tests/regress.sh                                                 # все node-тесты набора, кроме установщика и test_ui_review_scripts.sh: свод счётчиков, провал при ошибке раннера или нуле выполненных
+tests/regress.sh                                                 # все node-тесты набора, кроме установщика и tests/test_ui_review_*.sh: свод счётчиков, провал при ошибке раннера или нуле выполненных
 node --test tests/test_visual_tournament.mjs                     # турнир: бриф, запечатывание, матрица ревью, раунды, гибрид, серия
-node --test tests/test_design_skills.mjs                         # дизайн-скиллы: реестр, закрепление, выбор по домену, пакет брифа, установка
+node --test tests/test_design_skills.mjs                         # дизайн-скиллы: реестр, закрепление, выбор по домену, пакет брифа, установка, CLI skills-cli.mjs и model.mjs
 AGENT_COLLAB_KIT_TEST_SOURCE="$PWD" node --test tests/test_install_*.mjs # установщик, ~3 мин (файлы параллельно)
 ```
 

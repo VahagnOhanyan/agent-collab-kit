@@ -15,7 +15,7 @@
 # Only run it when Gemini is in the composition (collab find_agents) — the skill checks that.
 #
 # Env:
-#   VD_GEMINI_MODEL   model slug for agy; default: the registry's L2 rung `gemini-pro-low` (vd.mjs model) — the
+#   VD_GEMINI_MODEL   model slug for agy; default: the registry's L2 rung `gemini-pro-low` (model.mjs) — the
 #                     same rung Codex audits on; flash-medium (L1) ran the first pilot but took ~14 min and once
 #                     returned an empty reply,
 #                     checked against `agy models` — a registry id agy no longer lists is reported as drift
@@ -47,7 +47,7 @@ baselines=("$run"/baseline*.png)
 if [ -n "${VD_GEMINI_MODEL:-}" ]; then
   model="$VD_GEMINI_MODEL"
 else
-  model="$(node "$here/vd.mjs" model gemini-pro-low)" || die 69 "cannot resolve gemini-pro-low from the model registry"
+  model="$(node "$here/model.mjs" gemini-pro-low)" || die 69 "cannot resolve gemini-pro-low from the model registry"
 fi
 listed="$("$agy" models 2>/dev/null | awk '{print $1}')"
 if ! printf '%s\n' "$listed" | grep -qx -- "$model"; then

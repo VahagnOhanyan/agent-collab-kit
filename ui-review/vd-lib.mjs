@@ -55,12 +55,10 @@ export const stageIdsFor = (state) => stagesFor(state).map((s) => s.id)
 export const STATUSES = Object.freeze(['pending', 'running', 'done', 'failed', 'skipped'])
 export const MAX_VALIDATE_ATTEMPTS = 3
 
-export class VdError extends Error {
-  constructor(message, code = 65) {
-    super(message)
-    this.code = code
-  }
-}
+// One error class for the studio and the skill registries: a registry error raised inside `brief` is reported
+// by its own exit code, not as a crash.
+import { CliError as VdError } from './skills-lib.mjs'
+export { VdError }
 
 // ---------- state ----------
 

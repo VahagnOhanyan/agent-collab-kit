@@ -1,5 +1,7 @@
-// Design skills for the Visual Design Studio — registry, pinned copies, task-aware selection, the brief
-// package and native installs for each vendor (docs/design-skills.md).
+// Skill registries (design-skills/registry.json, architecture-skills/registry.json) — pinned copies,
+// task-aware selection, the brief package and native installs for each vendor (docs/design-skills.md).
+// Imports nothing of the Visual Design Studio, so both registries work without the tournament modules;
+// the CLI is skills-cli.mjs.
 //
 // The registry (design-skills/registry.json in the kit) names every skill, where it came from (a git commit,
 // or a copy already installed and adopted), its licence, which files are taken, its domains and the stages it
@@ -18,7 +20,15 @@ import fs from 'node:fs'
 import os from 'node:os'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { VdError } from './vd-lib.mjs'
+
+// The error every CLI of ui-review reports by its exit code (64 usage · 65 bad data · 66 missing input ·
+// 69 tool unavailable). vd-lib.mjs re-exports it as VdError, so the studio catches the registry's errors too.
+export class CliError extends Error {
+  constructor(message, code = 65) {
+    super(message)
+    this.code = code
+  }
+}
 
 const here = path.dirname(fileURLToPath(import.meta.url))
 export const MARKER = '.design-skills.json'
@@ -50,10 +60,10 @@ export function nativeTargets() {
 // ---------- registry ----------
 
 export function loadRegistry(file = registryFile()) {
-  if (!fs.existsSync(file)) throw new VdError(`no design-skills registry at ${file}`, 66)
+  if (!fs.existsSync(file)) throw new CliError(`no design-skills registry at ${file}`, 66)
   const reg = readJson(file)
   const problems = registryProblems(reg)
-  if (problems.length) throw new VdError(`design-skills registry invalid: ${problems.join('; ')}`, 65)
+  if (problems.length) throw new CliError(`design-skills registry invalid: ${problems.join('; ')}`, 65)
   return reg
 }
 
@@ -142,7 +152,7 @@ export function stripFrontmatter(text, keys) {
   // An anchor or alias is YAML only where a value starts (after `key:`, a list dash, `[`, `{` or `,`); the same
   // characters inside prose ("multiple *divergent* directions") are plain text and must not refuse the skill.
   const anchorOrAlias = /(?:^\s*-|[:[{,])\s*[&*][A-Za-z0-9_-]/m
-  for (const k of keys) if (new RegExp(`["']?${k}["']?\\s*:|<<\\s*:`).test(head) || anchorOrAlias.test(head)) throw new VdError(`frontmatter still carries '${k}' (or a YAML alias/merge) after stripping — refused`, 65)
+  for (const k of keys) if (new RegExp(`["']?${k}["']?\\s*:|<<\\s*:`).test(head) || anchorOrAlias.test(head)) throw new CliError(`frontmatter still carries '${k}' (or a YAML alias/merge) after stripping — refused`, 65)
   return out
 }
 
@@ -173,19 +183,19 @@ export function xcodeBuild(which, xcrunBin = process.env.VD_XCRUN || 'xcrun') {
 function exportXcodeSkills(skill, { xcrunBin, record }) {
   const env = xcodeEnv(skill.source.xcode)
   const build = xcodeBuild(skill.source.xcode, xcrunBin)
-  if (!build) throw new VdError(`${skill.id}: unavailable — cannot read the ${skill.source.xcode} Xcode build`, 69)
-  if (!record && build !== skill.source.build) throw new VdError(`${skill.id}: stale — the ${skill.source.xcode} Xcode is build ${build}, the skill was audited on ${skill.source.build}; re-audit before updating the registry`, 65)
+  if (!build) throw new CliError(`${skill.id}: unavailable — cannot read the ${skill.source.xcode} Xcode build`, 69)
+  if (!record && build !== skill.source.build) throw new CliError(`${skill.id}: stale — the ${skill.source.xcode} Xcode is build ${build}, the skill was audited on ${skill.source.build}; re-audit before updating the registry`, 65)
   const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-xcode-skills-'))
   fs.chmodSync(tmp, 0o700)
   const out = path.join(tmp, 'export')
   const r = spawnSync(xcrunBin, ['agent', 'skills', 'export', '--output-dir', out], { env, encoding: 'utf8', timeout: 180000 })
   if (r.status !== 0) {
     fs.rmSync(tmp, { recursive: true, force: true })
-    throw new VdError(`${skill.id}: xcrun agent skills export failed: ${(r.stderr || r.stdout || '').slice(-300)}`, 69)
+    throw new CliError(`${skill.id}: xcrun agent skills export failed: ${(r.stderr || r.stdout || '').slice(-300)}`, 69)
   }
   if (!fs.existsSync(path.join(out, skill.source.path, 'SKILL.md'))) {
     fs.rmSync(tmp, { recursive: true, force: true })
-    throw new VdError(`${skill.id}: unavailable — Xcode ${build} (${skill.source.xcode}) does not ship the skill '${skill.source.path}'`, 69)
+    throw new CliError(`${skill.id}: unavailable — Xcode ${build} (${skill.source.xcode}) does not ship the skill '${skill.source.path}'`, 69)
   }
   // The export writes the frontmatter keys in a different order on every run (measured 26.10.2026: four runs,
   // bodies identical, key order not) — without a canonical order the digest pin would fail at random.
@@ -226,12 +236,12 @@ export function syncSkill(skill, { record = false, gitBin = 'git', xcrunBin = pr
   // Source paths stay inside their roots: no absolute path, no `..`, an adopted copy only from a skills
   // directory of a vendor config (Codex review finding 19).
   const rel = String(skill.source.path || '')
-  if (skill.source.kind !== 'adopted' && (path.isAbsolute(rel) || rel.split(/[\\/]/).includes('..'))) throw new VdError(`${skill.id}: source.path '${rel}' must be relative and inside the source`, 65)
+  if (skill.source.kind !== 'adopted' && (path.isAbsolute(rel) || rel.split(/[\\/]/).includes('..'))) throw new CliError(`${skill.id}: source.path '${rel}' must be relative and inside the source`, 65)
   if (skill.source.kind === 'adopted' && !sourceOverride) {
     const a = path.resolve(expandHome(skill.source.adopted_from || ''))
     const home = os.homedir()
     const allowed = [path.join(home, '.claude', 'skills'), path.join(home, '.agents', 'skills'), path.join(home, '.gemini', 'config', 'skills'), ...fs.readdirSync(home).filter((d) => /^\.claude-account-\d+$/.test(d)).map((d) => path.join(home, d, 'skills')), ...(process.env.VD_SKILLS_ADOPT_ROOTS || '').split(path.delimiter).filter(Boolean).map((r) => path.resolve(r))]
-    if (!allowed.some((r) => a.startsWith(r + path.sep))) throw new VdError(`${skill.id}: adopted_from '${skill.source.adopted_from}' is not inside a vendor skills directory`, 65)
+    if (!allowed.some((r) => a.startsWith(r + path.sep))) throw new CliError(`${skill.id}: adopted_from '${skill.source.adopted_from}' is not inside a vendor skills directory`, 65)
     // The same check on the real path: a symlink inside a skills directory may point anywhere (round 2, finding 11).
     const real = (p) => {
       try {
@@ -241,9 +251,9 @@ export function syncSkill(skill, { record = false, gitBin = 'git', xcrunBin = pr
       }
     }
     const ra = real(a)
-    if (ra && !allowed.map(real).filter(Boolean).some((r) => ra.startsWith(r + path.sep))) throw new VdError(`${skill.id}: adopted_from '${skill.source.adopted_from}' resolves outside every vendor skills directory`, 65)
+    if (ra && !allowed.map(real).filter(Boolean).some((r) => ra.startsWith(r + path.sep))) throw new CliError(`${skill.id}: adopted_from '${skill.source.adopted_from}' resolves outside every vendor skills directory`, 65)
   }
-  for (const g of [...(skill.include || []), ...(skill.exclude || [])]) if (g.split('/').includes('..') || path.isAbsolute(g)) throw new VdError(`${skill.id}: glob '${g}' leaves the skill directory`, 65)
+  for (const g of [...(skill.include || []), ...(skill.exclude || [])]) if (g.split('/').includes('..') || path.isAbsolute(g)) throw new CliError(`${skill.id}: glob '${g}' leaves the skill directory`, 65)
   if (sourceOverride) srcDir = sourceOverride
   else if (skill.source.kind === 'adopted') srcDir = expandHome(skill.source.adopted_from)
   else if (skill.source.kind === 'kit') srcDir = path.join(here, '..', skill.source.path)
@@ -260,16 +270,16 @@ export function syncSkill(skill, { record = false, gitBin = 'git', xcrunBin = pr
     if (r.status === 0) r = run(['checkout', '-q', 'FETCH_HEAD'])
     if (r.status !== 0) {
       fs.rmSync(tmp, { recursive: true, force: true })
-      throw new VdError(`${skill.id}: cannot fetch ${skill.source.repo}@${skill.source.commit}: ${(r.stderr || '').slice(-300)}`, 69)
+      throw new CliError(`${skill.id}: cannot fetch ${skill.source.repo}@${skill.source.commit}: ${(r.stderr || '').slice(-300)}`, 69)
     }
     srcDir = path.join(tmp, skill.source.path)
   }
   try {
-    if (!fs.existsSync(srcDir)) throw new VdError(`${skill.id}: source ${srcDir} missing`, 66)
+    if (!fs.existsSync(srcDir)) throw new CliError(`${skill.id}: source ${srcDir} missing`, 66)
     const files = selectFiles(srcDir, skill.include, skill.exclude)
-    if (!files.length) throw new VdError(`${skill.id}: include matched no file in ${srcDir}`, 65)
+    if (!files.length) throw new CliError(`${skill.id}: include matched no file in ${srcDir}`, 65)
     const digest = digestOf(srcDir, files)
-    if (!record && skill.source.kind !== 'kit' && skill.digest !== digest) throw new VdError(`${skill.id}: files differ from the audited digest (have ${digest.slice(0, 16)}, registry ${String(skill.digest).slice(0, 16)}) — re-audit before updating the registry`, 65)
+    if (!record && skill.source.kind !== 'kit' && skill.digest !== digest) throw new CliError(`${skill.id}: files differ from the audited digest (have ${digest.slice(0, 16)}, registry ${String(skill.digest).slice(0, 16)}) — re-audit before updating the registry`, 65)
     const out = cacheDir({ ...skill, source })
     fs.rmSync(out, { recursive: true, force: true })
     for (const f of files) {
@@ -283,9 +293,9 @@ export function syncSkill(skill, { record = false, gitBin = 'git', xcrunBin = pr
     let license = null
     if (skill.license.file) {
       const lic = skill.license.vendored ? path.join(here, '..', 'design-skills', skill.license.vendored) : path.join(skill.source.kind === 'git' ? tmp || srcDir : srcDir, skill.license.file)
-      if (!fs.existsSync(lic) || !fs.statSync(lic).isFile()) throw new VdError(`${skill.id}: the declared licence file ${skill.license.vendored || skill.license.file} is missing from the source — not syncing a skill without its licence`, 65)
+      if (!fs.existsSync(lic) || !fs.statSync(lic).isFile()) throw new CliError(`${skill.id}: the declared licence file ${skill.license.vendored || skill.license.file} is missing from the source — not syncing a skill without its licence`, 65)
       const buf = fs.readFileSync(lic)
-      if (skill.license.sha256 && sha(buf) !== skill.license.sha256) throw new VdError(`${skill.id}: the licence text differs from the pinned license.sha256`, 65)
+      if (skill.license.sha256 && sha(buf) !== skill.license.sha256) throw new CliError(`${skill.id}: the licence text differs from the pinned license.sha256`, 65)
       fs.writeFileSync(path.join(out, 'LICENSE'), buf)
       license = { file: skill.license.vendored ? `design-skills/${skill.license.vendored}` : skill.license.file, sha256: sha(buf) }
     }
@@ -361,7 +371,7 @@ export function select(reg, { domains = [], stage = 'tournament', budget = DEFAU
   // Baseline domains a registry does not declare are skipped; a domain the caller asks for must exist.
   const want = [...new Set([...BASELINE_DOMAINS.filter((d) => d in reg.domains), ...domains])]
   const unknown = want.filter((d) => !(d in reg.domains))
-  if (unknown.length) throw new VdError(`unknown domain(s): ${unknown.join(', ')} (known: ${Object.keys(reg.domains).join(', ')})`, 64)
+  if (unknown.length) throw new CliError(`unknown domain(s): ${unknown.join(', ')} (known: ${Object.keys(reg.domains).join(', ')})`, 64)
   // The tournament package carries the adaptation domains (adaptive, foldables) again: every competitor designs
   // for the whole device matrix (owner, 26.10.2026, reverses 16.10.2026 — they were left out in between).
   const chosen = []
@@ -394,7 +404,7 @@ export function select(reg, { domains = [], stage = 'tournament', budget = DEFAU
     return fs.existsSync(p) ? fs.statSync(p).size : 0
   })
   const bytes = items.reduce((n, c) => n + c.files.reduce((m, f) => m + size(c.skill, f), 0), 0)
-  if (bytes > budget) throw new VdError(`selected skill files are ${Math.round(bytes / 1024)} KB, over the ${Math.round(budget / 1024)} KB budget — narrow the domains`, 65)
+  if (bytes > budget) throw new CliError(`selected skill files are ${Math.round(bytes / 1024)} KB, over the ${Math.round(budget / 1024)} KB budget — narrow the domains`, 65)
   return { domains: want, stage, items: items.map((c) => ({ id: c.skill.id, title: c.skill.title, files: c.files, license: c.skill.license, notes: c.skill.notes || '' })), dropped, bytes }
 }
 
@@ -434,7 +444,7 @@ export function buildPackage(reg, selection, destDir) {
   for (const it of selection.items) {
     const skill = reg.skills.find((s) => s.id === it.id)
     const st = cacheStatus(skill)
-    if (st.status !== 'ok') throw new VdError(`${it.id}: cached copy ${st.status}${st.reason ? ` (${st.reason})` : ''} — run vd.mjs skills sync`, 66)
+    if (st.status !== 'ok') throw new CliError(`${it.id}: cached copy ${st.status}${st.reason ? ` (${st.reason})` : ''} — run skills-cli.mjs sync`, 66)
     const src = cacheDir(skill)
     for (const f of [...it.files, NOTICE, ...(fs.existsSync(path.join(src, 'LICENSE')) ? ['LICENSE'] : [])]) {
       const dst = path.join(destDir, it.id, f)

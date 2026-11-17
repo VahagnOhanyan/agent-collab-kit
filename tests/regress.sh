@@ -1,6 +1,6 @@
 #!/bin/bash
 # Every node test file of the kit except the installer's (tests/test_install_*.mjs — they install what is committed)
-# and the shell-script suite (tests/test_ui_review_scripts.sh, run on its own). One line of the runner's counters per
+# and the shell-script suites (tests/test_ui_review_*.sh, run on their own). One line of the runner's counters per
 # group; the exit is non-zero if a group's runner failed, has a failure, or executed no test at all (only skips).
 set -u
 cd "$(dirname "$0")/.." || exit 1

@@ -50,13 +50,13 @@ baselines=("$run"/baseline*.png)
 
 # explore/evaluate/concepts render or judge images → the rendering rung; audit/validate only read
 # images → the review rung. The rung is named by its registry ref (`collab models`), resolved by
-# vd.mjs, so a renamed model id follows the registry instead of this file.
+# model.mjs, so a renamed model id follows the registry instead of this file.
 case "$stage" in
   audit|validate|refine) default_ref=sol; default_id=gpt-6.1-sol ;;
   *) default_ref=astra; default_id=gpt-6-astra ;;
 esac
 if [ -z "${UI_REVIEW_MODEL:-}" ]; then
-  resolved="$(node "$here/vd.mjs" model "$default_ref" 2>/dev/null || true)"
+  resolved="$(node "$here/model.mjs" "$default_ref" 2>/dev/null || true)"
   model="${resolved:-$default_id}"
 else
   model="$UI_REVIEW_MODEL"

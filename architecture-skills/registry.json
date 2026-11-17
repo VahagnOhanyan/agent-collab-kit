@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "about": "Architecture skills for the design-first protocol (skills/architecture/references/design.md and references/skills.md). Same mechanism as design-skills/registry.json (ui-review/vd-skills.mjs): pinned to the audited commit, files copied without content edits except dropping `strip_frontmatter` keys, digest checked on every sync. Used with VD_SKILLS_REGISTRY=<this file> VD_SKILLS_CACHE=~/.agent-collab-kit/architecture-skills. Audit (full text read 16.11.2026 from the synced cache): docs/architecture-skills.md.",
+  "about": "Architecture skills for the design-first protocol (skills/architecture/references/design.md and references/skills.md). Same mechanism as design-skills/registry.json (ui-review/skills-lib.mjs, CLI ui-review/skills-cli.mjs): pinned to the audited commit, files copied without content edits except dropping `strip_frontmatter` keys, digest checked on every sync. Used with VD_SKILLS_REGISTRY=<this file> VD_SKILLS_CACHE=~/.agent-collab-kit/architecture-skills. Audit (full text read 16.11.2026 from the synced cache): docs/architecture-skills.md.",
   "precedence": "The project's own architecture documents, rules and decisions win over every skill (for Aweiro: docs/architecture/architecture.md, docs/backend/architecture-rules.md, .claude/rules/); the kit's rules (rules/modules.md, rules/terminology.md, rules/orchestration.md) win over a skill's method; a skill is vocabulary and a checklist, never a reason to restructure what the project has decided. Overrides of specific skill instructions: skills/architecture/references/skills.md.",
   "domains": {
     "ddd": "domain modelling: bounded contexts, ubiquitous language, aggregates, invariants, where a rule lives",
@@ -12,8 +12,8 @@
     "decisions": "architecture decision records: options, consequences, status, supersession"
   },
   "roles": {
-    "//": "Which skills a design seat's brief names. `always` for every task of that seat; `when` by the facts of `design classify`: signals (public_interface, cross_module, new_module, refactor, sdk_migration) or touched paths. The lead adds the files to the brief (vd.mjs skills select --stage implement|review --domains …). Projects that switched the design protocol off (Aweiro, ADR-0089) use the table of their section in references/skills.md instead of these seats.",
-    "system_architect": {
+    "//": "Which skills each participant of the default order (skills/development/SKILL.md) gets in its brief: the lead writing the plan page, the other vendor's blind second shape, and the four experts of step 4 (their tasks: `panel_output` of architecture/design-roles.json). `always` for every task; `when` by what the task touches: a path, or a fact (public_interface — a request or response other code parses). The lead adds the files to the brief (skills-cli.mjs select --stage implement|review --domains …). UX reads skills/ux-guidance, not this registry. Overridden per project by its section in references/skills.md.",
+    "lead": {
       "always": [
         "ddd",
         "boundaries",
@@ -33,7 +33,7 @@
         ]
       }
     },
-    "alternative_architect": {
+    "second_shape": {
       "always": [
         "ddd",
         "boundaries",
@@ -53,36 +53,14 @@
         ]
       }
     },
-    "architecture_critic": {
-      "always": [
-        "boundaries",
-        "codebase",
-        "decisions"
-      ],
-      "when": {
-        "backend/prisma/**": [
-          "persistence"
-        ],
-        "public_interface": [
-          "compatibility",
-          "idempotency"
-        ]
-      }
+    "ux_specialist": {
+      "always": [],
+      "when": {}
     },
-    "architecture_guardian": {
+    "security_specialist": {
       "always": [
-        "boundaries",
-        "codebase"
-      ],
-      "when": {
-        "backend/prisma/**": [
-          "persistence"
-        ]
-      }
-    },
-    "requirements_analyst": {
-      "always": [
-        "ddd"
+        "persistence",
+        "idempotency"
       ],
       "when": {}
     },
@@ -90,23 +68,7 @@
       "always": [
         "codebase"
       ],
-      "when": {
-        "public_interface": [
-          "compatibility",
-          "idempotency"
-        ]
-      }
-    },
-    "security_specialist": {
-      "always": [],
-      "when": {
-        "public_interface": [
-          "idempotency"
-        ],
-        "backend/prisma/**": [
-          "persistence"
-        ]
-      }
+      "when": {}
     },
     "platform_specialist": {
       "always": [

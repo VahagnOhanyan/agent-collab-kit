@@ -5,7 +5,7 @@ Registry: `architecture-skills/registry.json` (audit: `docs/architecture-skills.
 ```sh
 export VD_SKILLS_REGISTRY=$HOME/.agent-collab-kit/current/architecture-skills/registry.json
 export VD_SKILLS_CACHE=$HOME/.agent-collab-kit/architecture-skills
-node $HOME/.agent-collab-kit/current/ui-review/vd.mjs skills select --stage implement --domains ddd,boundaries   # files for a brief
+node $HOME/.agent-collab-kit/current/ui-review/skills-cli.mjs select --stage implement --domains ddd,boundaries   # files for a brief
 ```
 
 ## Precedence
@@ -64,4 +64,4 @@ Old consumers, the lost-answer path in the first slice and "one rule in one plac
 
 ## In the heavy protocol (`design.md`, only on the owner's word)
 
-`roles` in the registry say which skills each seat's brief names. The engine's contract fields stay as `design.md` lists them; inside them every proposal covers the same lines as the plan page of the `development` skill — alternatives (two plus "leave it as it is") and trade-offs in `tradeoffs_rejected`, risks in `concurrency_errors`, owners of every state transition in `responsibilities` and `dependency_rules`, testability in `fitness`, migration in `integration`, ADR paths in `adrs` — and the client–server seam above. The critic's brief carries this list: a missing line is a major finding.
+The registry's `roles` name the participants of the default order (the lead, the blind second shape, the four experts), not the engine's seats; a seat reads the skills of its side as step 4 above lists them. The engine's contract fields stay as `design.md` lists them; inside them every proposal covers the same lines as the plan page of the `development` skill — alternatives (two plus "leave it as it is") and trade-offs in `tradeoffs_rejected`, risks in `concurrency_errors`, owners of every state transition in `responsibilities` and `dependency_rules`, testability in `fitness`, migration in `integration`, ADR paths in `adrs` — and the client–server seam above. The critic's brief carries this list: a missing line is a major finding.

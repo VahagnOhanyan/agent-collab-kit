@@ -1,8 +1,8 @@
 # Дизайн-скиллы (SwiftUI и дизайн Apple) для Visual Design Studio
 
 Сторонние скиллы, которые получают Claude, Codex и Gemini — в турнире через бриф, в обычной работе через
-родной загрузчик скиллов каждого вендора. Реестр — `design-skills/registry.json`, код — `ui-review/vd-skills.mjs`,
-команды — `vd.mjs skills …`. Подбор сделан 16.10.2026 по аудиту пяти репозиториев (ниже); решение владельца
+родной загрузчик скиллов каждого вендора. Реестр — `design-skills/registry.json`, код — `ui-review/skills-lib.mjs`,
+команды — `skills-cli.mjs …`. Подбор сделан 16.10.2026 по аудиту пяти репозиториев (ниже); решение владельца
 о наборе и лицензии — там же.
 
 ## Что стоит
@@ -44,11 +44,11 @@ swiftui-layout-components (уже у AvdLee).
 - файл, которого нет в кэше и который мы не ставили раньше (личная заметка, ссылка, лишний скрипт), —
   **отказ** без единой правки: «refused: … not installed by design-skills — move them out»;
 - файл, который мы ставили раньше и больше не берём, удаляется поштучно; каталог целиком не удаляется никогда;
-- объявленный `license.file` обязателен: нет текста — `skills sync` падает; его sha256 записан в маркер кэша,
+- объявленный `license.file` обязателен: нет текста — `skills-cli.mjs sync` падает; его sha256 записан в маркер кэша,
   кэш без него — `stale`. У принятой копии (`adopted`) нет корня репозитория, поэтому текст лицензии лежит в
   ките — `design-skills/licenses/<id>.LICENSE` — и закреплён `license.sha256` в реестре.
 - Кэш, собранный до этого изменения, в маркере не имеет лицензии и считается `stale`: после установки кита —
-  один раз `vd.mjs skills sync` (сеть для git-источников), затем `skills install`.
+  один раз `skills-cli.mjs sync` (сеть для git-источников), затем `skills-cli.mjs install`.
 
 **Не взяты:** twostraws/swiftui-pro (узкий чеклист ревью; правила «view model по умолчанию», «один тип на файл»
 спорят с AvdLee и практикой проекта); heyimjames/ios-design-skills (вкусовые догмы с обязательным форматом и
@@ -76,10 +76,10 @@ before updating the registry»). Конкуренты турнира читаю�
 
 ## Как подгружается — по задаче, а не всё сразу
 
-- **Домены** экрана: `vd.mjs skills domains <screen>` (слова инвентаря: карта, фото, шторка, плейбэк, жесты,
+- **Домены** экрана: `skills-cli.mjs domains <screen>` (слова инвентаря: карта, фото, шторка, плейбэк, жесты,
   стекло, сетки; складной телефон в устройствах) или явно `--domains a,b`. База — swiftui, typography,
   accessibility — всегда.
-- **Выбор:** `vd.mjs skills select --domains … [--stage tournament|implement|review|validate]` — один список
+- **Выбор:** `skills-cli.mjs select --domains … [--stage tournament|implement|review|validate]` — один список
   файлов без дублей. `supersedes` снимает перекрытия: справка AvdLee про стекло уступает liquid-glass,
   про анимацию — animation-patterns, про картинки — photokit, про Duo — swiftui-iphone-duo; снятое видно в
   выводе и в индексе. Бюджет 400 КБ — превышение отказывает, а не обрезает (иначе конкуренты прочли бы разное).
@@ -88,17 +88,18 @@ before updating the registry»). Конкуренты турнира читаю�
   трёх конкурентов, независимость и перекрёстное ревью не меняются. Каждый ответ называет опору в `skills_used`;
   `tournament.json` хранит у участника `skills`: `declared`, `unknown` (названные файлы, которых нет в пакете),
   `read_in_log` (файлы пакета, видимые в логе агента — у Claude это поток его Read, у Codex — команды).
-- **Обычная работа:** родная установка (`vd.mjs skills install`) — Claude Code `~/.claude/skills` и
+- **Обычная работа:** родная установка (`skills-cli.mjs install`) — Claude Code `~/.claude/skills` и
   `~/.claude-account-*/skills`, Codex `~/.agents/skills`, agy `~/.gemini/config/skills`. Каждый загрузчик
   показывает модели только имена и описания, тело — по необходимости. Для реализации и проверки ведущая
-  сессия берёт `skills select --stage implement --domains …` и активирует названные скиллы.
+  сессия берёт `skills-cli.mjs select --stage implement --domains …` и активирует названные скиллы.
 
 **Travel Design Intelligence** (16.10.2026, свой, кит): `skills/travel-design-intelligence/SKILL.md` — знания о дизайне travel-приложений (редакционная подача фото, картография и маршруты, путешествие как последовательность, кинематографичные переходы, сохранение воспоминаний, путешествия с компанией, премиальное iOS-взаимодействие, рубрика ревью). Домен `travel`, не базовый: включается профилем проекта (`.ui-review/profile.json` → `domains`), у всех трёх вендоров native.
 
 ## Команды
 
-`vd.mjs skills list` · `skills sync [--record] [ID…]` (кэш `~/.agent-collab-kit/design-skills/<id>@<коммит>/`) ·
-`skills select --domains … [--stage …]` · `skills domains <screen>` · `skills install [--providers …] [--dry-run] [ID…]`.
+`skills-cli.mjs list` · `skills-cli.mjs sync [--record] [ID…]` (кэш `~/.agent-collab-kit/design-skills/<id>@<коммит>/`) ·
+`skills-cli.mjs select --domains … [--stage …]` · `skills-cli.mjs domains <screen>` · `skills-cli.mjs install [--providers …] [--dry-run] [ID…]`.
+Путь — `node $HOME/.agent-collab-kit/current/ui-review/skills-cli.mjs`; CLI не загружает модулей студии и турнира.
 Env: `VD_SKILLS_REGISTRY`, `VD_SKILLS_CACHE`, `VD_SKILLS_TARGETS` (тесты).
 
 ## Официальные скиллы Apple из Xcode (с 26.10.2026)
@@ -110,7 +111,7 @@ Xcode 27 сам поставляет скиллы для агентов: `xcrun 
 - `sync` экспортирует **в свой приватный временный каталог** (никогда `--replace-existing`, никогда поверх
   каталога пользователя), бета — через `DEVELOPER_DIR` (путь — `VD_XCODE_BETA_DIR`), `xcode-select` не трогается.
 - Сборка Xcode ≠ записанной → отказ `stale` (текст мог смениться, нужен новый аудит); скилла нет в этом Xcode →
-  `unavailable` — факт про Xcode, не сбой. Старый проверенный кэш при отказе остаётся на диске, но `skills list`,
+  `unavailable` — факт про Xcode, не сбой. Старый проверенный кэш при отказе остаётся на диске, но `skills-cli.mjs list`,
   установка и пакет брифа его не используют: `cacheStatus` спрашивает сборку Xcode при каждом вызове. `--record`
   пишет кэш под фактической сборкой и печатает её. `main` — всегда Xcode из `xcode-select`, даже если в окружении
   стоит `DEVELOPER_DIR` беты.
@@ -130,13 +131,13 @@ Xcode 27 сам поставляет скиллы для агентов: `xcrun 
 `uikit-app-modernization` (UIKit-аналог для 27.0) и `device-interaction` — последнему нужны MCP-инструменты самого
 Xcode (`xcrun mcpbridge` при открытом воркспейсе), которых ни у одного вендора здесь нет.
 
-Новая сборка Xcode → `skills sync <id> --record` → сверить текст (diff с прошлым кэшем) → digest и `build` в реестр.
+Новая сборка Xcode → `skills-cli.mjs sync <id> --record` → сверить текст (diff с прошлым кэшем) → digest и `build` в реестр.
 
 ## Обновление и новый скилл
 
 Новый коммит или скилл: клон в пустой каталог → аудит (что даёт, перекрытие, лицензия, скрипты и инструкции на
 сеть/запись/выдачу инструментов) → запись в реестр (источник, `include`/`exclude`, домены, стадии, файлы брифа,
-`supersedes`) → `skills sync <id> --record` → digest в реестр → `skills sync` → `skills install`. Без аудита
+`supersedes`) → `skills-cli.mjs sync <id> --record` → digest в реестр → `skills-cli.mjs sync` → `skills-cli.mjs install`. Без аудита
 digest не обновляется.
 
 ## Проверено 16.10.2026

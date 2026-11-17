@@ -5,7 +5,7 @@ import assert from 'node:assert/strict'
 import fs from 'node:fs'
 import path from 'node:path'
 import { fileURLToPath } from 'node:url'
-import { registryProblems } from '../ui-review/vd-skills.mjs'
+import { registryProblems } from '../ui-review/skills-lib.mjs'
 
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8')
@@ -42,14 +42,19 @@ test('skills whose upstream text writes files or starts agents are brief-only', 
   }
 })
 
-test('the roles map names real seats and known domains, and every domain has a skill', () => {
+test('the roles map is the default order: the lead, the blind second shape and the four experts; known domains; every domain has a skill', () => {
+  // The experts are the roles of design-roles.json that carry a task of their own for the default order (panel_output).
+  const experts = Object.keys(roles).filter((r) => roles[r].panel_output && r !== 'product_owner').sort()
+  assert.deepEqual(experts, ['platform_specialist', 'security_specialist', 'test_strategist', 'ux_specialist'])
+  assert.deepEqual(Object.keys(reg.roles).filter((r) => r !== '//').sort(), ['lead', 'second_shape', ...experts].sort())
   const domains = new Set(Object.keys(reg.domains))
   for (const [role, m] of Object.entries(reg.roles)) {
     if (role === '//') continue
-    assert.ok(roles[role], `unknown seat ${role}`)
     for (const d of [...m.always, ...Object.values(m.when).flat()]) assert.ok(domains.has(d), `${role}: ${d}`)
   }
   for (const d of domains) assert.ok(reg.skills.some((s) => s.domains.includes(d)), `domain ${d} has no skill`)
+  // The lead and the second shape read the same skills: the second shape is blind to the draft, not to the method.
+  assert.deepEqual(reg.roles.second_shape, reg.roles.lead)
 })
 
 test('the default order lives in the kit: the development skill and rule, installed everywhere, with the heavy protocol off by default', () => {

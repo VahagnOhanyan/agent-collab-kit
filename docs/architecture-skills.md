@@ -1,6 +1,6 @@
 # Архитектурные скиллы для протокола «архитектура до кода»
 
-Реестр — `architecture-skills/registry.json`, механизм — тот же, что у дизайн-скиллов (`ui-review/vd-skills.mjs`:
+Реестр — `architecture-skills/registry.json`, механизм — тот же, что у дизайн-скиллов (`ui-review/skills-lib.mjs`:
 закрепление на коммите, digest, лицензия, без скриптов, без выдачи инструментов). Как места проектирования их
 читают и что в их тексте переопределено — `skills/architecture/references/skills.md`. Подбор — 15.11.2026, аудит
 четырёх коллекций; решения владельца — там же.
@@ -69,10 +69,10 @@ anilamar (у adr-md и движка строже), 30+ скиллов распр
 ```sh
 export VD_SKILLS_REGISTRY=$HOME/.agent-collab-kit/current/architecture-skills/registry.json
 export VD_SKILLS_CACHE=$HOME/.agent-collab-kit/architecture-skills
-VD=$HOME/.agent-collab-kit/current/ui-review/vd.mjs
-node $VD skills sync --record      # владелец: сеть; печатает digest каждого скилла
-node $VD skills list
-node $VD skills install --dry-run  # потом без --dry-run
+SK=$HOME/.agent-collab-kit/current/ui-review/skills-cli.mjs
+node $SK sync --record          # владелец: сеть; печатает digest каждого скилла
+node $SK list
+node $SK install --dry-run    # потом без --dry-run
 ```
 
 Тесты: `node --test tests/test_architecture_skills.mjs`.
