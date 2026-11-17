@@ -248,8 +248,10 @@ test('Claude settings: plan-gate, claim-guard, stash-guard, push-gate, post-edit
     { matcher: 'Bash|Agent|Task', hooks: [theirs] },
     { matcher: 'Edit|Write|MultiEdit', hooks: [{ type: 'command', command: post, timeout: 60 }] }
   ], 'a person\'s hook sharing a group with a retired one stays')
-  assert.deepEqual(once.hooks.Stop, [{ hooks: [theirs] }])
-  assert.deepEqual(once.hooks.UserPromptSubmit, [])
+  // stop-check (kit-slim stage 7): a snapshot when the person writes, the check when the turn stops; theirs stay.
+  const stop = lib.claudeHookCommand(node, cur, 'stop-check')
+  assert.deepEqual(once.hooks.Stop, [{ hooks: [theirs] }, { hooks: [{ type: 'command', command: stop, timeout: 45 }] }])
+  assert.deepEqual(once.hooks.UserPromptSubmit, [{ hooks: [{ type: 'command', command: stop, timeout: 15 }] }])
   assert.deepEqual(once.hooks.PreToolUse, [
     { matcher: 'Bash', hooks: [theirs] },
     { matcher: 'Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: gate, timeout: 15 }] },
@@ -262,7 +264,8 @@ test('Claude settings: plan-gate, claim-guard, stash-guard, push-gate, post-edit
   const wrapper = { type: 'command', command: `my-wrapper "${cur}/bin/agent-collab-kit-hook" idle-watch --extra` }
   const kept = lib.mergeClaudeHooks({ hooks: { PreToolUse: [{ matcher: 'Edit|Write', hooks: [project] }], Stop: [{ hooks: [wrapper] }] } }, node, cur)
   assert.equal(kept.hooks.PreToolUse.length, 5, 'a project\'s own plan-gate script is not taken for ours')
-  assert.deepEqual(kept.hooks.Stop, [{ hooks: [wrapper] }], 'a wrapper that merely mentions a retired hook is the person\'s')
+  assert.deepEqual(kept.hooks.Stop[0], { hooks: [wrapper] }, 'a wrapper that merely mentions a retired hook is the person\'s')
+  assert.equal(kept.hooks.Stop.length, 2, 'beside it, only our stop-check')
 })
 
 test('Claude settings: a wrapper that merely mentions the launcher is not ours; our entry is replaced in place, keeping the order', () => {

@@ -110,6 +110,7 @@ const REQUIRED_PATHS = Object.freeze([
   'hooks/claim-guard.mjs',
   'hooks/stash-guard.mjs',
   'hooks/readonly-guard.mjs',
+  'hooks/stop-check.mjs',
   'hooks/plan-gate.mjs',
   'hooks/push-gate.mjs',
   'hooks/post-edit.mjs',
@@ -2416,7 +2417,11 @@ const CLAUDE_HOOKS = Object.freeze([
   { name: 'stash-guard', matcher: 'Bash', timeout: 15 },
   { name: 'push-gate', matcher: 'Bash', timeout: 180 },
   { name: 'post-edit', event: 'PostToolUse', matcher: 'Edit|Write|MultiEdit', timeout: 60 },
-  { name: 'session-start', event: 'SessionStart', timeout: 15 }
+  { name: 'session-start', event: 'SessionStart', timeout: 15 },
+  // The quick check at the end of a turn (kit-slim stage 7): a snapshot when the person writes, the project's own
+  // quick_check when the turn changed files under plan_gate.paths. Silent without quick_check in the registry.
+  { name: 'stop-check', event: 'UserPromptSubmit', timeout: 15 },
+  { name: 'stop-check', event: 'Stop', timeout: 45 }
 ])
 const CLAUDE_HOOK_NAMES = [...new Set(CLAUDE_HOOKS.map((h) => h.name))].join(', ')
 
