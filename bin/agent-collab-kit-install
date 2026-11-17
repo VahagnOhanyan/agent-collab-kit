@@ -1477,11 +1477,19 @@ function copyDirAtomic(source, dest, journal) {
 // made — is asked of that release's installer, with this run's config directories and flags: true for a release
 // installed long before this code existed, and independent of the flags its own install ran with. A release whose
 // installer cannot be loaded or has no linkSpecs gives null; the caller says so.
-function releaseLinkSpecs(ctx, sha, over = {}) {
+function releaseInstaller(ctx, sha) {
   const file = path.join(ctx.releasesDir, sha, 'bin', 'agent-collab-kit-install')
   try {
-    const mod = file === __filename ? module.exports : require(file)
-    if (typeof mod.linkSpecs !== 'function') return null
+    return file === __filename ? module.exports : require(file)
+  } catch {
+    return null
+  }
+}
+
+function releaseLinkSpecs(ctx, sha, over = {}) {
+  const mod = releaseInstaller(ctx, sha)
+  if (typeof mod?.linkSpecs !== 'function') return null
+  try {
     return mod.linkSpecs({ ...ctx, ...over })
   } catch {
     return null
@@ -2294,20 +2302,22 @@ function replaceManagedBlock(text, block) {
   return `${text.replace(/\n*$/, '\n\n')}${block}`
 }
 
-function planCodexRules(ctx) {
+// `block`: who writes the managed block — a rollback passes the target release's own codexRulesBlock, so the index
+// names the procedures that release ships, not this installer's list.
+function planCodexRules(ctx, { block = codexRulesBlock } = {}) {
   if (ctx.opts.skipCodex) return { skipped: true, reason: 'requested with --skip-codex' }
   if (!codexAdapterWanted(ctx)) return { skipped: true, reason: 'codex is not installed' }
   const file = path.join(path.dirname(ctx.codexConfig), 'AGENTS.md')
   const st = lstatOrNull(file)
   if (st && !st.isFile()) throw new InstallError(`${file} exists and is not a regular file — move it away and install again`)
-  return { file, exists: Boolean(st), original: st ? fs.readFileSync(file) : null, mode: st ? st.mode & 0o777 : 0o644 }
+  return { file, exists: Boolean(st), original: st ? fs.readFileSync(file) : null, mode: st ? st.mode & 0o777 : 0o644, block }
 }
 
 function applyCodexRules(ctx, plan, journal, changes) {
   if (plan.exists && !fs.readFileSync(plan.file).equals(plan.original)) {
     throw new InstallError(`${plan.file} changed while the installer was running`)
   }
-  const next = Buffer.from(replaceManagedBlock(plan.exists ? plan.original.toString('utf8') : '', codexRulesBlock(ctx)), 'utf8')
+  const next = Buffer.from(replaceManagedBlock(plan.exists ? plan.original.toString('utf8') : '', (plan.block || codexRulesBlock)(ctx)), 'utf8')
   if (plan.exists && next.equals(plan.original)) return
   if (plan.exists) {
     writeFileAtomic(plan.file, next, plan.mode)
@@ -3887,7 +3897,9 @@ function rollback(baseCtx) {
   const hooksPlan = planClaudeHooks({ ...ctx, node }, hasHook, { cleanOnly: true, retiredHas: hasHook })
   // Codex reads its rules through the index in ~/.codex/AGENTS.md, which names files of the release by path:
   // rebuilt for the release rolled back to, so it never lists a rule or skill that release lacks.
-  const codexRulesPlan = planCodexRules(ctx)
+  const targetBlock = releaseInstaller(ctx, target)?.codexRulesBlock
+  const codexRulesPlan = planCodexRules(ctx, typeof targetBlock === 'function' ? { block: targetBlock } : {})
+  if (typeof targetBlock !== 'function' && !codexRulesPlan.skipped) out(`note: the installer of release ${target} cannot build Codex's index: it lists this installer's procedures that the release has`)
   const codexHooksPlan = planCodexHooks(ctx, { retiredHas: hasHook, nodePath: node.path })
 
   if (ctx.opts.dryRun) {

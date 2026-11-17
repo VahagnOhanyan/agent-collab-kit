@@ -6,9 +6,9 @@ import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { join } from 'node:path'
 
-import { UX_DOMAINS, UX_IMPACT, normaliseSpec } from '../src/domain/spec.mjs'
+import { ARCH_IMPACT, UX_DOMAINS, UX_IMPACT, normaliseSpec } from '../src/domain/spec.mjs'
 import { CODES } from '../src/errors.mjs'
-import { UX_DOMAINS as TOOL_UX_DOMAINS, UX_IMPACT as TOOL_UX_IMPACT } from '../src/mcp/tools.mjs'
+import { ARCH_IMPACT as TOOL_ARCH_IMPACT, UX_DOMAINS as TOOL_UX_DOMAINS, UX_IMPACT as TOOL_UX_IMPACT } from '../src/mcp/tools.mjs'
 import { DEFAULT_CONFIG_DIR } from '../src/paths.mjs'
 import { createRegistry, loadConfigFrom, validateRegistry } from '../src/registry.mjs'
 import { FIXTURE_AGENTS, FIXTURE_ROLES, apis, sandbox, writeJson } from './helpers.mjs'
@@ -57,6 +57,7 @@ test('ux fields: shape is checked, a HIGH that opts out of the critic is refused
 test('the MCP schema mirrors the spec vocabulary', () => {
   assert.deepEqual(TOOL_UX_IMPACT, [...UX_IMPACT])
   assert.deepEqual(TOOL_UX_DOMAINS, [...UX_DOMAINS])
+  assert.deepEqual(TOOL_ARCH_IMPACT, [...ARCH_IMPACT])
 })
 
 test('HIGH: completion is refused until ux_reviewer approves without a proven blocker/major, on both paths', async () => {
@@ -134,6 +135,9 @@ test('a task with arch_impact HIGH, from before the design engine was retired, i
     const task = await claimedTask(claude, { arch_impact: 'HIGH' })
     assert.equal(task.spec.arch_impact, 'HIGH', 'the field is kept as written')
     assert.equal((await claude.completeTask({ task_id: task.id, summary: 'done' })).status, 'completed')
+    // The other way into completed, the status update, does not ask either.
+    const other = await claimedTask(claude, { arch_impact: 'MEDIUM' })
+    assert.equal((await claude.updateTask({ task_id: other.id, status: 'completed' })).status, 'completed')
     assert.throws(() => normaliseSpec(CONFIG, { arch_impact: 'SEVERE' }), (e) => e.code === CODES.INVALID_INPUT, 'its shape is still checked')
   } finally {
     sbx.cleanup()

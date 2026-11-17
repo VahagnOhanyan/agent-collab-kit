@@ -254,6 +254,26 @@ test('old release (its own installer) → new → install again with other flags
   person('forward', [first, second])
 })
 
+test('rollback writes Codex\'s index with the target release\'s own builder: a procedure only that release ships is listed again', posix, () => {
+  const W = makeWorld('transition-codex-index')
+  const source = makeSource('transition-codex-index')
+  assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)
+  const cur = join(W.home, '.agent-collab-kit', 'current')
+  const old = realpathSync(cur)
+  // The installed release shipped one more procedure for Codex than the next one will.
+  mkdirSync(join(old, 'skills', 'zz-old-procedure'), { recursive: true })
+  writeFileSync(join(old, 'skills', 'zz-old-procedure', 'SKILL.md'), '---\nname: zz-old-procedure\ndescription: Use when testing.\n---\n')
+  const installer = join(old, 'bin', 'agent-collab-kit-install')
+  writeFileSync(installer, readFileSync(installer, 'utf8').replace("const CODEX_TEAM_SKILLS = ['orchestration',", "const CODEX_TEAM_SKILLS = ['zz-old-procedure', 'orchestration',"))
+  commitChange(source, 'rules/orchestration.md', 'rule v2\n')
+  assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)
+  const agents = join(W.home, '.codex', 'AGENTS.md')
+  assert.doesNotMatch(readFileSync(agents, 'utf8'), /zz-old-procedure/, 'the new release does not list it')
+  const back = W.run(['--rollback', '--skip-kit-tests'])
+  assert.equal(back.status, 0, back.all)
+  assert.match(readFileSync(agents, 'utf8'), /skills\/zz-old-procedure\/SKILL\.md/, 'after the rollback the old release\'s procedure is listed again')
+})
+
 test('rollback rebuilds Codex\'s index for the release it goes to', posix, () => {
   const W = makeWorld('transition-codex-rollback')
   const source = makeSource('transition-codex-rollback')

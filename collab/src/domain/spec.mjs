@@ -33,6 +33,8 @@ export const SPEC_LEVELS = Object.freeze(['complexity', 'implementation_risk', '
 // not how hard the code is — so a one-line change can be HIGH and a module
 // extraction NONE.
 export const UX_IMPACT = Object.freeze(['NONE', 'LOW', 'MEDIUM', 'HIGH'])
+// The design engine's word, retired on 16.11.2026; kept so a task written before keeps its spec (the MCP schema mirrors it).
+export const ARCH_IMPACT = Object.freeze(['LOW', 'MEDIUM', 'HIGH'])
 export const UX_DOMAINS = Object.freeze([
   'interaction',
   'async-feedback',
@@ -177,7 +179,6 @@ export function normaliseSpec(config, input, existing = null) {
   // The architectural impact the lead declared for the design engine, retired on 16.11.2026. Nothing reads it any
   // more; it is still accepted, so a task written before keeps its spec as it was.
   if (input.arch_impact !== undefined && input.arch_impact !== null && input.arch_impact !== '') {
-    const ARCH_IMPACT = ['LOW', 'MEDIUM', 'HIGH']
     if (!ARCH_IMPACT.includes(input.arch_impact)) {
       throw new CollabError(CODES.INVALID_INPUT, `spec.arch_impact must be one of ${ARCH_IMPACT.join(', ')}`, {
         field: 'arch_impact',

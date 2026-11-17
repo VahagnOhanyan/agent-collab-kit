@@ -187,6 +187,7 @@ test('architecture.json is installed by the owner only, and every command in it 
     const withDesign = { ...good, design: { panel: { threshold: 'off' } } }
     const again = run(withDesign)
     assert.equal(again.status, 0, again.stdout + again.stderr)
+    assert.match(again.stdout, /"design" section configured the design engine, retired on 16\.11\.2026 — it does nothing now/)
     assert.deepEqual(JSON.parse(readFileSync(join(w.registryDir, 'my-app', 'architecture.json'), 'utf8')), withDesign)
     assert.equal(run(good).status, 0)
     for (const [label, bad, why] of [

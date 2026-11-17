@@ -481,6 +481,8 @@ const STANDALONE = {
       : skill === 'architecture.json'
         ? 'The architecture pipeline runs the commands in "checks" and "metrics" on every task, with your rights. Read them before you agree.'
         : 'An agent will run the commands in this note as the project\'s own procedure. Read it before you agree.', '')
+    // The design engine was retired on 16.11.2026: its section is still accepted, so an installed file installs again.
+    if (skill === 'architecture.json' && /"design"\s*:/.test(plan.text)) out('note: the "design" section configured the design engine, retired on 16.11.2026 — it does nothing now; you may remove it.', '')
     if (plan.same) {
       out('nothing to do')
       return
