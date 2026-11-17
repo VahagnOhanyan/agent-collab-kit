@@ -107,7 +107,7 @@ const SPEC = object({
     { enum: UX_IMPACT }
   ),
   arch_impact: str(
-    'What the change does to the ARCHITECTURE — not how many lines it is. LOW stays inside one module and its contracts; MEDIUM crosses a module boundary, changes a public interface or is a significant refactor; HIGH is a new module, an SDK migration or a high-risk change. MEDIUM and HIGH cannot be completed until a design bound to this task (architecture skill, `design classify --task <this id>`) is done; the design protocol computes its own floor, and its record outranks this field.',
+    'Retired on 16.11.2026 with the design engine: accepted so a task written before keeps its spec, read by nothing. Leave it out.',
     { enum: ARCH_IMPACT }
   ),
   ux_domains: arr('Which UX areas the change touches; decides which ux-guidance references are loaded.', {

@@ -106,115 +106,32 @@ scenario('план этой сессии из транскрипта важне�
   assert.equal(w.edit(join(w.root, 'src', 'a.js')).code, 2, 'без транскрипта решает самый свежий план');
 });
 
-// ── архитектурный гейт (plan_gate.arch_gate) ─────────────────────────────────
+// ── архитектурный гейт снят 16.11.2026 (plan_gate.arch_gate больше ничего не включает) ──────────────
 
-const ARCH = join(dirname(fileURLToPath(import.meta.url)), '..', 'architecture', 'arch.mjs');
-const architecture = await import('../architecture/arch-design.mjs');
-// Мир с включённым гейтом: корень — git-репозиторий. Журнала здесь нет, поэтому критика в тесте заменяет
-// исключение владельца (в процессе, как его дал бы терминал).
-function archWorld(w) {
-  w.writeProject({ plans_dir: '.claude/plans', paths: ['src/', 'web/src/'], arch_gate: true });
-  const git = (...args) => assert.equal(spawnSync('git', args, { cwd: w.root, encoding: 'utf8' }).status, 0, args.join(' '));
-  writeFileSync(join(w.root, 'src', 'a.js'), 'export const a = 1\n');
-  git('init', '-q', '-b', 'main');
-  git('-c', 'user.email=t@example.invalid', '-c', 'user.name=T', 'add', '-A');
-  git('-c', 'user.email=t@example.invalid', '-c', 'user.name=T', 'commit', '-q', '-m', 'init');
-  const put = (name, data) => {
-    const file = join(w.base, name);
-    writeFileSync(file, JSON.stringify(data));
-    return file;
-  };
-  const env = { ...process.env };
-  for (const key of ['COLLAB_AGENT_ID', 'CLAUDECODE', 'CLAUDE_CODE_ENTRYPOINT', 'CODEX_SANDBOX', 'CODEX_THREAD_ID']) delete env[key];
-  const design = (...args) => {
-    const r = spawnSync(process.execPath, [ARCH, 'design', ...args, '--json'], { cwd: w.root, encoding: 'utf8', env });
-    assert.equal(r.status, 0, `design ${args.join(' ')}: ${r.stdout}${r.stderr}`);
-  };
-  const waiveCritic = (id) => architecture.except(architecture.open(w.root, id), 'critic', 'no journal in this test world', { owner: true });
-  return { design, put, waiveCritic };
-}
-const PLAN = (impact, design) => `${GOOD}arch_impact: ${impact}\n${design ? `design: ${design}\n` : ''}`;
-const text = (n) => `${'some text about this part of the design. '.repeat(n)}`;
-
-scenario('arch_gate: без строки arch_impact — блок; LOW — проход без проекта архитектуры', (w) => {
-  archWorld(w);
-  const target = join(w.root, 'src', 'a.js');
+scenario('arch_gate в реестре ничего не включает: план без arch_impact и design правит код', (w) => {
+  w.writeProject({ plans_dir: '.claude/plans', paths: ['src/'], arch_gate: true });
   w.plan('p.md', GOOD);
-  const r = w.edit(target);
-  assert.equal(r.code, 2);
-  assert.match(r.err, /«arch_impact:»/);
-  w.plan('p.md', PLAN('LOW'));
-  assert.equal(w.edit(target).code, 0);
+  assert.equal(w.edit(join(w.root, 'src', 'a.js')).code, 0);
+  rmSync(join(w.root, '.claude', 'plans', 'p.md'));
+  w.plan('p.md', '# без строк\n');
+  assert.match(w.edit(join(w.root, 'src', 'a.js')).err, /«Маршрут:»/, 'строки «Маршрут:» и ux_impact по-прежнему обязательны');
 });
 
-scenario('arch_gate: MEDIUM правит код только после гейта архитектуры и только в файлах проекта', (w) => {
-  const { design, put, waiveCritic } = archWorld(w);
-  const target = join(w.root, 'src', 'a.js');
-  w.plan('p.md', PLAN('MEDIUM'));
-  let r = w.edit(target);
-  assert.equal(r.code, 2);
-  assert.match(r.err, /«design: <id>»/);
-  // Названный проект, которого у движка нет, ничего не разрешает.
-  w.plan('p.md', PLAN('MEDIUM', 'd1'));
-  r = w.edit(target);
-  assert.equal(r.code, 2);
-  assert.match(r.err, /реализацию не допускает/);
-  // Проект есть, архитектура гейт ещё не прошла.
-  // The machine's own panel settings must not reach the test.
-  design('init', '--config', put('architecture.json', { design: { panel: { threshold: 'off', optional: { ux: false, security: false, platform: false } } } }));
-  design('classify', 'd1', '--file', put('facts.json', { title: 't', files: ['src/a.js'], impact: 'MEDIUM' }));
-  design('record', 'd1', '--role', 'requirements_analyst', '--file', put('req.md', 'R1'), '--author', 'anthropic/opus#lead');
-  r = w.edit(target);
-  assert.equal(r.code, 2);
-  assert.match(r.err, /gate does not hold: contract/);
-  const contract = { responsibilities: text(1), interfaces: text(1), dependency_rules: text(1), data_flow_state: text(1), concurrency_errors: text(1), integration: text(1), tradeoffs_rejected: text(1), future_changes: text(1), adrs: { not_applicable: 'no decision is touched' }, fitness: [{ id: 'F1', rule: 'no eval', kind: 'objective', forbid_import: { from: ['src/**'], pattern: 'eval\\(' } }] };
-  design('decide', 'd1', '--file', put('arch.json', contract), '--author', 'anthropic/opus#lead');
-  waiveCritic('d1');
-  design('gate', 'd1');
-  assert.equal(w.edit(target).code, 0, 'гейт пройден — правка файла проекта проходит');
-  // Проект уровня MEDIUM не одобряет план, объявивший HIGH; LOW-план, назвавший проект, тоже спрашивает движок.
-  w.plan('p.md', PLAN('HIGH', 'd1'));
-  r = w.edit(target);
-  assert.equal(r.code, 2);
-  assert.match(r.err, /проект уровня MEDIUM, а план объявил HIGH/);
-  w.plan('p.md', PLAN('LOW', 'nope'));
-  assert.equal(w.edit(target).code, 2, 'названный, но неизвестный движку проект');
-  w.plan('p.md', PLAN('MEDIUM', 'd1'));
-  // Чужой одобренный проект не разрешает правку вне своих файлов.
-  r = w.edit(join(w.root, 'web', 'src', 'b.ts'));
-  assert.equal(r.code, 2);
-  assert.match(r.err, /outside this design's files/);
-  // Каталог планов и файлы вне paths гейт не касаются.
-  assert.equal(w.edit(join(w.root, 'README.md')).code, 0);
-});
-
-scenario('arch_gate выключен — прежнее поведение, строка arch_impact не требуется', (w) => {
-  w.plan('p.md', GOOD);
+scenario('план не читается — сбой хука работу не останавливает, и с arch_gate тоже', (w) => {
+  // «Текущий план», который нельзя прочитать: каталог с именем плана.
+  mkdirSync(join(w.root, '.claude', 'plans', 'broken.md'));
+  assert.equal(w.edit(join(w.root, 'src', 'a.js')).code, 0);
+  w.writeProject({ plans_dir: '.claude/plans', paths: ['src/'], arch_gate: true });
   assert.equal(w.edit(join(w.root, 'src', 'a.js')).code, 0);
 });
 
-scenario('план не читается: с включённым гейтом — отказ, с выключенным — прежний проход', (w) => {
-  // «Текущий план», который нельзя прочитать: каталог с именем плана.
-  mkdirSync(join(w.root, '.claude', 'plans', 'broken.md'));
-  assert.equal(w.edit(join(w.root, 'src', 'a.js')).code, 0, 'гейт выключен: сбой хука работу не останавливает');
-  w.writeProject({ plans_dir: '.claude/plans', paths: ['src/'], arch_gate: true });
-  const r = w.edit(join(w.root, 'src', 'a.js'));
-  assert.equal(r.code, 2);
-  assert.match(r.err, /не читается/);
-});
-
-scenario('реестр проекта не разбирается: включённый гейт — отказ, гейт без arch_gate — прежний проход', (w) => {
+scenario('реестр проекта не разбирается или его нет — настройки нет, проход', (w) => {
   w.plan('p.md', GOOD);
   const file = join(w.base, 'registry', 'demo', 'project.json');
-  writeFileSync(file, '{"id": "demo", "plan_gate": {"paths": ["src/"], ');
-  assert.equal(w.edit(join(w.root, 'src', 'a.js')).code, 0, 'по тексту видно, что архитектурного гейта нет');
   writeFileSync(file, '{"id": "demo", "plan_gate": {"paths": ["src/"], "arch_gate": true, ');
-  const r = w.edit(join(w.root, 'src', 'a.js'));
-  assert.equal(r.code, 2);
-  assert.match(r.err, /не разбирается/);
-  assert.equal(w.edit(join(w.base, 'outside.js')).code, 0, 'вне кода проекта — проход');
+  assert.equal(w.edit(join(w.root, 'src', 'a.js')).code, 0);
   rmSync(file);
-  assert.equal(w.edit(join(w.root, 'src', 'a.js')).code, 0, 'нет файла реестра — нет настройки');
+  assert.equal(w.edit(join(w.root, 'src', 'a.js')).code, 0);
 });
 
 // ── L0 без плана: объявление `echo 'L0: …'` после последнего сообщения владельца + маленькая правка ──

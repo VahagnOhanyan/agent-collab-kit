@@ -4,48 +4,15 @@
 // Текущий план — последний файл `plans_dir/*.md`, упомянутый в транскрипте этой сессии (каталог планов
 // общий у параллельных сессий), иначе самый свежий. Правки в самом каталоге планов не проверяются.
 //
-// Архитектурный гейт — тем же ключом реестра: `plan_gate.arch_gate: true`. Тогда план обязан назвать
-// `arch_impact:`, а при MEDIUM/HIGH — ещё `design: <id>`, и правка кода проходит только пока движок
-// (architecture/arch-design.mjs, предикат eligibility) подтверждает: архитектура прошла гейт, улики
-// действительны, путь входит в файлы этого проекта. Одобрение читается у движка, а не из плана: строка
-// плана лишь называет, чей это проект. Гейт включён, а состояние не читается — отказ, не проход.
-// Граница: хук видит правки инструментами записи; запись через оболочку ловят `design slice-check`
-// и `design complete` (изменённые файлы), а не он.
+// Архитектурный гейт (`plan_gate.arch_gate`) снят вместе с движком проектирования 16.11.2026: ключ в реестре
+// ничего не включает; порядок проектирования — скилл `development`, проверка — тестами и ревью.
 //
 // Это ведущая сессия, а не граница безопасности: нет collab, нет проекта, нет настройки — null (проход).
-import { spawnSync } from 'node:child_process';
 import { readdirSync, readFileSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { fileURLToPath } from 'node:url';
 import { IS_WINDOWS, collabProject, expandUser, isInside, realpathLoose, relativeSlashed } from './paths.mjs';
 
 const UX_IMPACT_LINE = /^[\s>*`|-]*ux_impact:\s*[*`]*\s*(NONE|LOW|MEDIUM|HIGH)\b/m;
-const ARCH_IMPACT_LINE = /^[\s>*`|-]*arch_impact:\s*[*`]*\s*(LOW|MEDIUM|HIGH)\b/m;
-const DESIGN_LINE = /^[\s>*`|-]*design:\s*[*`]*\s*([A-Za-z0-9][A-Za-z0-9._-]{0,63})/m;
-const ARCH_CLI = path.join(path.dirname(fileURLToPath(import.meta.url)), '..', '..', 'architecture', 'arch.mjs');
-
-const IMPACT_RANK = { LOW: 0, MEDIUM: 1, HIGH: 2 };
-
-// Что движок говорит о проекте архитектуры и этих путях: null — реализация допущена, иначе причина отказа.
-// Уровень проекта у движка должен быть не ниже заявленного в плане: проект поменьше не одобряет задачу побольше.
-function designProblem(id, codeRoot, files, planImpact) {
-  let r;
-  try {
-    r = spawnSync(process.execPath, [ARCH_CLI, 'design', 'eligible', id, ...files, '--json'], { cwd: codeRoot, encoding: 'utf8', timeout: 10_000, stdio: ['ignore', 'pipe', 'pipe'] });
-  } catch (error) {
-    return `движок не запустился (${error.message})`;
-  }
-  try {
-    const answer = JSON.parse(r.stdout);
-    if (r.status === 0 && answer?.ok === true && answer.impact in IMPACT_RANK) {
-      return IMPACT_RANK[answer.impact] >= IMPACT_RANK[planImpact] ? null : `это проект уровня ${answer.impact}, а план объявил ${planImpact}`;
-    }
-    if (r.status === 65 && typeof answer?.reason === 'string') return answer.reason;
-  } catch {
-    // не ответ движка — ниже
-  }
-  return `состояние проекта не читается (${(r.stderr || r.error?.message || `код ${r.status}`).trim().slice(0, 200)})`;
-}
 
 function planGateConfig(info, home) {
   const { projectId, registryDir, codeRoot } = info;
@@ -57,11 +24,8 @@ function planGateConfig(info, home) {
     raw = readFileSync(file, 'utf8');
     gate = JSON.parse(raw).plan_gate;
   } catch (error) {
-    // Нет файла — нет настройки, как и раньше. Файл есть, но не читается или не разбирается: если по его тексту
-    // нельзя доказать, что архитектурный гейт выключен, — это сбой включённого гейта, а не его отсутствие.
-    if (error?.code === 'ENOENT') return null;
-    if (raw !== null && !/"arch_gate"\s*:\s*true/.test(raw)) return null;
-    return { broken: `реестр проекта ${file} не ${raw === null ? 'читается' : 'разбирается'} (${error?.code || error?.message || error})`, codeRoot: realpathLoose(codeRoot) };
+    // Нет файла или он не читается — нет настройки: это порядок ведущей, а не граница безопасности.
+    return null;
   }
   if (!gate || typeof gate !== 'object' || typeof gate.plans_dir !== 'string' || !Array.isArray(gate.paths)) return null;
   let plansDir = expandUser(gate.plans_dir, home);
@@ -72,7 +36,6 @@ function planGateConfig(info, home) {
     // Как агент мог написать путь в транскрипте: как настроено или уже разрешённый.
     plansSpellings: [...new Set([path.normalize(plansDir), realpathLoose(plansDir)])],
     paths: gate.paths.filter((p) => typeof p === 'string' && p),
-    archGate: gate.arch_gate === true,
     l0Exclude: Array.isArray(gate.l0_exclude) ? gate.l0_exclude.filter((p) => typeof p === 'string' && p) : [],
   };
 }
@@ -199,10 +162,6 @@ export function planProblem(targets, cwd, transcriptPath, home, options = {}) {
   const info = collabProject(cwd, home);
   const gate = info ? planGateConfig(info, home) : null;
   if (!gate) return null;
-  if (gate.broken) {
-    const inside = targets.map((t) => realpathLoose(path.isAbsolute(t) ? t : path.join(cwd, t))).find((p) => isInside(gate.codeRoot, p));
-    return inside ? `правка ${relativeSlashed(gate.codeRoot, inside)}: ${gate.broken}; архитектурный гейт может быть включён, без настройки правка не проходит. Почини файл реестра.` : null;
-  }
   const gated = [];
   for (const target of targets) {
     const resolved = realpathLoose(path.isAbsolute(target) ? target : path.join(cwd, target));
@@ -213,50 +172,17 @@ export function planProblem(targets, cwd, transcriptPath, home, options = {}) {
   }
   if (gated.length === 0) return null;
   if (options.l0 === true && !gated.some((rel) => underAny(rel, gate.l0Exclude))) return null;
-  let name;
-  try {
-    name = currentPlan(gate.plansDir, transcriptPath, gate.plansSpellings);
-  } catch (error) {
-    // С включённым архитектурным гейтом сбой выбора плана — отказ: обёртка хука приняла бы исключение за проход.
-    if (gate.archGate) return `правка ${gated[0]} — код проекта, а текущий план в ${gate.plansDir} определить не удалось (${error.code || error.message}); архитектурный гейт включён, без плана правка не проходит.`;
-    throw error;
-  }
+  const name = currentPlan(gate.plansDir, transcriptPath, gate.plansSpellings);
   if (!name) {
-    return `правка ${gated[0]} — код проекта, а в ${gate.plansDir} нет плана. Запиши план (со строками «Маршрут:» и «ux_impact:»${gate.archGate ? ', «arch_impact:»' : ''}) до первой правки.`;
+    return `правка ${gated[0]} — код проекта, а в ${gate.plansDir} нет плана. Запиши план (со строками «Маршрут:» и «ux_impact:») до первой правки.`;
   }
-  let text;
-  try {
-    text = readFileSync(path.join(gate.plansDir, name), 'utf8');
-  } catch (error) {
-    // С включённым архитектурным гейтом нечитаемый план — отказ: обёртка хука приняла бы исключение за проход.
-    if (gate.archGate) return `правка ${gated[0]} — код проекта, а текущий план ${name} не читается (${error.code || error.message}); архитектурный гейт включён, без плана правка не проходит.`;
-    throw error;
-  }
-  const impact = text.match(ARCH_IMPACT_LINE)?.[1];
+  const text = readFileSync(path.join(gate.plansDir, name), 'utf8');
   const missing = [
     ['«Маршрут:»', text.includes('Маршрут:')],
     ['«ux_impact:»', UX_IMPACT_LINE.test(text)],
-    ['«arch_impact:»', !gate.archGate || Boolean(impact)],
   ].filter(([, ok]) => !ok).map(([label]) => label);
   if (missing.length > 0) {
     return `правка ${gated[0]} — код проекта, а в текущем плане ${name} нет строк ${missing.join(' и ')}. Допиши их в план до первой правки — в файл, не в реплику.`;
-  }
-  if (!gate.archGate) return null;
-  const design = text.match(DESIGN_LINE)?.[1];
-  // LOW без названного проекта — обычный путь. Названный проект спрашивается всегда: он мог вырасти.
-  if (impact === 'LOW' && !design) return null;
-  if (!design) {
-    return `правка ${gated[0]} — код проекта, план ${name} объявил arch_impact ${impact}, а строки «design: <id>» в нём нет. Сначала архитектура: /architecture design (classify → … → gate), затем id проекта — строкой в план.`;
-  }
-  let problem;
-  try {
-    problem = designProblem(design, gate.codeRoot, gated, impact);
-  } catch (error) {
-    // Гейт включён, а спросить не удалось — это отказ, а не исключение, которое обёртка хука примет за проход.
-    problem = `проверка не выполнилась (${error.message})`;
-  }
-  if (problem) {
-    return `правка ${gated[0]} — код проекта, arch_impact ${impact}, а проект архитектуры «${design}» реализацию не допускает: ${problem}`;
   }
   return null;
 }

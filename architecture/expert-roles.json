@@ -1,0 +1,25 @@
+{
+  "//": "The experts of step 4 of the default order (skills/development/SKILL.md): each reads the plan page and the blind second shape from its side, once, in parallel, and returns findings only — importance, evidence, price. Called only when the task needs that side; tests always. architecture-skills/registry.json `roles` names which skills each one gets.",
+  "experts": {
+    "ux_specialist": {
+      "title": "UX specialist",
+      "summary": "Reads the requirements as the person who will use the result: flows, states, empty / loading / error, progress, cancel and retry, destructive actions, accessibility. Says what the architecture must make possible for that.",
+      "task": "Markdown: the user flows and states the design must support, what the user sees while something is slow, fails or is undone, and which design choices would make any of it impossible or awkward."
+    },
+    "security_specialist": {
+      "title": "security and data specialist",
+      "summary": "Reads the requirements for what can leak, be lost or be abused: credentials, privacy, user data, migrations, money, production.",
+      "task": "Markdown: the assets and trust boundaries involved, the ways data could be lost, leaked or corrupted, the checks the architecture must contain, and what must never be decided by an agent."
+    },
+    "test_strategist": {
+      "title": "test strategist",
+      "summary": "Reads the requirements as the one who must prove the result: what can be tested at which level, what is hard to test, which cases and negative controls are needed.",
+      "task": "Markdown: numbered test cases per requirement (level, input, expected result), the negative controls that must fail without the change, and the design choices that would make any of it untestable."
+    },
+    "platform_specialist": {
+      "title": "platform specialist",
+      "summary": "Reads the requirements as the owner of the platform underneath: the SDK, the runtime, performance, concurrency, build and release constraints.",
+      "task": "Markdown: the platform constraints and costs that bound the design (versions, threads, memory, build, release), the known traps, and which design choices the platform makes cheap or expensive."
+    }
+  }
+}

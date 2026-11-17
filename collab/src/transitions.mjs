@@ -114,9 +114,7 @@ const GUARDS = {
     if (ctx?.pendingApproval) {
       return `the owner has not answered approval ${ctx.pendingApproval} yet`
     }
-    // `architecture` is what the design protocol's engine says stands between this task and done
-    // (domain/architecture.mjs) — computed by the caller, because a guard reads no disk.
-    return uxGateProblem(task, ctx?.reviews || []) || ctx?.architecture || null
+    return uxGateProblem(task, ctx?.reviews || []) || null
   },
   [S.BLOCKED]: (task, ctx) => (ctx?.reason ? null : 'blocking a task requires a reason'),
   [S.APPROVED]: (task, ctx) => {

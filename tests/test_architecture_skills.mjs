@@ -10,7 +10,7 @@ import { registryProblems } from '../ui-review/skills-lib.mjs'
 const root = path.join(path.dirname(fileURLToPath(import.meta.url)), '..')
 const read = (p) => fs.readFileSync(path.join(root, p), 'utf8')
 const reg = JSON.parse(read('architecture-skills/registry.json'))
-const roles = JSON.parse(read('architecture/design-roles.json')).roles
+const experts = JSON.parse(read('architecture/expert-roles.json')).experts
 const overrides = read('skills/architecture/references/skills.md')
 
 test('registry passes the design-skills validator', () => {
@@ -43,10 +43,10 @@ test('skills whose upstream text writes files or starts agents are brief-only', 
 })
 
 test('the roles map is the default order: the lead, the blind second shape and the four experts; known domains; every domain has a skill', () => {
-  // The experts are the roles of design-roles.json that carry a task of their own for the default order (panel_output).
-  const experts = Object.keys(roles).filter((r) => roles[r].panel_output && r !== 'product_owner').sort()
-  assert.deepEqual(experts, ['platform_specialist', 'security_specialist', 'test_strategist', 'ux_specialist'])
-  assert.deepEqual(Object.keys(reg.roles).filter((r) => r !== '//').sort(), ['lead', 'second_shape', ...experts].sort())
+  const ids = Object.keys(experts).sort()
+  assert.deepEqual(ids, ['platform_specialist', 'security_specialist', 'test_strategist', 'ux_specialist'])
+  for (const id of ids) assert.ok(experts[id].title && experts[id].task, `${id}: a title and a task of its own`)
+  assert.deepEqual(Object.keys(reg.roles).filter((r) => r !== '//').sort(), ['lead', 'second_shape', ...ids].sort())
   const domains = new Set(Object.keys(reg.domains))
   for (const [role, m] of Object.entries(reg.roles)) {
     if (role === '//') continue
@@ -57,16 +57,15 @@ test('the roles map is the default order: the lead, the blind second shape and t
   assert.deepEqual(reg.roles.second_shape, reg.roles.lead)
 })
 
-test('the default order lives in the kit: the development skill and rule, installed everywhere, with the heavy protocol off by default', () => {
+test('the default order lives in the kit: the development skill and rule, installed everywhere; the design engine is gone', () => {
   const dev = read('skills/development/SKILL.md')
-  for (const needle of ['## Размер задачи', '## Полный порядок', 'Две формы, независимо', 'Эксперты читают обе формы', '## Оценка — восемь пунктов, порог 9', '## Код', '## Дефекты', '## Проверки', '## Ветки, документы, параллельные сессии', '## Решения и ADR', '## Тяжёлый протокол — не по умолчанию', 'Client–server seam']) assert.ok(dev.includes(needle), `skills/development: ${needle}`)
+  for (const needle of ['## Размер задачи', '## Полный порядок', 'Две формы, независимо', 'Эксперты читают обе формы', '## Оценка — восемь пунктов, порог 9', '## Код', '## Дефекты', '## Проверки', '## Ветки, документы, параллельные сессии', '## Решения и ADR', '## Движка проектирования нет', 'Client–server seam']) assert.ok(dev.includes(needle), `skills/development: ${needle}`)
   const inst = read('bin/agent-collab-kit-install')
   assert.ok((inst.match(/rules\/development\.md/g) || []).length >= 3, 'required, linked for Claude and indexed for Codex')
   assert.ok((inst.match(/skills\/development/g) || []).length >= 2, 'the skill is required and linked')
-  assert.match(read('rules/development.md'), /Тяжёлый протокол `\/architecture design` не применяется по умолчанию/)
-  assert.match(read('skills/orchestration/SKILL.md'), /Тяжёлый протокол `\/architecture design`[^]*не применяется по умолчанию/)
-  assert.match(read('skills/architecture/SKILL.md'), /ONLY when the owner asks for it by name/)
-  assert.match(read('skills/architecture/references/design.md'), /Not the default/)
+  assert.match(read('rules/development.md'), /Движка проектирования нет/)
+  assert.match(read('skills/development/SKILL.md'), /architecture\/expert-roles\.json/, 'step 4 names the experts\' file')
+  for (const file of ['architecture/arch-design.mjs', 'architecture/arch-feature.mjs', 'skills/architecture/references/design.md', 'skills/feature-lifecycle/SKILL.md']) assert.ok(!fs.existsSync(path.join(root, file)), `${file} is gone`)
 })
 
 test('the skills reference is general: the order, the seam, the idempotency correction; no project bindings', () => {
@@ -80,17 +79,18 @@ test('the owner-question rule and the analyst\'s mechanism rule are in the kit',
   for (const needle of ['## Решение, вынесенное владельцу', 'Вопрос — файлом, дословно', 'Цена — на каждой стороне', 'не «желательное»', 'Комментарий в коде объясняет «почему»']) assert.ok(rule.includes(needle), `rule: ${needle}`)
   const orch = read('skills/orchestration/SKILL.md')
   for (const needle of ['## Решение, вынесенное владельцу', '«Желательное» на пути сбоя — не технический выбор', 'Механизм — не требование']) assert.ok(orch.includes(needle), `skill: ${needle}`)
-  assert.match(roles.requirements_analyst.output, /mechanism .* is not a requirement/)
-  for (const r of ['system_architect', 'alternative_architect']) assert.match(roles[r].output, /price each option on the server, the client and the screen/)
 })
 
 test('every skill carries the digest recorded at the audited sync', () => {
   for (const s of reg.skills) assert.match(s.digest || '', /^[0-9a-f]{64}$/, s.id)
 })
 
-test('the overrides are linked from the design procedure and cover each known conflict', () => {
-  assert.match(read('skills/architecture/references/design.md'), /references\/skills\.md/)
-  for (const needle of ['GLOSSARY.md', 'pick a register by itself', 'No own fan-out', 'No test deletion', '409', 'client-version floor', 'One shared database schema', 'register\'s template wins', 'No documents of a skill\'s own', 'alternatives', 'testability', 'migration', 'risks']) {
+test('the overrides are linked from the development skill and cover each known conflict', () => {
+  assert.match(read('skills/development/SKILL.md'), /references\/skills\.md/)
+  for (const needle of ['GLOSSARY.md', 'pick a register by itself', 'No own fan-out', 'No test deletion', '409', 'client-version floor', 'One shared database schema', 'register\'s template wins', 'No documents of a skill\'s own']) {
     assert.ok(overrides.includes(needle), `references/skills.md: ${needle}`)
   }
+  // The lines every plan page covers (they were the engine's contract fields): the development skill's page.
+  const dev = read('skills/development/SKILL.md')
+  for (const needle of ['**альтернативы**', '**риски**', '**тестируемость**', '**миграция**']) assert.ok(dev.includes(needle), `skills/development: ${needle}`)
 })

@@ -60,8 +60,6 @@ export const DEFAULT_CONFIG = Object.freeze({
   // `runners` are the only commands a use case's test can be: the use case names one and gives it arguments (a
   // test class, a file). The specification is written by an agent; what may be run to tick it is the owner's.
   spec: { dir: 'docs/spec', archive_dir: 'docs-archive', runners: {} },
-  // Where each feature's documentation package lives (arch-feature.mjs, skills/feature-lifecycle): docs/features/<id>/.
-  features: { dir: 'docs/features' },
   checks: {},
   default_checks: [],
   post_integrate_checks: [],
@@ -265,10 +263,6 @@ export function loadConfig(state) {
   for (const key of ['dir', 'archive_dir']) {
     const p = config.spec[key]
     if (typeof p !== 'string' || !p || p.startsWith('/') || p.split('/').some((part) => part === '..' || part === '.' || part === '')) fail(`config spec.${key} is a folder inside the repository, not ${JSON.stringify(p)}`, 64)
-  }
-  {
-    const p = config.features?.dir
-    if (typeof p !== 'string' || !p || p.startsWith('/') || p.split('/').some((part) => part === '..' || part === '.' || part === '')) fail(`config features.dir is a folder inside the repository, not ${JSON.stringify(p)}`, 64)
   }
   if (!isObject(config.spec.runners)) fail('config spec.runners is an object: name → { argv, cwd?, timeout_s?, require_output?, forbid_output? }', 64)
   for (const [name, def] of Object.entries(config.spec.runners)) {

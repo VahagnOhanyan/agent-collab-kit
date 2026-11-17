@@ -13,8 +13,7 @@ import { listProjects } from '../collab/src/projects.mjs'
 import { unadaptedVendors } from '../collab/src/vendors.mjs'
 import { readKitFiles } from './kit-files.mjs'
 import { applySetup, detectSetup, previewSetup, revertSetup } from './setup-wizard.mjs'
-import { applyDesignPanel, readDesignPanel, revertDesignPanel } from './design-panel.mjs'
-import { architectureView, designsView, eventsView, overviewView, rosterView, setupCheckView, specView, streamsView, tasksView, taskView, waitingView } from './views.mjs'
+import { architectureView, eventsView, overviewView, rosterView, setupCheckView, specView, streamsView, tasksView, taskView, waitingView } from './views.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
 const PUBLIC_ROOT = realpathSync(join(HERE, 'public'))
@@ -23,7 +22,7 @@ const MIME = { '.css': 'text/css; charset=utf-8', '.html': 'text/html; charset=u
 const SAFE_METHODS = new Set(['GET', 'HEAD'])
 // What the panel writes: the machine composition (the wizard), a backlog cleanup task, and the owner closing or
 // reopening tasks (collab/src/domain/owner.mjs). Every one only from a panel started at the owner's terminal.
-const WRITE_PATHS = new Set(['/api/setup/apply', '/api/setup/revert', '/api/backlog/cleanup', '/api/tasks/close', '/api/tasks/reopen', '/api/design-panel/apply', '/api/design-panel/revert'])
+const WRITE_PATHS = new Set(['/api/setup/apply', '/api/setup/revert', '/api/backlog/cleanup', '/api/tasks/close', '/api/tasks/reopen'])
 // Room for closing a few hundred tasks at once (an id is ~20 bytes) plus the reason; still a small, bounded read.
 const WRITE_BODY_MAX = 16384
 const APPLY_KEYS = new Set(['agents', 'lead', 'single_vendor', 'roles', 'confirmed', 'owner_language', 'expect'])
@@ -395,16 +394,6 @@ export async function startPanel({
           const created = await createCleanup(await writeApiFor(where), body, where)
           return sendJson(res, created.ok ? 200 : 409, created, { ...options, headers: authHeaders })
         }
-        // The design panel's machine settings: exactly the settings and the fingerprint of what the owner was shown.
-        if (url.pathname === '/api/design-panel/apply' || url.pathname === '/api/design-panel/revert') {
-          const applying = url.pathname === '/api/design-panel/apply'
-          const keys = applying ? ['settings', 'expect'] : ['expect']
-          if (Object.keys(body).some((key) => !keys.includes(key)) || typeof body.expect !== 'string' || (applying && (!body.settings || typeof body.settings !== 'object' || Array.isArray(body.settings)))) {
-            return fail(res, 400, 'INVALID_INPUT', applying ? 'settings (an object) and expect are each required, and nothing else' : 'Revert takes exactly expect', options)
-          }
-          const done = applying ? applyDesignPanel({ machineDir, settings: body.settings, expect: body.expect }) : revertDesignPanel({ machineDir, expect: body.expect })
-          return sendJson(res, done.ok ? 200 : 409, done, { ...options, headers: authHeaders })
-        }
         if (url.pathname === '/api/setup/revert') {
           if (Object.keys(body).some((key) => key !== 'expect') || typeof body.expect !== 'string') return fail(res, 400, 'INVALID_INPUT', 'Revert takes exactly expect', options)
           const undone = revertSetup({ expect: body.expect, machineDir, env: probeEnv })
@@ -525,19 +514,6 @@ export async function startPanel({
       // screen works for a project whose journal is not initialised, so it is answered before the journal is opened.
       if (url.pathname === '/api/architecture/spec') return sendJson(res, 200, specView(cwdOf(where), stream), { ...options, headers: authHeaders })
       if (url.pathname === '/api/architecture') return sendJson(res, 200, architectureView(cwdOf(where), stream), { ...options, headers: authHeaders })
-      // The design-first protocol: read through the engine's own view; the journal, when there is one, only for
-      // showing answers the engine has not read yet.
-      if (url.pathname === '/api/design') {
-        let journal = null
-        let journalProblem = null
-        try {
-          journal = await apiFor(where)
-        } catch (error) {
-          journalProblem = error.message
-        }
-        return sendJson(res, 200, await designsView(cwdOf(where), journal ? (task) => journal.listReviews({ task_id: task }) : null, { machineDir, journalProblem }), { ...options, headers: authHeaders })
-      }
-      if (url.pathname === '/api/design-panel') return sendJson(res, 200, { ...readDesignPanel({ machineDir, cwd: cwdOf(where) }), writable: allowWrite }, { ...options, headers: authHeaders })
       // The streams of the project: of its tasks and of its specifications. A project without a journal has the latter.
       if (url.pathname === '/api/streams') {
         let journal = null

@@ -183,6 +183,12 @@ test('architecture.json is installed by the owner only, and every command in it 
     assert.equal(ok.status, 0, ok.stdout + ok.stderr)
     assert.match(ok.stdout, /runs the commands in "checks" and "metrics"/)
     assert.deepEqual(JSON.parse(readFileSync(join(w.registryDir, 'my-app', 'architecture.json'), 'utf8')), good)
+    // The design engine was retired on 16.11.2026; a file installed with its `design` section still installs, as is.
+    const withDesign = { ...good, design: { panel: { threshold: 'off' } } }
+    const again = run(withDesign)
+    assert.equal(again.status, 0, again.stdout + again.stderr)
+    assert.deepEqual(JSON.parse(readFileSync(join(w.registryDir, 'my-app', 'architecture.json'), 'utf8')), withDesign)
+    assert.equal(run(good).status, 0)
     for (const [label, bad, why] of [
       ['a shell line instead of an argv', { ...good, checks: { unit: { argv: 'npm test' } } }, /not a shell line/],
       ['a check that is named and not defined', { ...good, default_checks: ['nope'] }, /does not define/],
@@ -192,11 +198,6 @@ test('architecture.json is installed by the owner only, and every command in it 
       ['a metric without a command', { ...good, metrics: [{ name: 'm' }] }, /metric "m"/],
       ['a switch written as a string', { ...good, review: { allow_same_vendor: 'false' } }, /"review\.allow_same_vendor" is true or false/],
       ['a limit that is not a number', { ...good, limits: { repair_cycles: 'forever' } }, /"limits\.repair_cycles" is a whole number/],
-      // The design-first protocol's settings ride in the same file, under the same rules.
-      ['a design setting that does not exist', { ...good, design: { review: { allow_same_vendor: true } } }, /"design\.review" is not a setting/],
-      ['a role override that removes a seat', { ...good, design: { roles: { architecture_critic: null } } }, /"design\.roles\.architecture_critic" is an object/],
-      ['a design module outside the repository', { ...good, design: { modules: { core: ['../core/**'] } } }, /"design\.modules\.core" is a list of globs inside the repository/],
-      ['a design check nobody defined', { ...good, design: { always_checks: ['nope'] } }, /"design\.always_checks" names the check "nope"/]
     ]) {
       const r = run(bad)
       assert.notEqual(r.status, 0, label)

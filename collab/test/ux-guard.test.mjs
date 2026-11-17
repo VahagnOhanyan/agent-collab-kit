@@ -124,3 +124,18 @@ test('ux_reviewer does not require running the app, and the built-in registry ha
   assert.deepEqual(builtin.roles.roles.ux_reviewer.requires, ['read_code', 'review_code'])
   assert.ok(createRegistry(builtin).find({ role: 'ux_reviewer' }).length >= 1)
 })
+
+// The design engine and its gate were retired on 16.11.2026: a task whose spec carries arch_impact (written while
+// the engine existed) is still accepted, and nothing stands between it and done any more.
+test('a task with arch_impact HIGH, from before the design engine was retired, is accepted and completes', async () => {
+  const sbx = uxSandbox()
+  const { claude } = apis(sbx)
+  try {
+    const task = await claimedTask(claude, { arch_impact: 'HIGH' })
+    assert.equal(task.spec.arch_impact, 'HIGH', 'the field is kept as written')
+    assert.equal((await claude.completeTask({ task_id: task.id, summary: 'done' })).status, 'completed')
+    assert.throws(() => normaliseSpec(CONFIG, { arch_impact: 'SEVERE' }), (e) => e.code === CODES.INVALID_INPUT, 'its shape is still checked')
+  } finally {
+    sbx.cleanup()
+  }
+})

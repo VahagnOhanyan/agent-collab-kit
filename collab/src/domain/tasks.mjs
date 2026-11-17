@@ -13,13 +13,12 @@
 // so the caller can go and talk to them instead of guessing.
 
 import { statSync } from 'node:fs'
-import { isAbsolute, join } from 'node:path'
+import { join } from 'node:path'
 import { CODES, CollabError } from '../errors.mjs'
 import { effectiveReviewRisk, resolveModel } from '../models.mjs'
 import { projectSettings, sharedInfraHits } from './project-settings.mjs'
 import { ACTION_KINDS, classifyAction } from '../policy.mjs'
 import { normaliseEvidence, normaliseSpec } from './spec.mjs'
-import { archGateProblem } from './architecture.mjs'
 import { LEASED_STATES, admitWork, assertMayHold, assertOwnerOrContributor } from './gate.mjs'
 import { TASK_STATUS, TERMINAL, allowedNext, assertTransition, lastGatingReview } from '../transitions.mjs'
 import { touchAgent } from './agents.mjs'
@@ -453,9 +452,7 @@ export function updateTask(ctx, { task_id, status = null, expected_version, note
       const reviews = status === TASK_STATUS.COMPLETED || backToWork ? reviewsOf(tx, task) : []
       // The spec being written in this same call counts: raising ux_impact and
       // completing in one update must not slip past the gate on the old spec.
-      // Lowering arch_impact in this same call changes nothing: the engine's record of the design decides.
-      const architecture = status === TASK_STATUS.COMPLETED ? archGateProblem({ ...task, spec: fields.spec }, ctx.roots?.codeRoot, undefined, treeOf(ctx, fields)) : null
-      assertTransition({ ...task, spec: fields.spec }, status, { reason, pendingApproval, admission, reviews, architecture })
+      assertTransition({ ...task, spec: fields.spec }, status, { reason, pendingApproval, admission, reviews })
       fields.status = status
       if (admission) Object.assign(fields, admission.fields)
       if (status === TASK_STATUS.BLOCKED) fields.blocked_reason = reason
@@ -475,14 +472,6 @@ export function updateTask(ctx, { task_id, status = null, expected_version, note
   })
 }
 
-// Where the task's work is: its registered worktree when it has one, else the project's checkout. The design
-// protocol's evidence is about a tree, and a task finished in one tree is not finished in another.
-function treeOf(ctx, task) {
-  const root = ctx.roots?.codeRoot
-  if (typeof task.worktree !== 'string' || !task.worktree) return root
-  return isAbsolute(task.worktree) ? task.worktree : root ? join(root, task.worktree) : task.worktree
-}
-
 export function completeTask(ctx, { task_id, summary = '', evidence = null, expected_version }) {
   const bundle = normaliseEvidence(evidence)
   return ctx.store.transact(async (tx) => {
@@ -492,7 +481,7 @@ export function completeTask(ctx, { task_id, summary = '', evidence = null, expe
     const approval = approvalFor(tx, task)
     const pendingApproval = approval && approval.status === 'pending' ? approval.id : null
 
-    assertTransition(task, TASK_STATUS.COMPLETED, { pendingApproval, reviews: reviewsOf(tx, task), architecture: archGateProblem(task, ctx.roots?.codeRoot, undefined, treeOf(ctx, task)) })
+    assertTransition(task, TASK_STATUS.COMPLETED, { pendingApproval, reviews: reviewsOf(tx, task) })
     const next = tx.put(
       'tasks',
       { ...task, status: TASK_STATUS.COMPLETED, lease: null, completion_summary: summary, evidence: bundle },

@@ -11,8 +11,6 @@ import tty from 'node:tty'
 import path from 'node:path'
 import * as arch from './arch-lib.mjs'
 import * as spec from './arch-spec.mjs'
-import * as design from './arch-design.mjs'
-import * as feature from './arch-feature.mjs'
 
 const HELP = `architecture pipeline — node arch.mjs <command>
 
@@ -53,39 +51,12 @@ const HELP = `architecture pipeline — node arch.mjs <command>
   sources archive                            OWNER, at a terminal: move obsolete and superseded documents to the archive
   sources unarchive                          OWNER, at a terminal: move the last archive run back
 
- one feature's documentation package and lifecycle (arch-feature.mjs, skills/feature-lifecycle) — no roadmap needed
-  feature new <id> --title <t> [--size light|full] [--arch-impact LOW|MEDIUM|HIGH] [--ux-impact NONE|LOW|MEDIUM|HIGH] [--paths a,b] [--stage <s> --reason <why>]
-  feature status [<id>] | check <id> [--for <stage>]   where each feature stands | the checks of a stage, pass/fail (exit 65 on a fail)
-  feature stage <id> <stage> [--reason <text>]  enter a stage (its checks and every earlier one must pass) or go back (reason required)
-  feature evidence <id>                      export what verified it (immutable, into the package, with its fingerprints)
-  feature synced <id>                        the documents were reconciled with the code: record both fingerprints
-  feature sync-check                         every done feature still matches its documents? (exit 65 if not; no packages: ok)
-  feature handoff <id> --session <slug>      a new handoff file for this session (never overwritten)
-  feature note <id> --text <t> | render <id> append to the history | rewrite README.md from the card
-
- design first, for ONE task (arch-design.mjs, skills/architecture/references/design.md) — no roadmap needed
-  design classify <id> --file <facts.json> [--task <journal id>]   compute the architectural impact (LOW | MEDIUM | HIGH)
-  design next <id> | status <id> | list      what to do now | the gate, criterion by criterion | every design here
-  design brief <id> --role <role>            the brief a seat is started with (what it is shown, what it hands back)
-  design record <id> --role <role> --file <f> --author <vendor>/<model>[#label]   a result the lead brings
-  design decide <id> --file <architecture.json> --author <…>      record the architecture contract
-  design critique <id>                       take the critic's verdict from the journal (or print the review request to make)
-  design gate <id>                           evaluate the architecture gate; passing it admits implementation
-  design slices <id> --file <slices.json>    cut the approved architecture into verifiable slices
-  design slice-check <id> <slice> --author <…>   compare the slice's change with the contract (drift); HIGH: plus the guardian's journal review
-  design amend <id> --file <architecture.json> --author <…> --reason <text>   the architecture must change: back to the critic
-  design complete <id>                       the whole change against the contract; QA; then done
-  design eligible <id> [<path>…]             may implementation go on (and touch these paths)? exit 0 / 65
-  design task-status --task <journal id>     the designs bound to a journal task and what keeps each from done
-  design lesson --file <lesson.json> | lessons [<path>…]   record a failure as a check or a question | read them
-  design init --config <architecture.json>   which settings (design, checks) this repository uses
-  design approve <id> | except <id> --criterion <c> --reason <text> | unblock <id>   OWNER, at a terminal
 `
 
 // Flags are declared: a switch never swallows the argument after it, a flag that takes a value must have one,
 // and a flag nobody knows is an error rather than something silently ignored.
 const SWITCHES = new Set(['json', 'deny', 'help', 'manual', 'list'])
-const VALUED = new Set(['title', 'size', 'paths', 'session', 'text', 'for', 'arch-impact', 'ux-impact', 'config', 'base', 'file', 'kind', 'mode', 'author', 'adopt', 'reason', 'min-tokens', 'threshold', 'tail', 'note', 'role', 'task', 'criterion', 'stage', 'objection', 'outcome', 'inputs'])
+const VALUED = new Set(['config', 'base', 'file', 'kind', 'mode', 'author', 'adopt', 'reason', 'min-tokens', 'threshold', 'tail', 'note'])
 function parse(argv) {
   const pos = []
   const flags = {}
@@ -173,105 +144,6 @@ function main() {
     fs.writeSync(1, `\n${what}\n${shown}\n\nType "${token}" to confirm: `)
     if (readTerminalLine() !== token) throw new arch.ArchError('not confirmed: what was typed does not match', 77)
     return true
-  }
-  // A feature's package lives in the repository; the pipeline, if there is one, only lends its ticks and config.
-  if (command === 'feature') {
-    const [sub, id, ...more] = pos
-    const ctx = feature.open(cwd)
-    const one = (n = 1) => {
-      if (pos.length !== n + 1) throw new arch.ArchError(`feature ${sub} takes ${n === 1 ? 'one feature id' : `${n} names`}`, 64)
-      return id
-    }
-    const author = flags.author === true ? undefined : flags.author
-    const gated = (result) => {
-      emit(result)
-      if (!result.ok) process.exitCode = 65
-    }
-    switch (sub) {
-      case 'new': one(); return emit(feature.create(ctx, id, { title: flags.title, size: flags.size, stage: flags.stage, paths: flags.paths, archImpact: flags['arch-impact'], uxImpact: flags['ux-impact'], author, reason: flags.reason }))
-      case 'status': if (pos.length > 2) throw new arch.ArchError('feature status [<id>]', 64); return emit(feature.status(ctx, id))
-      case 'check': one(); return gated(feature.check(ctx, id, { target: flags.for }))
-      case 'stage': one(2); return emit(feature.setStage(ctx, id, more[0], { reason: flags.reason, author }))
-      case 'evidence': one(); return emit(feature.exportEvidence(ctx, id, { author }))
-      case 'synced': one(); return emit(feature.reconcile(ctx, id, { author }))
-      case 'sync-check': if (pos.length !== 1) throw new arch.ArchError('feature sync-check takes no names', 64); return gated(feature.syncCheck(ctx))
-      case 'handoff': one(); return emit(feature.handoff(ctx, id, { session: flags.session, author }))
-      case 'note': one(); return emit(feature.note(ctx, id, { text: flags.text, author }))
-      case 'render': one(); return emit(feature.render(ctx, id))
-      default: throw new arch.ArchError('usage: feature new|status|check|stage|evidence|synced|sync-check|handoff|note|render — see `arch.mjs help`', 64)
-    }
-  }
-  // The design-first protocol of one task keeps its own state and needs no roadmap pipeline in the repository.
-  if (command === 'design') {
-    const [sub, id, ...more] = pos
-    const at = (name = id) => design.open(cwd, need(name, 'a design id'))
-    const file = () => path.resolve(need(flags.file, '--file'))
-    const ownerOf = (what, ctx, shown) => ownerGate(`${what}: design ${ctx.id} — ${ctx.state?.title || '?'}`, ctx.id, `  impact ${ctx.state?.impact} · stage ${ctx.state ? design.assess(ctx).stage : '—'}\n  contract ${ctx.state?.architecture ? `${ctx.state.architecture.file} (sha256 ${ctx.state.architecture.sha256.slice(0, 12)})` : '—'}\n${shown || ''}`)
-    switch (sub) {
-      case 'init': return emit(design.init(cwd, { configPath: flags.config === true ? undefined : flags.config, confirmOwner: (from, to) => ownerGate('Pointing the design protocol at another config', 'config', `  now  ${from}\n  new  ${to}\n  The config decides which checks run and who may review.`) }))
-      case 'list': return emit(design.list(cwd))
-      case 'classify': return emit(design.classify(at(), readFileJson(file()), { task: flags.task === true ? undefined : flags.task }))
-      case 'next': return emit(design.nextActions(design.refresh(at())))
-      case 'status': return emit(design.status(design.refresh(at())))
-      case 'brief': return emit(design.brief(at(), need(flags.role, '--role'), { stage: flags.stage === undefined ? null : flags.stage }))
-      case 'record': return emit(design.record(at(), need(flags.role, '--role'), file(), flags.author, { stage: flags.stage === undefined ? null : flags.stage, inputs: flags.inputs === undefined ? null : flags.inputs }))
-      case 'panel': return emit(design.panelPlan(at()))
-      case 'panel-approve': {
-        const ctx = at()
-        const plan = design.panelPlan(ctx)
-        const table = (plan.seats || []).map((x) => `  ${x.title} (${x.model || 'default'}) — ${x.why_here || '?'}${x.rule ? ` [${x.rule}]` : ''}`).join('\n')
-        const est = plan.estimate ? `\n  runs ${plan.estimate.seat_runs} + final review by ${plan.estimate.final_review.by}; about ${plan.estimate.minutes_in_parallel} min in parallel, ${plan.estimate.minutes_one_after_another} min one after another` : ''
-        return emit(design.panelApprove(ctx, { owner: ownerOf("Approval of the design panel's seats", ctx, `${table}${est}`) }))
-      }
-      case 'view': return emit(design.view(at()))
-      case 'synthesize': return emit(design.synthesize(at(), file(), flags.author))
-      case 'resolve': {
-        const ctx = at()
-        const objection = need(flags.objection, '--objection')
-        return emit(design.resolve(ctx, objection, flags.outcome, { owner: ownerOf(`Settling the dispute "${objection}" of the design panel`, ctx, `  outcome: ${flags.outcome}`) }))
-      }
-      case 'decide': return emit(design.decide(at(), file(), flags.author))
-      case 'amend': return emit(design.decide(at(), file(), flags.author, { amend: true, reason: flags.reason }))
-      case 'critique': return emit(design.critique(at()))
-      case 'gate': {
-        const r = design.gate(at())
-        if (!r.passed) process.exitCode = 65
-        return emit(r)
-      }
-      case 'slices': return emit(design.setSlices(at(), readFileJson(file())))
-      case 'slice-check': {
-        const r = design.sliceCheck(at(), need(more[0], 'a slice id'), flags.author)
-        if (!r.verified) process.exitCode = 65
-        return emit(r)
-      }
-      case 'complete': {
-        const r = design.complete(at())
-        if (!r.done) process.exitCode = 65
-        return emit(r)
-      }
-      case 'eligible': {
-        const r = design.eligibility(at(), more)
-        if (!r.ok) process.exitCode = 65
-        return emit(r)
-      }
-      case 'task-status': return emit(design.taskStatus(cwd, need(flags.task, '--task')))
-      case 'lesson': return emit(design.addLesson(design.open(cwd), readFileJson(file())))
-      case 'lessons': return emit(pos.length > 1 ? design.lessonsFor(design.open(cwd), pos.slice(1)) : design.readLessons(design.open(cwd)))
-      case 'approve': {
-        const ctx = at()
-        return emit(design.approve(ctx, { owner: ownerOf('Approval of the architecture', ctx) }))
-      }
-      case 'except': {
-        const ctx = at()
-        const criterion = need(flags.criterion, '--criterion')
-        return emit(design.except(ctx, criterion, flags.reason, { owner: ownerOf(`An exception to the gate criterion "${criterion}"`, ctx, `  reason: ${flags.reason}`) }))
-      }
-      case 'unblock': {
-        const ctx = at()
-        return emit(design.unblock(ctx, { owner: ownerOf('Unblocking (the limits start again)', ctx, `  blocked: ${ctx.state?.blocked?.reason || '—'}`) }))
-      }
-      default: throw new arch.ArchError(`unknown design command '${sub || ''}'\n\n${HELP}`, 64)
-    }
   }
   if (command === 'init') {
     const confirmOwner = (from, to) => ownerGate('Pointing the pipeline at another config', 'config', `  now  ${from}\n  new  ${to}\n  The config decides which checks run, who reviews and what needs your approval.`)
