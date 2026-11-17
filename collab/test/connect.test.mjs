@@ -105,6 +105,26 @@ test('connect writes the entry and the journal; the project is then found by its
   }
 })
 
+test('connect --no-journal writes the entry and no journal; the project is found; collab init adds the journal later', () => {
+  const w = world()
+  try {
+    const root = project(w.base, 'my-app')
+    const r = runCli(['connect', '--no-journal'], { cwd: root, options: human(w.registryDir) })
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    assert.match(r.stdout, /journal +not created \(--no-journal\)/)
+    assert.ok(existsSync(join(w.registryDir, 'my-app', 'project.json')), 'the entry is written')
+    assert.ok(!existsSync(join(root, '.collab')), 'no journal')
+    const found = JSON.parse(runCli(['project', '--json'], { cwd: root, options: { registryDir: w.registryDir } }).stdout)
+    assert.equal(found.projectId, 'my-app', 'plan-gate and scope-guard find the project by its entry')
+    assert.equal(found.initialized, false)
+    const init = runCli(['init'], { cwd: root, options: human(w.registryDir) })
+    assert.equal(init.status, 0, init.stdout + init.stderr)
+    assert.ok(existsSync(join(root, '.collab', 'journal.json')), 'the journal is added when the parallel mode is wanted')
+  } finally {
+    w.cleanup()
+  }
+})
+
 test('no Xcode project, no platform file; a taken id is refused and --id picks another', () => {
   const w = world()
   try {

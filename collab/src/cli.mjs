@@ -399,7 +399,9 @@ const STANDALONE = {
       `               (.git, .claude, .collab and .mcp.json are refused whatever this says)`,
       `  verifier     platform commands: ${proposal.apple ? 'apple (xcodebuild, xcrun simctl list, swift, …)' : 'none'}`,
       `  gate         ${proposal.gate || '— none found (scripts/preflight.sh); add "gate" to project.json later'}`,
-      `  journal      ${proposal.root}/.collab (created if missing)`,
+      flags['no-journal']
+        ? `  journal      not created (--no-journal): the ordinary mode needs only the entry; \`collab init\` adds it later`
+        : `  journal      ${proposal.root}/.collab (created if missing)`,
       ''
     )
     if (flags['dry-run']) {
@@ -427,8 +429,13 @@ const STANDALONE = {
       throw error
     }
     out(`${C.green}connected${C.off}  ${proposal.root} -> ${dir}`)
-    const journal = initJournal({ projectRoot: proposal.root })
-    out(journal.created ? `${C.green}initialized${C.off}  ${journal.stateDir}` : `journal      already initialized  ${journal.stateDir}`)
+    // The ordinary mode (one session per project) needs the entry — plan-gate and scope-guard read it — and no
+    // journal; the parallel mode adds one with `collab init` when it is wanted.
+    if (flags['no-journal']) out('journal      not created (--no-journal) — `collab init` when the parallel mode is wanted')
+    else {
+      const journal = initJournal({ projectRoot: proposal.root })
+      out(journal.created ? `${C.green}initialized${C.off}  ${journal.stateDir}` : `journal      already initialized  ${journal.stateDir}`)
+    }
     out('Restart open Claude/Codex sessions of this project so they pick up the new configuration.')
   },
 
@@ -1418,7 +1425,7 @@ const COMMANDS = {
     out(
       `${C.bold}collab${C.off} — shared state for the agents working on this project`,
       '',
-      '  connect [--id <id>] [--dry-run]  put this project under the kit: registry entry (write scope, gate, platform) + journal; owner only',
+      '  connect [--id <id>] [--no-journal] [--dry-run]  put this project under the kit: registry entry (write scope, gate, platform) + journal (none with --no-journal); owner only',
       '  disconnect [--dry-run]  take this project off the registry; its journal stays; owner only',
       '  notes install <skill> <draft-file> [--project <id>] [--dry-run]  put a drafted project note for a skill (verify, ui-shot, device-run, db-migration, api-change, architecture) or a settings file (ui-review.json, architecture.json) into the registry; shows what changes; owner only',
       '  init                   create the journal (.collab/) for this project; nothing else creates it',
