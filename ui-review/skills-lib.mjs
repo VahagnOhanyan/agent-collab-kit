@@ -369,6 +369,7 @@ export function domainsForScreen(screen) {
 export function select(reg, { domains = [], stage = 'implement', budget = DEFAULT_BUDGET_BYTES, sizeOf = null } = {}) {
   // Baseline domains a registry does not declare are skipped; a domain the caller asks for must exist.
   const want = [...new Set([...BASELINE_DOMAINS.filter((d) => d in reg.domains), ...domains])]
+  if (!STAGES.includes(stage)) throw new CliError(`unknown stage ${stage} (known: ${STAGES.join(', ')})`, 64)
   const unknown = want.filter((d) => !(d in reg.domains))
   if (unknown.length) throw new CliError(`unknown domain(s): ${unknown.join(', ')} (known: ${Object.keys(reg.domains).join(', ')})`, 64)
   const chosen = []

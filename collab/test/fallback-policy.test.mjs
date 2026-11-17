@@ -4,7 +4,7 @@
 // did, left on 16.11.2026), so the rule is held here on a fixture model.
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { stoppedFallback } from '../src/domain/delegations.mjs'
+import { addDelegation, stoppedFallback } from '../src/domain/delegations.mjs'
 import { loadConfigFrom, validateRegistry } from '../src/registry.mjs'
 import { apis, sandbox } from './helpers.mjs'
 
@@ -34,6 +34,18 @@ test('a fall-back from a "stop" model is refused, from any other it is not', () 
   assert.equal(stoppedFallback(config, 'fixture-preview'), 'fixture-preview')
   assert.equal(stoppedFallback(config, 'terra'), null)
   assert.equal(stoppedFallback(config, null), null)
+})
+
+test('the journal refuses a delegation recorded as a fall-back from a "stop" model, before anything is written', () => {
+  const config = structuredClone(loadConfigFrom())
+  config.models.vendors.fixture = structuredClone(VENDOR)
+  config.models.models.push(structuredClone(PREVIEW))
+  // A store that fails on any use: the refusal must come first.
+  const tx = new Proxy({}, { get: () => { throw new Error('the store was touched') } })
+  assert.throws(
+    () => addDelegation({ config, agentId: 'claude', tx }, { task_id: 't1', to: 'implementer', model: 'terra', purpose: 'Bounded implementation after the pinned route failed.', fallback_from: 'fixture-preview' }),
+    (e) => e.code === 'INVALID_INPUT' && /fallback_policy "stop"/.test(e.message)
+  )
 })
 
 // The model registry is machine-level (a copy in a config directory is ignored), so the journal is shown here on the

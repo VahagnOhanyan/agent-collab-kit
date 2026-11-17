@@ -116,6 +116,8 @@ test('selection keeps to the budget instead of truncating, names the skill to ac
   const impl = vs.select(reg, { domains: ['maps'], stage: 'implement' })
   assert.ok(impl.items.some((i) => i.id === 'maps' && i.files[0] === 'SKILL.md'))
   assert.ok(!vs.select(reg, { domains: ['maps'], stage: 'review' }).items.some((i) => i.id === 'maps'), 'an implement-only skill is not in a review brief')
+  // A stage the registry does not know — the tournament one, retired on 16.11.2026, among them — is refused, not an empty list.
+  assert.throws(() => vs.select(reg, { domains: ['maps'], stage: 'tournament' }), (e) => e.code === 64 && /unknown stage tournament/.test(e.message))
 })
 
 test('domainsForScreen reads the inventory words; foldable devices add foldables', async () => {
@@ -434,6 +436,7 @@ test('skills-cli works with no studio module beside it: list, select, install --
   assert.ok(!fs.existsSync(path.join(root, 'home', '.claude', 'skills', 'glass')), '--dry-run writes nothing')
   assert.equal(run('frobnicate').status, 64)
   assert.equal(run('select', '--domains').status, 64)
+  assert.equal(run('select', '--domains', 'maps', '--stage', 'tournament').status, 64)
   // The studio and its CLI left the kit (16.11.2026): skills-cli.mjs and model.mjs are the only CLIs of the registries.
   assert.ok(!fs.existsSync(path.join(here, '..', 'ui-review', 'vd.mjs')))
 })
