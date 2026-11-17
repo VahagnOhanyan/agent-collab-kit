@@ -251,7 +251,7 @@ test('Claude settings: plan-gate, claim-guard, stash-guard, push-gate, post-edit
   // stop-check (kit-slim stage 7): a snapshot when the person writes, the check when the turn stops; theirs stay.
   const stop = lib.claudeHookCommand(node, cur, 'stop-check')
   assert.deepEqual(once.hooks.Stop, [{ hooks: [theirs] }, { hooks: [{ type: 'command', command: stop, timeout: 45 }] }])
-  assert.deepEqual(once.hooks.UserPromptSubmit, [{ hooks: [{ type: 'command', command: stop, timeout: 15 }] }])
+  assert.deepEqual(once.hooks.UserPromptSubmit, [{ hooks: [{ type: 'command', command: stop, timeout: 25 }] }])
   assert.deepEqual(once.hooks.PreToolUse, [
     { matcher: 'Bash', hooks: [theirs] },
     { matcher: 'Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: gate, timeout: 15 }] },

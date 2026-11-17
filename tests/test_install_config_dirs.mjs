@@ -61,7 +61,7 @@ test('installs into every config directory and registers each one separately', (
     const stop = lib.claudeHookCommand(NODE, cur, 'stop-check')
     assert.deepEqual(settings.hooks.Stop, [{ hooks: [{ type: 'command', command: stop, timeout: 45 }] }], dir)
     assert.deepEqual(settings.hooks.SessionStart, [{ hooks: [{ type: 'command', command: lib.claudeHookCommand(NODE, cur, 'session-start'), timeout: 15 }] }], dir)
-    assert.deepEqual(settings.hooks.UserPromptSubmit, [{ hooks: [{ type: 'command', command: stop, timeout: 15 }] }], dir)
+    assert.deepEqual(settings.hooks.UserPromptSubmit, [{ hooks: [{ type: 'command', command: stop, timeout: 25 }] }], dir)
   }
   const settingsBefore = readFileSync(join(second, 'settings.json'))
 

@@ -45,13 +45,13 @@ function world({ quick = { argv: [process.execPath, 'check.js'], timeout_s: 30 }
   writeFileSync(payload, JSON.stringify({ projectId: 'demo', registryDir: registry, codeRoot: root }));
   writeFileSync(join(binDir, 'collab'), `process.stdout.write(require('node:fs').readFileSync(${JSON.stringify(payload)}, 'utf8'))\n`);
   const env = { HOME: home, USERPROFILE: home, PATH: process.env.PATH ?? '' };
-  const hook = (event, session = 's1') => {
-    const proc = spawnSync(process.execPath, [LAUNCHER, 'stop-check'], { input: JSON.stringify({ hook_event_name: event, session_id: session, cwd: root, stop_hook_active: false }), env, encoding: 'utf8', timeout: 60_000 });
+  const hook = (event, session = 's1', { active = false } = {}) => {
+    const proc = spawnSync(process.execPath, [LAUNCHER, 'stop-check'], { input: JSON.stringify({ hook_event_name: event, session_id: session, cwd: root, stop_hook_active: active }), env, encoding: 'utf8', timeout: 60_000 });
     const text = proc.stdout.trim();
     return { code: proc.status, err: proc.stderr, out: text ? JSON.parse(text) : null };
   };
   const write = (rel, text) => writeFileSync(join(root, rel), text);
-  return { base, root, git, writeProject, hook, write, turn: (session) => hook('UserPromptSubmit', session), stop: (session) => hook('Stop', session), cleanup: () => rmSync(base, { recursive: true, force: true }) };
+  return { base, root, git, writeProject, hook, write, turn: (session) => hook('UserPromptSubmit', session), stop: (session, opts) => hook('Stop', session, opts), cleanup: () => rmSync(base, { recursive: true, force: true }) };
 }
 
 function scenario(name, body) {
@@ -89,6 +89,17 @@ scenario('red after a change: back to work once; the same state does not block a
   assert.equal(w.stop().out.decision, 'block', 'the input changed: checked again');
   w.write('src/b.js', 'fixed\n');
   assert.equal(w.stop().out, null, 'green after the fix');
+});
+
+scenario('once the host continued the turn after our block (stop_hook_active), no second block — whatever the tree shows', (w) => {
+  w.turn();
+  w.write('src/b.js', 'BAD\n');
+  assert.equal(w.stop().out.decision, 'block');
+  w.write('src/b.js', 'BAD again, another state\n');
+  const continued = w.stop('s1', { active: true });
+  assert.equal(continued.out.decision, undefined);
+  assert.match(continued.out.systemMessage, /уже возвращался к работе/);
+  assert.equal(w.stop('s1', { active: false }).out.decision, 'block', 'without the flag the changed input is checked again');
 });
 
 scenario('deleting or renaming a file under the paths is a change of the turn', (w) => {

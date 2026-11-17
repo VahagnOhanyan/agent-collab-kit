@@ -15,7 +15,8 @@ import path from 'node:path';
 import { CapTimeout, cleanEnv, homeDir, relativeSlashed, runCapped } from './lib/paths.mjs';
 import { gitRoot, projectSettingStrict } from './lib/project.mjs';
 
-// Таймаут хоста в settings.json — 45 с; лаунчер ждёт stdin до 4 с, поиск проекта — до 5 с на ключ.
+// Таймаут хоста в settings.json — 45 с на Stop и 25 с на UserPromptSubmit; лаунчер ждёт stdin до 4 с, поиск проекта —
+// до 5 с на ключ, git — до 5 с на вызов.
 const CHECK_CAP_MS = 30_000;
 const BUDGET_MS = 38_000;
 const NEW_LINES_SHOWN = 30;
@@ -124,6 +125,12 @@ export async function main({ stdinText, env, cwd: hostCwd, stdout }) {
 
   // Вход проверки — состояние дерева под paths. Тот же вход уже вернул к работе — второй раз не возвращает.
   const input = sha(JSON.stringify(Object.entries(now).filter(([k]) => underAny(k, paths)).sort()));
+  // Хост уже продолжил ход после нашего возврата (stop_hook_active): второй возврат не ставится, что бы ни
+  // показало дерево, — первая защита от круга; вторая — тот же вход, ниже.
+  if (event.stop_hook_active === true && mine.blocked) {
+    stdout(`${JSON.stringify({ systemMessage: 'stop-check: этот ход уже возвращался к работе по быстрой проверке — второй раз не возвращаю.' })}\n`);
+    return 0;
+  }
   if (mine.blocked === input) {
     stdout(`${JSON.stringify({ systemMessage: 'stop-check: быстрая проверка уже была красной на этом же состоянии — второй раз не возвращаю к работе.' })}\n`);
     return 0;
