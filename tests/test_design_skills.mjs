@@ -1,5 +1,5 @@
 // Design skills — registry, pinned sync, task-aware selection, the brief package, native installs and the
-// registries' CLI (skills-cli.mjs). The tournament's use of the package: test_design_skills_tournament.mjs.
+// registries' CLI (skills-cli.mjs).
 // Run: node --test tests/test_design_skills.mjs
 //
 // Hermetic: registries, sources, caches and install targets live in temp dirs (VD_SKILLS_* env); the one
@@ -110,12 +110,12 @@ test('selection: baseline always, specialised only for their domains, a supersed
   assert.throws(() => vs.select(reg, { domains: ['nope'] }), /unknown domain/)
 })
 
-test('selection keeps to the budget instead of truncating, and outside a tournament names the skill to activate', async () => {
+test('selection keeps to the budget instead of truncating, names the skill to activate, and keeps to the stage', async () => {
   const { reg, vs } = await world()
   assert.throws(() => vs.select(reg, { domains: ['liquid-glass'], budget: 100 }), /over the 0 KB budget|over the .* budget/)
   const impl = vs.select(reg, { domains: ['maps'], stage: 'implement' })
   assert.ok(impl.items.some((i) => i.id === 'maps' && i.files[0] === 'SKILL.md'))
-  assert.ok(!vs.select(reg, { domains: ['maps'] }).items.some((i) => i.id === 'maps'), 'an implement-only skill is not in a tournament brief')
+  assert.ok(!vs.select(reg, { domains: ['maps'], stage: 'review' }).items.some((i) => i.id === 'maps'), 'an implement-only skill is not in a review brief')
 })
 
 test('domainsForScreen reads the inventory words; foldable devices add foldables', async () => {
@@ -123,38 +123,6 @@ test('domainsForScreen reads the inventory words; foldable devices add foldables
   const d = vs.domainsForScreen({ name: 'Trip map', dependencies: ['mapbox', 'photos'], components: ['ContextSheet'], devices: ['iPhone Duo'], states: [{ description: 'drag the sheet' }] })
   for (const x of ['maps', 'photography', 'sheets', 'gestures', 'foldables']) assert.ok(d.includes(x), x)
   assert.ok(!d.includes('motion'))
-})
-
-// ---------- brief package ----------
-
-test('the brief package: INDEX with precedence, files, licence notices and what was left out; a missing cache is refused', async () => {
-  const { reg, vs, root } = await world()
-  const sel = vs.select(reg, { domains: ['liquid-glass'] })
-  const dest = path.join(root, 'brief', 'skills')
-  const m = vs.buildPackage(reg, sel, dest)
-  const idx = fs.readFileSync(path.join(dest, 'INDEX.md'), 'utf8')
-  assert.match(idx, /\*\*Precedence:\*\* The project wins\./)
-  assert.match(idx, /skills\/glass\/references\/chrome\.md/)
-  assert.match(idx, /Required Notice: Copyright \(c\) 2025 someone/)
-  assert.match(idx, /swift\/references\/glass\.md — covered by glass/)
-  assert.ok(fs.existsSync(path.join(dest, 'glass', 'NOTICE.design-skills')))
-  assert.ok(!fs.existsSync(path.join(dest, 'swift', 'references', 'glass.md')))
-  assert.deepEqual(m.skills.map((s) => s.id), ['swift', 'glass'])
-  fs.rmSync(vs.cacheDir(reg.skills[1]), { recursive: true })
-  assert.throws(() => vs.buildPackage(reg, sel, dest), /cached copy missing/)
-})
-
-test('the index names files a packaged SKILL.md points at but the package left out, so no agent goes looking for them', async () => {
-  const { reg, vs, root } = await world()
-  const sw = reg.skills.find((s) => s.id === 'swift')
-  // A new audited version of the source mentions files the package leaves out (the cache is re-synced, not edited).
-  fs.appendFileSync(path.join(sw.source.adopted_from, 'SKILL.md'), 'Read the full rulebook: [layout](references/layout.md) and `references/glass.md`.\n')
-  sw.digest = vs.digestOf(sw.source.adopted_from, vs.selectFiles(sw.source.adopted_from, sw.include, sw.exclude))
-  vs.syncSkill(sw)
-  const m = vs.mentionedButAbsent(vs.cacheDir(sw), ['SKILL.md'])
-  assert.deepEqual(m, ['references/glass.md', 'references/layout.md'])
-  vs.buildPackage(reg, vs.select(reg, { domains: ['sheets'] }), path.join(root, 'pkg'))
-  assert.match(fs.readFileSync(path.join(root, 'pkg', 'INDEX.md'), 'utf8'), /not in this package \(left out for this task — do not look for them\): `references\/glass\.md`/)
 })
 
 // ---------- native install ----------
@@ -306,10 +274,10 @@ test('an adopted source that is a symlink out of the skills directory is refused
   }
 })
 
-test('a tournament package carries the adaptation guidance again (owner, 26.10.2026), implementation too', async () => {
+test('an implementation brief carries the adaptation guidance (owner, 26.10.2026)', async () => {
   const vs = await lib(tmp())
   const reg = vs.loadRegistry(path.join(here, '..', 'design-skills', 'registry.json'))
-  const t = vs.select(reg, { domains: ['foldables', 'maps'], stage: 'tournament' })
+  const t = vs.select(reg, { domains: ['foldables', 'maps'], stage: 'implement' })
   assert.ok(t.domains.includes('adaptive') && t.domains.includes('foldables'), t.domains.join(','))
   for (const id of ['adaptive-ui', 'swiftui-iphone-duo', 'iphone-duo-adaptive-layout']) assert.ok(t.items.some((i) => i.id === id), id)
   const impl = vs.select(reg, { domains: ['foldables'], stage: 'implement' })
@@ -332,8 +300,8 @@ test('travel design intelligence is in the kit registry for every vendor and is 
   const reg = vs.loadRegistry(path.join(here, '..', 'design-skills', 'registry.json'))
   const s = reg.skills.find((x) => x.id === 'travel-design-intelligence')
   assert.deepEqual([s.source.kind, s.domains, s.providers], ['kit', ['travel'], { claude: 'native', codex: 'native', gemini: 'native' }])
-  assert.ok(vs.select(reg, { domains: ['travel', 'maps'], stage: 'tournament' }).items.some((i) => i.id === 'travel-design-intelligence'))
-  assert.ok(!vs.select(reg, { domains: ['maps'], stage: 'tournament' }).items.some((i) => i.id === 'travel-design-intelligence'))
+  assert.ok(vs.select(reg, { domains: ['travel', 'maps'], stage: 'implement' }).items.some((i) => i.id === 'travel-design-intelligence'))
+  assert.ok(!vs.select(reg, { domains: ['maps'], stage: 'implement' }).items.some((i) => i.id === 'travel-design-intelligence'))
   assert.match(fs.readFileSync(path.join(here, '..', 'skills', 'travel-design-intelligence', 'SKILL.md'), 'utf8'), /Travel Editorial[\s\S]*Cinematic Journey[\s\S]*Modern Explorer/)
 })
 
@@ -446,7 +414,7 @@ test('an Xcode cache is stale for status and install once that Xcode changes bui
 
 test('skills-cli works with no studio module beside it: list, select, install --dry-run, usage', async () => {
   const { root, regFile } = await world()
-  // Only the two registry files, away from vd-*.mjs: the registries must not need the tournament modules.
+  // Only the two registry files, alone in a directory: the registries need nothing else of ui-review.
   const alone = path.join(root, 'alone')
   for (const f of ['skills-lib.mjs', 'skills-cli.mjs']) write(path.join(alone, f), fs.readFileSync(path.join(here, '..', 'ui-review', f)))
   fs.mkdirSync(path.join(root, 'home', '.claude'), { recursive: true })
@@ -466,9 +434,8 @@ test('skills-cli works with no studio module beside it: list, select, install --
   assert.ok(!fs.existsSync(path.join(root, 'home', '.claude', 'skills', 'glass')), '--dry-run writes nothing')
   assert.equal(run('frobnicate').status, 64)
   assert.equal(run('select', '--domains').status, 64)
-  // The tournament CLI no longer answers `skills` and `model`: one command per action.
-  const vd = spawnSync(process.execPath, [path.join(here, '..', 'ui-review', 'vd.mjs'), 'skills', 'list'], { cwd: root, encoding: 'utf8', env })
-  assert.equal(vd.status, 64)
+  // The studio and its CLI left the kit (16.11.2026): skills-cli.mjs and model.mjs are the only CLIs of the registries.
+  assert.ok(!fs.existsSync(path.join(here, '..', 'ui-review', 'vd.mjs')))
 })
 
 test('model.mjs gives the registry id of a ref; an unknown ref and a missing registry are refused', () => {

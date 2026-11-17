@@ -25,7 +25,7 @@ export function skill(id, over = {}) {
     exclude: [],
     baseline: false,
     domains: [],
-    stages: ['tournament', 'implement'],
+    stages: ['implement', 'review'],
     brief: { always: [], by_domain: {} },
     providers: { claude: 'native', codex: 'native', gemini: 'native' },
     ...over

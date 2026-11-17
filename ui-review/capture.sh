@@ -28,7 +28,7 @@
 #                               launched. OUT.png may be omitted with --dry-run.
 #
 # Every capture also writes OUT.meta.json: device, udid, runtime, pixel size, appearance, launch env,
-# app version/build and binary mtime, timestamp — what Visual Design Studio stores with a screenshot.
+# app version/build and binary mtime, timestamp — stored beside the screenshot.
 #
 # Everything that changes the simulator runs under the machine lock (~/agent-collab-kit/rules/
 # apple-toolchain.md): the script re-runs itself through apple-lock unless it already holds it

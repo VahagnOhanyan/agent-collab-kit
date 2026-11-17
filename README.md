@@ -34,7 +34,6 @@ collab connect             # подключить проект; журнал (.c
 | `collab` | Журнал агентов: задачи, ревью, решения, одобрения владельца. MCP-сервер + CLI | `collab/`, `bin/collab`, модель угроз — `collab/SECURITY.md` |
 | `/codex-review` | Ручной запуск Codex на ждущие ревью из журнала | `skills/codex-review/` |
 | `/ui-review` | Скриншот экрана → варианты дизайна от Codex → **одобрение владельца** → реализация → сравнение | `skills/ui-review/`, скрипты `ui-review/` |
-| `/visual-design` | Visual Design Studio: опись экранов → снимки → независимый аудит (Codex, Gemini, Claude) → три концепции с картинкой Codex и HTML-прототипом → просмотрщик → **одобрение владельца через collab** (по отпечатку пикселей) → спецификация → реализация → сверка «было / макет / стало» с ограниченным числом попыток. Стадии и гейт держит `vd.mjs`, а не текст скилла | `skills/visual-design/`, `ui-review/vd.mjs`, `gemini.sh`, `gemini/agents/visual-critic.md`; подробно — `docs/visual-design.md` |
 | `/architecture` | Конвейер оздоровления архитектуры: аудит по уже существующим аудитам и решениям проекта → дорожная карта с зависимостями → по одному малому улучшению (план → ревью плана → worktree → проверки → ревью кода → ремонт → интеграция) → финальный аудит. Состояние, запуск проверок и ревьюера, привязку улик к коммиту и интеграцию держит `arch.mjs`, а не текст скилла; `run` — только по слову владельца | `skills/architecture/`, `architecture/arch.mjs`; подробно — `docs/architecture-pipeline.md`. Прогресс виден в панели `collab ui`, экран «Архитектура» (только чтение, перерисовывается после каждого записанного шага) |
 | `implementer` | Агент-исполнитель; писать может только в области, заданные владельцем | `agents/implementer.md`, хук `hooks/scope-guard.mjs` |
 | `verifier` | Агент-проверяющий, ничего не меняет | `agents/verifier.md`, хук `hooks/readonly-guard.mjs` |
@@ -186,11 +185,8 @@ collab ui --no-open --port 4870 [--project <id>]
 node --test collab/test/*.test.mjs ui/test/*.test.mjs          # журнал и панель
 node --test tests/test_*_guard.mjs tests/test_agent_hook_commands.mjs tests/test_context_watch.mjs tests/test_idle_watch.mjs   # хуки, ~40 с
 bash tests/test_ui_review_scripts.sh                             # capture.sh, codex.sh, compare.sh
-bash tests/test_ui_review_tournament.sh                          # gemini.sh, tournament.sh (уходят на этапе 4 kit-slim)
-node --test tests/test_visual_design.mjs                         # Visual Design Studio: стадии, гейт одобрения, resume
 node --test tests/test_architecture.mjs                          # конвейер оздоровления архитектуры: полный цикл в одноразовом репозитории, ~25 с
 tests/regress.sh                                                 # все node-тесты набора, кроме установщика и tests/test_ui_review_*.sh: свод счётчиков, провал при ошибке раннера или нуле выполненных
-node --test tests/test_visual_tournament.mjs                     # турнир: бриф, запечатывание, матрица ревью, раунды, гибрид, серия
 node --test tests/test_design_skills.mjs                         # дизайн-скиллы: реестр, закрепление, выбор по домену, пакет брифа, установка, CLI skills-cli.mjs и model.mjs
 AGENT_COLLAB_KIT_TEST_SOURCE="$PWD" node --test tests/test_install_*.mjs # установщик, ~3 мин (файлы параллельно)
 ```

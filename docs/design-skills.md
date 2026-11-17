@@ -1,7 +1,7 @@
-# Дизайн-скиллы (SwiftUI и дизайн Apple) для Visual Design Studio
+# Дизайн-скиллы (SwiftUI и дизайн Apple)
 
-Сторонние скиллы, которые получают Claude, Codex и Gemini — в турнире через бриф, в обычной работе через
-родной загрузчик скиллов каждого вендора. Реестр — `design-skills/registry.json`, код — `ui-review/skills-lib.mjs`,
+Сторонние скиллы, которые получают Claude, Codex и Gemini — через родной загрузчик скиллов каждого вендора, а в
+бриф эксперта или ревьюера — файлами по списку `select`. Реестр — `design-skills/registry.json`, код — `ui-review/skills-lib.mjs`,
 команды — `skills-cli.mjs …`. Подбор сделан 16.10.2026 по аудиту пяти репозиториев (ниже); решение владельца
 о наборе и лицензии — там же.
 
@@ -19,7 +19,7 @@
 | ui-prototyping | rshankras @ 9ffb831 | MIT | prototyping | implement | убран `allowed-tools` (Bash, Write) |
 | swiftui-gestures | dpearson2699 @ 8d90fd1 | PolyForm Perimeter 1.0.0 | gestures | все | — |
 | photokit | dpearson2699 @ 8d90fd1 | PolyForm Perimeter 1.0.0 | photography | все | — |
-| mapkit | dpearson2699 @ 8d90fd1 | PolyForm Perimeter 1.0.0 | maps | tournament, implement, review | — |
+| mapkit | dpearson2699 @ 8d90fd1 | PolyForm Perimeter 1.0.0 | maps | implement, review | — |
 | liquid-glass | heyparsadev/liquid-glass-skill @ 443af09 | MIT | liquid-glass, sheets | все | скрипт-линтер не копируется |
 
 | adaptive-ui | agent-collab-kit (`skills/adaptive-ui`, вид источника `kit`) | кит | база: adaptive | все | — |
@@ -27,7 +27,7 @@
 | iphone-duo-dual-pane-patterns | mirzaaghazadeh @ 42c24f2 | MIT | база: foldables | все | — |
 | iphone-duo-vertical-bars | mirzaaghazadeh @ 42c24f2 | MIT | база: foldables | все | — |
 
-Добавлено 16.10.2026 по задаче Adaptive UI (`docs/adaptive-ui.md`): база теперь swiftui, typography, accessibility,
+Добавлено 16.10.2026 по задаче Adaptive UI (скилл `adaptive-ui`): база теперь swiftui, typography, accessibility,
 **adaptive, foldables** — поддержка Duo обязательна. API Duo из чужих скиллов сверены с SDK 27.1; у них нет
 гейтинга под релизный 27.0 — его даёт `adaptive-ui`. Не взяты: ZHUOLIN0928/swiftui-interface-design-skill (процесс и
 вкус, ~10 строк про адаптив, путь к скрипту `~/.codex`), остальные 8 скиллов mirzaaghazadeh (камера, игры,
@@ -65,13 +65,12 @@ liquid-glass (heyparsadev глубже и свежее); дубли произв
 `.mcp.json` (бинарь `tessl`) не копируются; ключ фронтматтера `allowed-tools` (выдача инструментов без
 вопроса, у typography — Write/Edit, у ui-prototyping — Bash/Write) удаляется — единственная правка чужого текста;
 каждый скилл закреплён на коммите и на digest файлов, и `sync` отказывает, если файлы изменились («re-audit
-before updating the registry»). Конкуренты турнира читают пакет только для чтения, как и весь бриф.
+before updating the registry»).
 
 ## Лицензия PolyForm Perimeter (dpearson2699)
 
 Владелец согласился 16.10.2026: использовать для своей работы, передавать фрагменты Codex и Gemini в брифе —
-с уведомлением. Рядом с каждой копией лежит `NOTICE.design-skills` (Required Notice + ссылка на лицензию), то же
-уведомление — в `brief/skills/INDEX.md`. Не публиковать кит как «набор скиллов» и не продавать скиллы — это
+с уведомлением. Рядом с каждой копией лежит `NOTICE.design-skills` (Required Notice + ссылка на лицензию). Не публиковать кит как «набор скиллов» и не продавать скиллы — это
 запрещённая лицензией конкуренция.
 
 ## Как подгружается — по задаче, а не всё сразу
@@ -79,15 +78,10 @@ before updating the registry»). Конкуренты турнира читаю�
 - **Домены** экрана: `skills-cli.mjs domains <screen>` (слова инвентаря: карта, фото, шторка, плейбэк, жесты,
   стекло, сетки; складной телефон в устройствах) или явно `--domains a,b`. База — swiftui, typography,
   accessibility — всегда.
-- **Выбор:** `skills-cli.mjs select --domains … [--stage tournament|implement|review|validate]` — один список
+- **Выбор:** `skills-cli.mjs select --domains … [--stage implement|review|validate]` — один список
   файлов без дублей. `supersedes` снимает перекрытия: справка AvdLee про стекло уступает liquid-glass,
   про анимацию — animation-patterns, про картинки — photokit, про Duo — swiftui-iphone-duo; снятое видно в
-  выводе и в индексе. Бюджет 400 КБ — превышение отказывает, а не обрезает (иначе конкуренты прочли бы разное).
-- **Турнир:** `vd.mjs brief … [--domains auto|a,b|none]` кладёт выбранные файлы в `brief/skills/` с `INDEX.md`
-  (приоритет «проект > HIG > скилл», лицензии, что снято). Пакет внутри отпечатка брифа — одинаков у всех
-  трёх конкурентов, независимость и перекрёстное ревью не меняются. Каждый ответ называет опору в `skills_used`;
-  `tournament.json` хранит у участника `skills`: `declared`, `unknown` (названные файлы, которых нет в пакете),
-  `read_in_log` (файлы пакета, видимые в логе агента — у Claude это поток его Read, у Codex — команды).
+  выводе и в индексе. Бюджет 400 КБ — превышение отказывает, а не обрезает.
 - **Обычная работа:** родная установка (`skills-cli.mjs install`) — Claude Code `~/.claude/skills` и
   `~/.claude-account-*/skills`, Codex `~/.agents/skills`, agy `~/.gemini/config/skills`. Каждый загрузчик
   показывает модели только имена и описания, тело — по необходимости. Для реализации и проверки ведущая
@@ -104,7 +98,7 @@ before updating the registry»). Конкуренты турнира читаю�
 
 `skills-cli.mjs list` · `skills-cli.mjs sync [--record] [ID…]` (кэш `~/.agent-collab-kit/design-skills/<id>@<коммит>/`) ·
 `skills-cli.mjs select --domains … [--stage …]` · `skills-cli.mjs domains <screen>` · `skills-cli.mjs install [--providers …] [--dry-run] [ID…]`.
-Путь — `node $HOME/.agent-collab-kit/current/ui-review/skills-cli.mjs`; CLI не загружает модулей студии и турнира.
+Путь — `node $HOME/.agent-collab-kit/current/ui-review/skills-cli.mjs`; CLI ничего, кроме `skills-lib.mjs`, не загружает.
 Env: `VD_SKILLS_REGISTRY`, `VD_SKILLS_CACHE`, `VD_SKILLS_TARGETS` (тесты).
 
 ## Официальные скиллы Apple из Xcode (с 26.10.2026)
@@ -128,7 +122,7 @@ Xcode 27 сам поставляет скиллы для агентов: `xcrun 
 
 | Скилл | Xcode | Домены | Стадии | Пересечение |
 |---|---|---|---|---|
-| app-resizability | **только бета 27.1** (27A9269) | adaptive, foldables | все, включая турнир (адаптивный с 26.10) | выше `adaptive-ui` и сторонних Duo-скиллов |
+| app-resizability | **только бета 27.1** (27A9269) | adaptive, foldables | implement, review, validate | выше `adaptive-ui` и сторонних Duo-скиллов |
 | swiftui-specialist | 27.0 (27A266a), в бете тот же | swiftui, performance | все | `supersedes` swiftui-expert-skill `references/soft-deprecation.md` |
 | swiftui-whats-new-27 | 27.0 (27A266a) | swiftui | implement, review, validate | частично `toolbar-patterns`/`list-patterns` AvdLee — Apple главнее |
 
@@ -148,8 +142,8 @@ digest не обновляется.
 ## Проверено 16.10.2026
 
 - Тесты: `node --test tests/test_design_skills.mjs` (реестр, закрепление, отказ при изменённом файле, коммит,
-  а не голова ветки, выбор и снятие дублей, бюджет, индекс и лицензии, установка не поверх чужого, пакет в
-  отпечатке брифа, улики использования); мутации «без снятия дублей» и «без сверки digest» пойманы.
+  а не голова ветки, выбор и снятие дублей, бюджет, лицензии, установка не поверх чужого); мутации «без снятия дублей» и «без сверки digest» пойманы.
 - Родной загрузчик: Claude (haiku, `--tools Skill`), Codex (luna) и agy (flash-low) перечислили все восемь
   новых и базовых скиллов по имени.
-- Турнир: см. «Живая проверка» в плане `.claude/plans/2026-10-16-design-skills-integration.md` проекта.
+- Турниры и студия визуального дизайна, для которых реестр собирался, сняты из набора 16.11.2026; реестр остался
+  для родной установки и брифов.

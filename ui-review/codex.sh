@@ -4,8 +4,6 @@
 #
 #   ui-review/codex.sh explore  RUN_DIR [VARIANTS]   # render 3-5 visual variants from the baseline
 #   ui-review/codex.sh evaluate RUN_DIR              # fresh Codex session scores them and recommends one
-#   ui-review/codex.sh refine   RUN_DIR              # Visual Design: judge every concept in concepts.json with
-#                                                    #   refinements ("X, but change it like this") → refine-codex.json
 #
 # RUN_DIR must contain context.md (written by Claude) and baseline*.png (real
 # device/simulator screenshots, or screenshots the owner supplied by hand).
@@ -39,7 +37,7 @@ shopt -s nullglob
 here="$(cd "$(dirname "$0")" && pwd)"
 repo="$(git -C "$PWD" rev-parse --show-toplevel)"
 stage="${1:-}"; run="${2:-}"
-[ -n "$stage" ] && [ -n "$run" ] || { echo "usage: $0 explore|evaluate|audit|concepts|validate|refine RUN_DIR [VARIANTS|CONCEPT_ID]" >&2; exit 64; }
+[ -n "$stage" ] && [ -n "$run" ] || { echo "usage: $0 explore|evaluate RUN_DIR [VARIANTS]" >&2; exit 64; }
 run="$(cd "$run" && pwd)"
 command -v codex >/dev/null || { echo "codex.sh: codex CLI not found" >&2; exit 69; }
 [ -f "$run/context.md" ] || { echo "codex.sh: $run/context.md missing — Claude writes it before Codex runs" >&2; exit 66; }
@@ -48,13 +46,9 @@ shopt -s nullglob
 baselines=("$run"/baseline*.png)
 [ "${#baselines[@]}" -gt 0 ] || { echo "codex.sh: no baseline*.png in $run" >&2; exit 66; }
 
-# explore/evaluate/concepts render or judge images → the rendering rung; audit/validate only read
-# images → the review rung. The rung is named by its registry ref (`collab models`), resolved by
-# model.mjs, so a renamed model id follows the registry instead of this file.
-case "$stage" in
-  audit|validate|refine) default_ref=sol; default_id=gpt-6.1-sol ;;
-  *) default_ref=astra; default_id=gpt-6-astra ;;
-esac
+# explore/evaluate render or judge images → the rendering rung. The rung is named by its registry ref
+# (`collab models`), resolved by model.mjs, so a renamed model id follows the registry instead of this file.
+default_ref=astra; default_id=gpt-6-astra
 if [ -z "${UI_REVIEW_MODEL:-}" ]; then
   resolved="$(node "$here/model.mjs" "$default_ref" 2>/dev/null || true)"
   model="${resolved:-$default_id}"
@@ -106,43 +100,6 @@ case "$stage" in
     images=("${baselines[@]}" "${variant_images[@]}")
     schema="$here/evaluate.schema.json"; template="$here/evaluate.prompt.md"; out="$run/evaluate.json"
     ;;
-  # Visual Design Studio stages (skills/visual-design/SKILL.md).
-  audit)
-    variants=""
-    images=("${baselines[@]}")
-    schema="$here/audit.schema.json"; template="$here/audit.prompt.md"; out="$run/audit-codex.json"
-    ;;
-  concepts)
-    # Same output shape as explore (explore.json + variant-<ID>.png), so `evaluate` runs on it unchanged;
-    # the directions are fixed (Refined / Premium / Cinematic) instead of chosen by Codex.
-    variants="${3:-3}"
-    images=("${baselines[@]}")
-    schema="$here/explore.schema.json"; template="$here/concepts.prompt.md"; out="$run/explore.json"
-    ;;
-  refine)
-    # Same prompt and schema as gemini.sh refine, so the two critics' refinements sit side by side in the preview.
-    [ -f "$run/concepts.json" ] || { echo "codex.sh: $run/concepts.json missing — run vd.mjs concepts-collect first" >&2; exit 66; }
-    concept_images=("$run"/variant-*.png "$run"/concept-*.html.png "$run"/hybrid.png)
-    [ "${#concept_images[@]}" -gt 0 ] || { echo "codex.sh: no concept images in $run" >&2; exit 66; }
-    variants="$(node -e 'console.log(JSON.parse(require("fs").readFileSync(process.argv[1],"utf8")).concepts.map((c)=>c.id+"@v"+c.version+" ("+c.name+")").join(", "))' "$run/concepts.json")"
-    images=("${baselines[@]}" "${concept_images[@]}")
-    schema="$here/refine.schema.json"; template="$here/refine.prompt.md"; out="$run/refine-codex.json"
-    ;;
-  validate)
-    # codex.sh validate RUN_DIR CONCEPT_ID — compares the approved concept with after-<state>.png.
-    concept="${3:-}"
-    [ -n "$concept" ] || { echo "usage: $0 validate RUN_DIR CONCEPT_ID" >&2; exit 64; }
-    after_images=("$run"/after-*.png)
-    [ "${#after_images[@]}" -gt 0 ] || { echo "codex.sh: no after-*.png in $run" >&2; exit 66; }
-    concept_images=("$run/concept-$concept.html.png" "$run/variant-$concept.png")
-    [ "$concept" = H ] && concept_images+=("$run/hybrid.png")
-    present=()
-    for img in "${concept_images[@]}"; do [ -f "$img" ] && present+=("$img"); done
-    [ "${#present[@]}" -gt 0 ] || { echo "codex.sh: no image of concept $concept in $run" >&2; exit 66; }
-    variants="$concept"
-    images=("${baselines[@]}" "${present[@]}" "${after_images[@]}")
-    schema="$here/validate.schema.json"; template="$here/validate.prompt.md"; out="$run/validate-codex.json"
-    ;;
   *) echo "codex.sh: unknown stage $stage" >&2; exit 64 ;;
 esac
 
@@ -185,16 +142,11 @@ def take(src, name):
         shutil.copyfile(src, dst)
         return dst
     return ''
-if stage in ('audit', 'validate'):
-    print(f"{stage}: {len(data.get('findings', data.get('states', [])))} item(s) → {out}")
-elif stage in ('explore', 'concepts'):
+if stage == 'explore':
     for v in data['variants']:
         v['local_image'] = take(v.get('image_path'), f"variant-{v['id']}.png")
         print(f"variant {v['id']}: {v['name']} → {v['local_image'] or 'NO IMAGE'}")
     print('image tool:', data.get('image_tool'))
-elif stage == 'refine':
-    pick = data['pick']
-    print(f"refine: {len(data['concepts'])} concept(s), pick {pick['base_concept_id']} + {len(pick['refinements'])} refinement(s) → {out}")
 else:
     rec = data['recommendation']
     rec['local_hybrid_image'] = take(rec.get('hybrid_image_path'), 'hybrid.png')

@@ -323,7 +323,7 @@ test('three layers: the Codex adapter only with Codex, the personal rule only wh
   }
   const rels = (ctx) => lib.linkSpecs(ctx).map((s) => s.rel)
   const ADAPTER = ['skills/codex-review', 'skills/ui-review', 'rules/vendor-codex.md']
-  const TEAM = ['rules/orchestration.md', 'skills/orchestration', 'skills/development', 'skills/modules', 'skills/parallel', 'skills/ux-guidance', 'skills/ux-critic-review', 'skills/visual-design', 'skills/analytics-plan', 'skills/claude-review', 'skills/adversarial-audit', 'skills/handoff', 'skills/vendor-probe', 'skills/verify', 'skills/ui-shot', 'skills/device-run', 'skills/db-migration', 'skills/api-change', 'agents/verifier.md']
+  const TEAM = ['rules/orchestration.md', 'skills/orchestration', 'skills/development', 'skills/modules', 'skills/parallel', 'skills/ux-guidance', 'skills/ux-critic-review', 'skills/analytics-plan', 'skills/claude-review', 'skills/adversarial-audit', 'skills/handoff', 'skills/vendor-probe', 'skills/verify', 'skills/ui-shot', 'skills/device-run', 'skills/db-migration', 'skills/api-change', 'agents/verifier.md']
 
   const withoutCodex = rels({ ...base, codexPresent: false })
   for (const rel of ADAPTER) assert.ok(!withoutCodex.includes(rel), `${rel} must not go to a machine without Codex`)
@@ -332,7 +332,7 @@ test('three layers: the Codex adapter only with Codex, the personal rule only wh
   for (const rel of ADAPTER) assert.ok(withCodex.includes(rel), `${rel} goes where Codex is`)
 
   // The Gemini adapter: the review skill and the agy agent without shell or write tools, only where Gemini is.
-  const GEMINI = ['skills/gemini-review', 'gemini/agents/readonly-reviewer.md', 'gemini/agents/visual-critic.md']
+  const GEMINI = ['skills/gemini-review', 'gemini/agents/readonly-reviewer.md']
   const geminiConfig = join(home, '.gemini', 'config', 'mcp_config.json')
   const withoutGemini = rels({ ...base, geminiConfig, geminiPresent: false })
   for (const rel of GEMINI) assert.ok(!withoutGemini.includes(rel), `${rel} must not go to a machine without Gemini`)

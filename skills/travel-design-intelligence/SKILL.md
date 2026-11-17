@@ -1,6 +1,6 @@
 ---
 name: travel-design-intelligence
-description: Design knowledge for travel applications that tell stories — trips, routes, maps, photographs, shared memories — as opposed to booking, hotel search or a generic social feed. Editorial photography-first layouts, cartographic UI and route legibility, journeys on a timeline, immersive media, cinematic map-and-media transitions, memory preservation, social travel with companions, premium iOS interaction. Three complementary pillars (Travel Editorial, Cinematic Journey, Modern Explorer) applied by the function of each screen. Use when designing, reviewing or judging any screen of a travel storytelling app, and in Visual Design tournaments of such an app. The project's own design profile and design system always win.
+description: Design knowledge for travel applications that tell stories — trips, routes, maps, photographs, shared memories — as opposed to booking, hotel search or a generic social feed. Editorial photography-first layouts, cartographic UI and route legibility, journeys on a timeline, immersive media, cinematic map-and-media transitions, memory preservation, social travel with companions, premium iOS interaction. Three complementary pillars (Travel Editorial, Cinematic Journey, Modern Explorer) applied by the function of each screen. Use when designing, reviewing or judging any screen of a travel storytelling app. The project's own design profile and design system always win.
 ---
 
 # Travel Design Intelligence

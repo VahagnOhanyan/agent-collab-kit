@@ -1,6 +1,6 @@
 {
   "schema_version": 1,
-  "about": "Design skills the Visual Design Studio gives its agents. Third-party skills are pinned to the commit that was audited (docs/design-skills.md) and copied without content edits; the only change on install is dropping the frontmatter keys listed in `strip_frontmatter` (tool grants). `digest` is sha256 over the upstream files as audited — a sync whose files differ is refused.",
+  "about": "Design skills the kit's agents get natively and by brief file (docs/design-skills.md). Third-party skills are pinned to the commit that was audited (docs/design-skills.md) and copied without content edits; the only change on install is dropping the frontmatter keys listed in `strip_frontmatter` (tool grants). `digest` is sha256 over the upstream files as audited — a sync whose files differ is refused.",
   "precedence": "The project's own design system, design brief and confirmed decisions win over every skill; Apple HIG facts win over a skill's taste; a skill's API guidance is advice for THIS codebase only where the project has not decided otherwise.",
   "domains": {
     "swiftui": "SwiftUI architecture, state, view structure — baseline",
@@ -53,7 +53,6 @@
         "photography"
       ],
       "stages": [
-        "tournament",
         "implement",
         "review",
         "validate"
@@ -133,7 +132,7 @@
         "codex": "native",
         "gemini": "native"
       },
-      "notes": "Fact lookup, not design direction; not put into tournament briefs (the design brief carries the HIG minimums).",
+      "notes": "Fact lookup, not design direction.",
       "digest": "902f6c0aedbfd66d7d9a226e3ff277c68735cfa45e63d9c01d5ad731df965f78"
     },
     {
@@ -206,7 +205,6 @@
         "accessibility"
       ],
       "stages": [
-        "tournament",
         "implement",
         "review",
         "validate"
@@ -249,7 +247,6 @@
         "foldables"
       ],
       "stages": [
-        "tournament",
         "implement",
         "review",
         "validate"
@@ -304,7 +301,6 @@
         "typography"
       ],
       "stages": [
-        "tournament",
         "implement",
         "review",
         "validate"
@@ -350,7 +346,6 @@
         "motion"
       ],
       "stages": [
-        "tournament",
         "implement",
         "review",
         "validate"
@@ -419,7 +414,7 @@
         "codex": "native",
         "gemini": "native"
       },
-      "notes": "Implementation stage only — tournament concepts are HTML renders. Upstream frontmatter grants Bash and Write; dropped on install. The visual-design approval gate still governs any production edit.",
+      "notes": "Implementation stage only. Upstream frontmatter grants Bash and Write; dropped on install.",
       "digest": "7902c5f885db829bda09ca071fa963ae0d51f98d97eba7f943d50b16dcea63da"
     },
     {
@@ -448,7 +443,6 @@
         "gestures"
       ],
       "stages": [
-        "tournament",
         "implement",
         "review",
         "validate"
@@ -495,7 +489,6 @@
         "photography"
       ],
       "stages": [
-        "tournament",
         "implement",
         "review",
         "validate"
@@ -551,7 +544,6 @@
         "maps"
       ],
       "stages": [
-        "tournament",
         "implement",
         "review"
       ],
@@ -602,7 +594,6 @@
         "sheets"
       ],
       "stages": [
-        "tournament",
         "implement",
         "review",
         "validate"
@@ -661,7 +652,6 @@
         "adaptive"
       ],
       "stages": [
-        "tournament",
         "implement",
         "review",
         "validate"
@@ -703,7 +693,6 @@
         "travel"
       ],
       "stages": [
-        "tournament",
         "implement",
         "review",
         "validate"
@@ -745,7 +734,6 @@
         "foldables"
       ],
       "stages": [
-        "tournament",
         "implement",
         "review",
         "validate"
@@ -789,7 +777,6 @@
         "foldables"
       ],
       "stages": [
-        "tournament",
         "implement",
         "review",
         "validate"
@@ -833,7 +820,6 @@
         "foldables"
       ],
       "stages": [
-        "tournament",
         "implement",
         "review",
         "validate"
@@ -879,7 +865,6 @@
         "foldables"
       ],
       "stages": [
-        "tournament",
         "implement",
         "review",
         "validate"
@@ -933,7 +918,6 @@
         "performance"
       ],
       "stages": [
-        "tournament",
         "implement",
         "review",
         "validate"
@@ -1008,7 +992,7 @@
         "codex": "native",
         "gemini": "native"
       },
-      "notes": "Official SDK 27 API changes (@State macro, @ContentBuilder, reorderable, AsyncImage URLSession, swipe actions outside List, toolbar overflow/visibilityPriority, item-bound alerts). Implementation and review only — a tournament designs, it does not compile. The 27.1 beta export differs (newer text); the release toolchain's copy is the one the project builds with.",
+      "notes": "Official SDK 27 API changes (@State macro, @ContentBuilder, reorderable, AsyncImage URLSession, swipe actions outside List, toolbar overflow/visibilityPriority, item-bound alerts). Implementation and review only. The 27.1 beta export differs (newer text); the release toolchain's copy is the one the project builds with.",
       "digest": "2d4ec5783313529b7da8f953ca8b23e0e09cac16e713ba75801bb425c6ea8c2d"
     }
   ],

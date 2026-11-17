@@ -24,7 +24,6 @@ test('every skill is a pinned git source with a licence notice and no scripts, e
     assert.ok(s.license.notice, s.id)
     for (const x of ['scripts/*', 'evals/**', 'examples/**', '.claude-plugin/*']) assert.ok(s.exclude.includes(x), `${s.id} excludes ${x}`)
     assert.ok(s.strip_frontmatter.includes('allowed-tools'), s.id)
-    assert.ok(!s.stages.includes('tournament'), `${s.id}: not a visual tournament skill`)
   }
 })
 

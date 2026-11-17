@@ -78,7 +78,7 @@ function main(argv) {
   }
   if (sub === 'select') {
     const domains = (flag(args, '--domains') || '').split(',').filter(Boolean)
-    const stage = flag(args, '--stage') || 'tournament'
+    const stage = flag(args, '--stage') || 'implement'
     const sel = vs.select(reg, { domains, stage })
     out(`domains: ${sel.domains.join(', ')} · stage ${stage} · ${Math.round(sel.bytes / 1024)} KB`)
     for (const it of sel.items) out(`  ${it.id}: ${it.files.join(', ')}`)

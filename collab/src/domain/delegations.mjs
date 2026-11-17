@@ -67,6 +67,13 @@ function brief(value, field) {
   return clean
 }
 
+// The ref of the model a fall-back is recorded from when that model's registry entry forbids one
+// (`fallback_policy: "stop"`), else null.
+export function stoppedFallback(config, fallbackFrom) {
+  const fellFrom = fallbackFrom ? modelByRef(config, resolveModel(config, fallbackFrom).ref) : null
+  return fellFrom?.fallback_policy === 'stop' ? fellFrom.ref : null
+}
+
 export function addDelegation(ctx, { task_id, to, model, purpose = '', level = null, reasons = '', fallback_from = null }) {
   const target = label(to, 'the subagent it goes to')
   // The model is REQUIRED, and that is the point of the field. Project agents
@@ -85,12 +92,12 @@ export function addDelegation(ctx, { task_id, to, model, purpose = '', level = n
   // A model whose registry entry says `fallback_policy: "stop"` has no substitute by the owner's decision: when it
   // fails, the work stops and the owner hears of it. Recording a fall-back FROM it is refused, so the rule is kept by
   // the journal, not only by the note beside the model.
-  const fellFrom = fallbackFrom ? modelByRef(ctx.config, resolveModel(ctx.config, fallbackFrom).ref) : null
-  if (fellFrom?.fallback_policy === 'stop') {
+  const stopped = stoppedFallback(ctx.config, fallbackFrom)
+  if (stopped) {
     throw new CollabError(
       CODES.INVALID_INPUT,
-      `model ${fellFrom.ref} has fallback_policy "stop": it is not replaced by another model when it fails — stop and report to the owner`,
-      { fallback_from: fellFrom.ref }
+      `model ${stopped} has fallback_policy "stop": it is not replaced by another model when it fails — stop and report to the owner`,
+      { fallback_from: stopped }
     )
   }
   assertNoSecret(purpose, 'delegation purpose')

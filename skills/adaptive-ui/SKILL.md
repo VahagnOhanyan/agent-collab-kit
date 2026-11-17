@@ -1,6 +1,6 @@
 ---
 name: adaptive-ui
-description: Adaptive SwiftUI layouts for iPhone, including iPhone Duo (foldable) — decide layout by available space and capabilities, not device names; safe areas and cutouts; Dynamic Type up to accessibility sizes; flexible grids and stacks; keyboard; layout transitions that keep state; reserved regions and the hinge. Facts checked against the installed iOS 27.0/27.1 SDKs (16.10.2026). Use when designing, reviewing, implementing or validating any screen that must work on compact, large and foldable iPhones and at large text sizes, and in Visual Design Studio tournaments (device matrix).
+description: Adaptive SwiftUI layouts for iPhone, including iPhone Duo (foldable) — decide layout by available space and capabilities, not device names; safe areas and cutouts; Dynamic Type up to accessibility sizes; flexible grids and stacks; keyboard; layout transitions that keep state; reserved regions and the hinge. Facts checked against the installed iOS 27.0/27.1 SDKs (16.10.2026). Use when designing, reviewing, implementing or validating any screen that must work on compact, large and foldable iPhones and at large text sizes.
 ---
 
 # Adaptive UI — what to decide, with which API, and how it is checked
@@ -37,8 +37,8 @@ What the SDK an app is built with means on iPhone Duo (developer.apple.com/iphon
 
 Rules (HIG): the fold is reserved only in the half-open posture (division inactive when flat) — nothing interactive and no text on it there; outer camera occlusion is always active; even column counts in grids on the inner display; avoid extreme layout changes when folding — the same functions and state in every posture; an extra hierarchy level inside is allowed (map + detail, map + media), it is a behaviour change to approve; split view collapses to one column outside.
 
-## 5. Visual Design Studio — the device matrix contract
-In a tournament the concept HTML is rendered at every configuration of the matrix and measured (off-screen, overlap, < 44 pt, under status bar / home indicator, clipped text, on an active fold). The renderer sets `<html data-vd-config data-vd-class="compact|regular" [data-vd-hinge data-vd-hinge-axis]>` and `--vd-width`, `--vd-height`, `--vd-type-scale`, `--vd-safe-top`, `--vd-safe-bottom`, `--vd-hinge-at`, `--vd-hinge-width`. Adapt with CSS on those; mark custom controls `data-vd-control`, larger hit areas `data-vd-hit-width/height`, layers allowed under the fold/bars `data-vd-span` / `data-vd-safe="ignore"` (maps, media only). The app itself is checked on simulators from the accessibility tree (`adaptive.sh`) — simulator evidence, not a physical device; clipped text and motion across a fold stay visual/recorded checks.
+## 5. Checking a screen at every size — `/ui-review`
+Capture the screen at each device class the inventory names (compact iPhone, large iPhone, iPhone Duo folded and open, and with Dynamic Type at AX5), one `capture.sh` per configuration, and review the shots side by side (`compare.sh`) against the checklist below. A finding names the configuration and the element: off-screen, overlap, a target under 44 pt, under the status bar or home indicator, clipped text, anything on the active fold.
 
 ## 6. Review checklist (adaptive)
 Compact-screen usability · expanded composition (does the extra space help?) · Dynamic Type to AX5 · safe areas per edge · fold awareness (nothing on the active fold) · navigation consistency across layouts · gesture conflicts (sheet drag vs map pan vs paging) · layout stability (no jumps on size change) · state preserved · accessibility (labels, 44 pt, contrast).

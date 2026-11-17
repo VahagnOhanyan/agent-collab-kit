@@ -86,9 +86,7 @@ const REQUIRED_PATHS = Object.freeze([
   'skills/claude-review/SKILL.md',
   'skills/gemini-review/SKILL.md',
   'gemini/agents/readonly-reviewer.md',
-  'gemini/agents/visual-critic.md',
   'skills/ui-review/SKILL.md',
-  'skills/visual-design/SKILL.md',
   'skills/ux-guidance/SKILL.md',
   'skills/ux-critic-review/SKILL.md',
   'skills/analytics-plan/SKILL.md',
@@ -1288,10 +1286,6 @@ function linkSpecs(ctx) {
     // project-neutral, so they go to every account like the two above.
     { dest: path.join(dir, 'skills', 'ux-guidance'), rel: 'skills/ux-guidance', kind: 'dir', posixCopy: true },
     { dest: path.join(dir, 'skills', 'ux-critic-review'), rel: 'skills/ux-critic-review', kind: 'dir', posixCopy: true },
-    // Visual Design Studio (15.10.2026): audit → rendered concepts → owner approval → spec → implementation →
-    // validation, on top of the ui-review scripts. Every account: without Codex it still audits (Claude, Gemini)
-    // and builds HTML prototypes; the Codex renders are one input among several, not a precondition.
-    { dest: path.join(dir, 'skills', 'visual-design'), rel: 'skills/visual-design', kind: 'dir', posixCopy: true },
     // The analyst role (14.10.2026): product analytics and usability read; project-neutral, every account.
     { dest: path.join(dir, 'skills', 'analytics-plan'), rel: 'skills/analytics-plan', kind: 'dir', posixCopy: true },
     // A review routed to Claude, run in a session that cannot write (02.10.2026): the open session has edit rights,
@@ -1359,11 +1353,7 @@ function linkSpecs(ctx) {
     // find_by_name, list_dir — no run_command, no write_to_file. agy discovers ~/.gemini/config/agents/. A copy, like
     // the Claude agents: it is something a scanner reads.
     ...(gemini
-      ? [
-          { dest: path.join(path.dirname(ctx.geminiConfig), 'agents', 'readonly-reviewer.md'), rel: 'gemini/agents/readonly-reviewer.md', kind: 'file', posixCopy: true },
-          // The visual critic of visual-design: the same four read-only tools, and no MCP at all (inheritMcp: false).
-          { dest: path.join(path.dirname(ctx.geminiConfig), 'agents', 'visual-critic.md'), rel: 'gemini/agents/visual-critic.md', kind: 'file', posixCopy: true }
-        ]
+      ? [{ dest: path.join(path.dirname(ctx.geminiConfig), 'agents', 'readonly-reviewer.md'), rel: 'gemini/agents/readonly-reviewer.md', kind: 'file', posixCopy: true }]
       : []),
     { dest: path.join(ctx.bindir, IS_WINDOWS ? 'collab.cmd' : 'collab'), rel: 'bin/collab', kind: IS_WINDOWS ? 'cmd-shim' : 'file', posixCopy: false },
     // The machine lock for Xcode / simulators / devices — macOS only, like the

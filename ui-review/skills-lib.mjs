@@ -1,15 +1,12 @@
 // Skill registries (design-skills/registry.json, architecture-skills/registry.json) — pinned copies,
-// task-aware selection, the brief package and native installs for each vendor (docs/design-skills.md).
-// Imports nothing of the Visual Design Studio, so both registries work without the tournament modules;
-// the CLI is skills-cli.mjs.
+// task-aware selection and native installs for each vendor (docs/design-skills.md). The CLI is skills-cli.mjs.
 //
 // The registry (design-skills/registry.json in the kit) names every skill, where it came from (a git commit,
 // or a copy already installed and adopted), its licence, which files are taken, its domains and the stages it
 // serves. `sync` copies the declared files into a cache outside every repository and refuses when their
 // digest is not the one recorded at audit time: what agents read is what was reviewed. `select` turns a
-// task's domains into one deduplicated file list within a size budget; `buildPackage` puts that list into a
-// tournament brief (identical for every competitor and covered by the brief's fingerprint); `installNative`
-// puts whole skills where each vendor's own skill loader looks, never over a directory it did not create.
+// task's domains into one deduplicated file list within a size budget, for a brief; `installNative` puts whole
+// skills where each vendor's own skill loader looks, never over a directory it did not create.
 //
 // Nothing here runs a third-party script, and the only change to third-party text is removing frontmatter
 // keys named in `strip_frontmatter` (tool grants such as `allowed-tools`).
@@ -22,7 +19,7 @@ import path from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 // The error every CLI of ui-review reports by its exit code (64 usage · 65 bad data · 66 missing input ·
-// 69 tool unavailable). vd-lib.mjs re-exports it as VdError, so the studio catches the registry's errors too.
+// 69 tool unavailable).
 export class CliError extends Error {
   constructor(message, code = 65) {
     super(message)
@@ -35,8 +32,7 @@ export const MARKER = '.design-skills.json'
 export const NOTICE = 'NOTICE.design-skills'
 export const DEFAULT_BUDGET_BYTES = 400 * 1024
 export const BASELINE_DOMAINS = Object.freeze(['swiftui', 'typography', 'accessibility', 'adaptive', 'foldables'])
-export const ADAPTATION_DOMAINS = Object.freeze(['adaptive', 'foldables'])
-export const STAGES = Object.freeze(['tournament', 'implement', 'review', 'validate'])
+export const STAGES = Object.freeze(['implement', 'review', 'validate'])
 const PROVIDERS = Object.freeze(['claude', 'codex', 'gemini'])
 
 const expandHome = (p) => (p && p.startsWith('~/') ? path.join(os.homedir(), p.slice(2)) : p)
@@ -370,22 +366,20 @@ export function domainsForScreen(screen) {
 // One deduplicated list of files for the domains and the stage. A file another selected skill supersedes is
 // dropped and the reason recorded; the total must fit the budget (otherwise narrow the domains — silently
 // truncating guidance would make competitors read different halves of a skill).
-export function select(reg, { domains = [], stage = 'tournament', budget = DEFAULT_BUDGET_BYTES, sizeOf = null } = {}) {
+export function select(reg, { domains = [], stage = 'implement', budget = DEFAULT_BUDGET_BYTES, sizeOf = null } = {}) {
   // Baseline domains a registry does not declare are skipped; a domain the caller asks for must exist.
   const want = [...new Set([...BASELINE_DOMAINS.filter((d) => d in reg.domains), ...domains])]
   const unknown = want.filter((d) => !(d in reg.domains))
   if (unknown.length) throw new CliError(`unknown domain(s): ${unknown.join(', ')} (known: ${Object.keys(reg.domains).join(', ')})`, 64)
-  // The tournament package carries the adaptation domains (adaptive, foldables) again: every competitor designs
-  // for the whole device matrix (owner, 26.10.2026, reverses 16.10.2026 — they were left out in between).
   const chosen = []
   for (const s of reg.skills) {
     if (!s.stages.includes(stage)) continue
     const files = new Set(s.brief.always)
     for (const d of want) for (const f of s.brief.by_domain[d] || []) files.add(f)
     const relevant = s.baseline || s.domains.some((d) => want.includes(d))
-    // Outside a tournament the skills are used natively: a relevant skill with no brief files is named by its
-    // SKILL.md, so the selection says which installed skill to activate.
-    if (relevant && !files.size && stage !== 'tournament') files.add('SKILL.md')
+    // The skills are used natively: a relevant skill with no brief files is named by its SKILL.md, so the
+    // selection says which installed skill to activate.
+    if (relevant && !files.size) files.add('SKILL.md')
     if (relevant && files.size) chosen.push({ skill: s, files: [...files] })
   }
   const dropped = []
@@ -409,68 +403,6 @@ export function select(reg, { domains = [], stage = 'tournament', budget = DEFAU
   const bytes = items.reduce((n, c) => n + c.files.reduce((m, f) => m + size(c.skill, f), 0), 0)
   if (bytes > budget) throw new CliError(`selected skill files are ${Math.round(bytes / 1024)} KB, over the ${Math.round(budget / 1024)} KB budget — narrow the domains`, 65)
   return { domains: want, stage, items: items.map((c) => ({ id: c.skill.id, title: c.skill.title, files: c.files, license: c.skill.license, notes: c.skill.notes || '' })), dropped, bytes }
-}
-
-// ---------- brief package ----------
-
-// Relative file paths the packaged markdown links to or names in backticks that are not in the package.
-export function mentionedButAbsent(skillDir, files) {
-  const have = new Set(files)
-  const out = new Set()
-  for (const f of files.filter((x) => x.endsWith('.md'))) {
-    const p = path.join(skillDir, f)
-    if (!fs.existsSync(p)) continue
-    const text = fs.readFileSync(p, 'utf8')
-    for (const m of text.matchAll(/\]\(([^)#\s]+\.(?:md|swift))\)|`((?:references|patterns|examples|checklists)\/[A-Za-z0-9_.-]+\.(?:md|swift))`/g)) {
-      const ref = path.posix.normalize(path.posix.join(path.posix.dirname(f), m[1] || m[2]))
-      if (/^(https?:|\.\.)/.test(m[1] || '') || ref.startsWith('..')) continue
-      if (!have.has(ref)) out.add(ref)
-    }
-  }
-  return [...out].sort()
-}
-
-export function buildPackage(reg, selection, destDir) {
-  fs.rmSync(destDir, { recursive: true, force: true })
-  fs.mkdirSync(destDir, { recursive: true })
-  const lines = [
-    '# Design knowledge for this brief',
-    '',
-    `Selected for domains: ${selection.domains.join(', ')}. Read this index first; open a file when its topic matters for your decision — you do not have to read everything.`,
-    '',
-    `**Precedence:** ${reg.precedence}`,
-    '',
-    'When you rely on a file, name it in `skills_used` (skill, file, what you applied) — the owner sees which guidance shaped each concept.',
-    ''
-  ]
-  const manifest = []
-  for (const it of selection.items) {
-    const skill = reg.skills.find((s) => s.id === it.id)
-    const st = cacheStatus(skill)
-    if (st.status !== 'ok') throw new CliError(`${it.id}: cached copy ${st.status}${st.reason ? ` (${st.reason})` : ''} — run skills-cli.mjs sync`, 66)
-    const src = cacheDir(skill)
-    for (const f of [...it.files, NOTICE, ...(fs.existsSync(path.join(src, 'LICENSE')) ? ['LICENSE'] : [])]) {
-      const dst = path.join(destDir, it.id, f)
-      fs.mkdirSync(path.dirname(dst), { recursive: true })
-      fs.copyFileSync(path.join(src, f), dst)
-    }
-    lines.push(`## ${it.title} — \`skills/${it.id}/\``, '')
-    for (const f of it.files) lines.push(`- \`skills/${it.id}/${f}\``)
-    const absent = mentionedButAbsent(src, it.files)
-    // A SKILL.md that points at a file this package left out would send an agent looking for it (seen
-    // 16.10.2026: Codex tried to open swiftui-iphone-duo/reference.md). Say so instead of letting it search.
-    if (absent.length) lines.push('', `Mentioned inside these files but not in this package (left out for this task — do not look for them): ${absent.map((f) => `\`${f}\``).join(', ')}.`)
-    if (it.notes) lines.push('', it.notes)
-    lines.push('', `Licence: ${it.license.spdx}. ${it.license.notice}`, '')
-    manifest.push({ id: it.id, files: it.files, digest: skill.digest })
-  }
-  if (selection.dropped.length) {
-    lines.push('## Left out to avoid duplicate guidance', '')
-    for (const d of selection.dropped) lines.push(`- ${d.skill}/${d.file} — covered by ${d.because}`)
-    lines.push('')
-  }
-  fs.writeFileSync(path.join(destDir, 'INDEX.md'), lines.join('\n'))
-  return { domains: selection.domains, skills: manifest, dropped: selection.dropped, bytes: selection.bytes }
 }
 
 // ---------- native install ----------

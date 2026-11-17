@@ -264,7 +264,7 @@ SH
   fi
 
   echo
-  echo "== 4. codex.sh Visual Design stages: model rung from the registry, own schema and output =="
+  echo "== 4. codex.sh: model rung from the registry, the owner's override, unknown stages refused =="
 
   cat >"$cfx/models.json" <<'JSON'
 {"models":[{"ref":"sol","id":"test-sol-id"},{"ref":"astra","id":"test-astra-id"}]}
@@ -275,49 +275,22 @@ JSON
         "$uireview/codex.sh" "$@" >"$work/codex-stage.log" 2>&1 )
   }
 
-  if run_stage audit "$rundir" && grep -Eq '^ARG\[[0-9]+\]=test-sol-id$' "$argv_log" && grep -q 'audit.schema.json' "$argv_log" && grep -q 'audit-codex.json' "$argv_log"; then
-    ok "codex.sh audit runs on the registry's sol rung with audit.schema.json → audit-codex.json"
+  if run_stage explore "$rundir" 3 && grep -Eq '^ARG\[[0-9]+\]=test-astra-id$' "$argv_log" && grep -q 'explore.schema.json' "$argv_log"; then
+    ok "codex.sh explore renders on the registry's astra rung with explore.schema.json"
   else
-    bad "codex.sh audit: $(cat "$work/codex-stage.log")"
+    bad "codex.sh explore rung: $(cat "$work/codex-stage.log")"
   fi
 
-  if run_stage concepts "$rundir" && grep -Eq '^ARG\[[0-9]+\]=test-astra-id$' "$argv_log" && grep -q 'Refined' "$argv_log" && grep -q 'explore.schema.json' "$argv_log"; then
-    ok "codex.sh concepts renders on the astra rung with the fixed Refined/Premium/Cinematic directions"
-  else
-    bad "codex.sh concepts: $(cat "$work/codex-stage.log")"
-  fi
-
-  if UI_REVIEW_MODEL=owner-pick run_stage audit "$rundir" && grep -Eq '^ARG\[[0-9]+\]=owner-pick$' "$argv_log"; then
+  if UI_REVIEW_MODEL=owner-pick run_stage explore "$rundir" 3 && grep -Eq '^ARG\[[0-9]+\]=owner-pick$' "$argv_log"; then
     ok "UI_REVIEW_MODEL still overrides the registry rung"
   else
     bad "UI_REVIEW_MODEL override ignored"
   fi
 
-  if run_stage validate "$rundir" A; then
-    bad "codex.sh validate without after-*.png must refuse"
-  else
-    ok "codex.sh validate refuses without after-*.png"
-  fi
-  : >"$rundir/after-default.png"; : >"$rundir/concept-A.html.png"
-  if run_stage validate "$rundir" A && grep -q 'validate.schema.json' "$argv_log" && grep -q 'concept-A.html.png' "$argv_log" && grep -q 'after-default.png' "$argv_log"; then
-    ok "codex.sh validate passes baseline + concept + after images with validate.schema.json"
-  else
-    bad "codex.sh validate: $(cat "$work/codex-stage.log")"
-  fi
-
-  if run_stage refine "$rundir"; then
-    bad "codex.sh refine without concepts.json must refuse"
-  else
-    ok "codex.sh refine refuses without concepts.json"
-  fi
-  printf '%s' '{"run_id":"r","parts":[],"concepts":[{"id":"A","name":"Refined","version":1,"direction":"d","codex_image":"","html":"","html_image":"concept-A.html.png","changes":[],"preserved":[],"behaviour_changes":[],"authors":{}}]}' >"$rundir/concepts.json"
-  if run_stage refine "$rundir" && grep -Eq '^ARG\[[0-9]+\]=test-sol-id$' "$argv_log" && grep -q 'refine.schema.json' "$argv_log" && grep -q 'refine-codex.json' "$argv_log" \
-     && grep -q 'concept-A.html.png' "$argv_log" && grep -q 'A@v1 (Refined)' "$argv_log"; then
-    ok "codex.sh refine judges the concepts on the sol rung with refine.schema.json → refine-codex.json"
-  else
-    bad "codex.sh refine: $(cat "$work/codex-stage.log")"
-  fi
-  rm -f "$rundir/concepts.json"
+  # The Visual Design Studio stages left with the studio (16.11.2026): asked for, they are refused, not run.
+  for gone in audit concepts validate refine; do
+    if run_stage "$gone" "$rundir" A; then bad "codex.sh $gone should be refused"; elif grep -q "unknown stage $gone" "$work/codex-stage.log"; then ok "codex.sh refuses the retired $gone stage"; else bad "codex.sh $gone: $(cat "$work/codex-stage.log")"; fi
+  done
 
   echo
   echo "== 6. capture.sh drives the simulator only under apple-lock =="
