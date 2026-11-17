@@ -95,22 +95,28 @@ test('a retired copy is removed while it is as installed, left when the person c
   assert.doesNotMatch(again.stdout, /zz-retired/, 'a second run has nothing to say about them')
 })
 
-test('a link an older install made through current to something no longer shipped is removed; a link elsewhere stays', () => {
+test('a link an older release made through current to what is no longer shipped is removed; a link of the person\'s stays and is named', () => {
   const W = makeWorld('transition-links')
   const source = makeSource('transition-links')
   assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)
   const cur = join(W.home, '.agent-collab-kit', 'current')
   const skills = join(W.home, '.claude', 'skills')
-  // Before skills became copies, an install linked them; this one names a skill the kit no longer ships.
+  // An installed release from the time skills were links: its own installer says it shipped skills/feature-gone.
+  const oldInstaller = W.kit('releases', 'aaaaaaaaaaaa', 'bin', 'agent-collab-kit-install')
+  mkdirSync(join(oldInstaller, '..'), { recursive: true })
+  writeFileSync(oldInstaller, "const path = require('path')\nmodule.exports = { linkSpecs: (ctx) => ctx.claudeDirs.map((dir) => ({ dest: path.join(dir, 'skills', 'feature-gone'), rel: 'skills/feature-gone', kind: 'dir', posixCopy: false })) }\n")
   symlinkSync(join(cur, 'skills', 'feature-gone'), join(skills, 'feature-gone'))
-  symlinkSync(join(cur, 'skills', 'handoff'), join(W.home, '.claude', 'agents', 'zz-old-agent.md'))
+  // The person's links: one into the kit under a name no release ships, one elsewhere.
+  symlinkSync(join(cur, 'skills', 'handoff'), join(skills, 'my-handoff'))
   mkdirSync(join(W.home, 'elsewhere'), { recursive: true })
   symlinkSync(join(W.home, 'elsewhere'), join(skills, 'my-link'))
 
   const r = W.run(['--source', source, '--skip-kit-tests'])
   assert.equal(r.status, 0, r.all)
   assert.match(r.stdout, /removed link .*feature-gone -> .*no longer shipped/)
-  for (const p of [join(skills, 'feature-gone'), join(W.home, '.claude', 'agents', 'zz-old-agent.md')]) assert.ok(!lstatOrNull(p), `${p} is gone`)
+  assert.ok(!lstatOrNull(join(skills, 'feature-gone')), 'the old release\'s link is gone')
+  assert.ok(lstatOrNull(join(skills, 'my-handoff')), 'a link into the kit the person made stays')
+  assert.match(r.stdout, /left link .*my-handoff .*no installed release ships that name/)
   assert.ok(lstatOrNull(join(skills, 'my-link')), 'a link outside the kit is the person\'s')
 })
 
@@ -152,94 +158,85 @@ test('rollback to a release that has a retired hook registers it again as that r
   for (const name of lib.RETIRED_HOOKS) assert.equal(named(settings, name).length + named(codexHooks, name).length, 0, `${name} is gone again`)
 })
 
-test('old release → new → install again → rollback → install: copies, hooks and the person\'s files follow the release each time', () => {
+// The release before stage 1 of kit-slim: it still ships the four retired hooks and lacks the procedure skills of
+// stage 6 (orchestration, development, modules, parallel). Installed by its own installer, as on a real machine.
+const OLD_COMMIT = '1cd6a0c'
+
+test('old release (its own installer) → new → install again with other flags and a new account → rollback → install', () => {
   const W = makeWorld('transition-chain')
-  const second = join(W.home, '.claude-account-2')
-  mkdirSync(second, { recursive: true })
+  const old = makeSource('transition-chain-old', null, { commit: OLD_COMMIT })
   const source = makeSource('transition-chain')
-  const flags = ['--source', source, '--skip-kit-tests', '--claude-config-dir', second]
-  assert.equal(W.run(flags).status, 0)
+  const first = join(W.home, '.claude')
+  const second = join(W.home, '.claude-account-2')
   const cur = join(W.home, '.agent-collab-kit', 'current')
+  const r0 = W.runWith(join(old, 'bin', 'agent-collab-kit-install'), ['--source', old, '--skip-kit-tests'])
+  assert.equal(r0.status, 0, r0.all)
   const oldRelease = realpathSync(cur)
-  const oldSha = oldRelease.split('/').pop()
-  const dirs = [join(W.home, '.claude'), second]
-  const manifestFile = W.kit('posix-copies.json')
 
-  // Make the installed release the "old" one: it shipped zz-old (and its install copied it everywhere), it did not
-  // ship parallel, it had the retired hooks' modules. The person has a hook and a skill of their own.
-  cpSync(join(oldRelease, 'skills', 'handoff'), join(oldRelease, 'skills', 'zz-old'), { recursive: true })
-  for (const name of lib.RETIRED_HOOKS) writeFileSync(join(oldRelease, 'hooks', `${name}.mjs`), '// old\n')
-  const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'))
-  const record = JSON.parse(readFileSync(W.kit('release-copies', `${oldSha}.json`), 'utf8')).filter((x) => x.rel !== 'skills/parallel')
-  for (const dir of dirs) {
-    cpSync(join(dir, 'skills', 'handoff'), join(dir, 'skills', 'zz-old'), { recursive: true })
-    manifest[join(dir, 'skills', 'zz-old')] = manifest[join(dir, 'skills', 'handoff')]
-    record.push({ dest: join(dir, 'skills', 'zz-old'), rel: 'skills/zz-old', kind: 'dir' })
-    rmSync(join(dir, 'skills', 'parallel'), { recursive: true })
-    delete manifest[join(dir, 'skills', 'parallel')]
-    const settings = JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8'))
-    settings.hooks.PreToolUse.push({ matcher: 'Bash', hooks: [{ type: 'command', command: 'my-own-hook' }] })
-    writeFileSync(join(dir, 'settings.json'), JSON.stringify(settings))
-    mkdirSync(join(dir, 'skills', 'my-own-skill'), { recursive: true })
-    writeFileSync(join(dir, 'skills', 'my-own-skill', 'SKILL.md'), 'mine\n')
-  }
-  writeFileSync(manifestFile, JSON.stringify(manifest))
-  writeFileSync(W.kit('release-copies', `${oldSha}.json`), JSON.stringify(record))
+  const commands = (dir) => Object.values(JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8')).hooks || {}).flat().flatMap((g) => g.hooks.map((h) => h.command))
+  const has = (dir, rel) => existsSync(join(dir, rel))
+  const NEW_ONLY = ['skills/parallel/SKILL.md', 'skills/development/SKILL.md', 'skills/orchestration/SKILL.md', 'skills/modules/SKILL.md']
+  const dangling = (dirs) => dirs.flatMap((dir) => ['skills', 'agents', 'rules'].flatMap((sub) => {
+    const d = join(dir, sub)
+    return existsSync(d) ? readdirSync(d).map((n) => join(d, n)).filter((p) => lstatSync(p).isSymbolicLink() && !existsSync(p)) : []
+  }))
+  assert.ok(commands(first).some((c) => c.endsWith(' model-guard')), 'the old release registered its hooks')
+  for (const rel of NEW_ONLY) assert.ok(!has(first, rel), `the old release has no ${rel}`)
 
-  const commands = (dir) => Object.values(JSON.parse(readFileSync(join(dir, 'settings.json'), 'utf8')).hooks).flat().flatMap((g) => g.hooks.map((h) => h.command))
-  const has = (dir, skill) => existsSync(join(dir, 'skills', skill, 'SKILL.md'))
-  const checkNew = (label) => {
-    for (const dir of dirs) {
-      assert.ok(!has(dir, 'zz-old'), `${label} ${dir}: zz-old is gone`)
-      assert.ok(has(dir, 'parallel'), `${label} ${dir}: parallel is there`)
-      for (const name of lib.RETIRED_HOOKS) assert.ok(!commands(dir).some((c) => c.endsWith(` ${name}`)), `${label} ${dir}: ${name} is not registered`)
-    }
-  }
-  const checkPerson = (label) => {
-    for (const dir of dirs) {
-      assert.ok(commands(dir).includes('my-own-hook'), `${label} ${dir}: the person's hook stays`)
-      assert.equal(readFileSync(join(dir, 'skills', 'my-own-skill', 'SKILL.md'), 'utf8'), 'mine\n', `${label} ${dir}: the person's skill stays`)
-    }
-    assert.deepEqual(brokenLinks(), [], `${label}: no dangling link`)
-  }
-  const brokenLinks = () => {
-    const out = []
-    for (const dir of dirs) for (const sub of ['skills', 'agents', 'rules']) {
-      const d = join(dir, sub)
-      if (!existsSync(d)) continue
-      for (const name of readdirSync(d)) {
-        const p = join(d, name)
-        if (lstatSync(p).isSymbolicLink() && !existsSync(p)) out.push(p)
-      }
-    }
-    return out
+  // The person's own hook and skill.
+  const settings = JSON.parse(readFileSync(join(first, 'settings.json'), 'utf8'))
+  settings.hooks.PreToolUse.push({ matcher: 'Bash', hooks: [{ type: 'command', command: 'my-own-hook' }] })
+  writeFileSync(join(first, 'settings.json'), JSON.stringify(settings))
+  mkdirSync(join(first, 'skills', 'my-own-skill'), { recursive: true })
+  writeFileSync(join(first, 'skills', 'my-own-skill', 'SKILL.md'), 'mine\n')
+  const person = (label, dirs) => {
+    assert.ok(commands(first).includes('my-own-hook'), `${label}: the person's hook stays`)
+    assert.equal(readFileSync(join(first, 'skills', 'my-own-skill', 'SKILL.md'), 'utf8'), 'mine\n', `${label}: the person's skill stays`)
+    assert.deepEqual(dangling(dirs), [], `${label}: no dangling link`)
   }
 
-  commitChange(source, 'rules/orchestration.md', 'rule v2\n')
-  const up = W.run(flags)
-  assert.equal(up.status, 0, up.all)
-  checkNew('new')
-  checkPerson('new')
+  // New release, with the second account added only now.
+  mkdirSync(second, { recursive: true })
+  const r1 = W.run(['--source', source, '--skip-kit-tests', '--claude-config-dir', second])
+  assert.equal(r1.status, 0, r1.all)
+  for (const dir of [first, second]) {
+    for (const rel of NEW_ONLY) assert.ok(has(dir, rel), `new ${dir}: ${rel}`)
+    for (const name of lib.RETIRED_HOOKS) assert.ok(!commands(dir).some((c) => c.endsWith(` ${name}`)), `new ${dir}: ${name} is not registered`)
+  }
+  person('new', [first, second])
 
-  const same = W.run(flags)
-  assert.equal(same.status, 0, same.all)
-  checkNew('reinstall')
-  checkPerson('reinstall')
+  // The same release again with other flags: what was installed stays.
+  const r2 = W.run(['--source', source, '--skip-kit-tests', '--claude-config-dir', second, '--skip-gemini'])
+  assert.equal(r2.status, 0, r2.all)
+  for (const dir of [first, second]) for (const rel of NEW_ONLY) assert.ok(has(dir, rel), `reinstall ${dir}: ${rel}`)
+  person('reinstall', [first, second])
 
+  // The person edits one of our copies the old release lacks: theirs now, a rollback leaves it.
+  const edited = join(second, 'skills', 'modules', 'SKILL.md')
+  writeFileSync(edited, 'edited by the person\n')
+
+  // Rollback to the old release: what it ships, in both accounts — the second one included, though it came later.
   const back = W.run(['--rollback', '--skip-kit-tests'])
   assert.equal(back.status, 0, back.all)
   assert.equal(realpathSync(cur), oldRelease)
-  for (const dir of dirs) {
-    assert.ok(has(dir, 'zz-old'), `rollback ${dir}: the old release's skill is back`)
-    assert.ok(!has(dir, 'parallel'), `rollback ${dir}: the newer skill the old release lacks is removed`)
+  assert.equal(readFileSync(edited, 'utf8'), 'edited by the person\n', 'rollback: the edited copy stays')
+  assert.match(back.stdout, /left .*claude-account-2\/skills\/modules: no longer shipped, but changed/)
+  for (const dir of [first, second]) {
+    for (const rel of NEW_ONLY) if (join(dir, rel) !== edited) assert.ok(!has(dir, rel), `rollback ${dir}: ${rel} the old release lacks is removed`)
+    for (const rel of ['skills/handoff/SKILL.md', 'agents/verifier.md', 'rules/orchestration.md']) assert.ok(has(dir, rel), `rollback ${dir}: ${rel} of the old release is there`)
     assert.ok(commands(dir).some((c) => c.endsWith(' model-guard')), `rollback ${dir}: the old release's hooks are back`)
   }
-  checkPerson('rollback')
+  assert.equal(readFileSync(join(second, 'rules', 'orchestration.md'), 'utf8'), readFileSync(join(oldRelease, 'rules', 'orchestration.md'), 'utf8'), 'the rule is the old release\'s text')
+  person('rollback', [first, second])
 
-  const forward = W.run(flags)
-  assert.equal(forward.status, 0, forward.all)
-  checkNew('install after rollback')
-  checkPerson('install after rollback')
+  rmSync(join(second, 'skills', 'modules'), { recursive: true })
+  const r3 = W.run(['--source', source, '--skip-kit-tests', '--claude-config-dir', second])
+  assert.equal(r3.status, 0, r3.all)
+  for (const dir of [first, second]) {
+    for (const rel of NEW_ONLY) assert.ok(has(dir, rel), `forward ${dir}: ${rel}`)
+    for (const name of lib.RETIRED_HOOKS) assert.ok(!commands(dir).some((c) => c.endsWith(` ${name}`)), `forward ${dir}: ${name} is gone again`)
+  }
+  person('forward', [first, second])
 })
 
 test('rollback rebuilds Codex\'s index for the release it goes to', () => {

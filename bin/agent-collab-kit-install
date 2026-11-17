@@ -1204,7 +1204,6 @@ function pruneReleases(ctx, history, current, previous) {
   for (const name of fs.readdirSync(ctx.releasesDir).sort()) {
     if (!RELEASE_NAME.test(name) || keep.has(name) || !known.has(name)) continue
     fs.rmSync(path.join(ctx.releasesDir, name), { recursive: true, force: true })
-    fs.rmSync(releaseCopiesFile(ctx, name), { force: true })
     removed.push(name)
   }
   return removed
@@ -1485,58 +1484,35 @@ function copyDirAtomic(source, dest, journal) {
   })
 }
 
-// ── What each release copied (16.11.2026, kit-slim stage 1b) ─────────────────
-// A rollback goes to a release whose skills, agents and rules may differ from this installer's list. Each install
-// records the copies it made for its release in release-copies/<sha>.json; a rollback copies exactly that release's
-// set back and retires the newer copies it lacks (while they are as installed). A release installed before these
-// records existed gets one at the next install, derived from the copy manifest — what the earlier installs wrote.
-function releaseCopiesFile(ctx, sha) {
-  return path.join(ctx.kitDir, 'release-copies', `${sha}.json`)
-}
-
-function readReleaseCopies(ctx, sha) {
+// ── What a release ships, asked of that release (16.11.2026, kit-slim stage 1b) ─
+// Every installed release carries its own installer, which exports linkSpecs and runs nothing when required
+// (require.main guard). So what a release ships — for a rollback to it, or to recognise a link an older install
+// made — is asked of that release's installer, with this run's config directories and flags: true for a release
+// installed long before this code existed, and independent of the flags its own install ran with. A release whose
+// installer cannot be loaded or has no linkSpecs gives null; the caller says so.
+function releaseLinkSpecs(ctx, sha, over = {}) {
+  const file = path.join(ctx.releasesDir, sha, 'bin', 'agent-collab-kit-install')
   try {
-    const list = JSON.parse(fs.readFileSync(releaseCopiesFile(ctx, sha), 'utf8'))
-    return Array.isArray(list) ? list.filter((x) => x && typeof x.dest === 'string' && typeof x.rel === 'string' && (x.kind === 'dir' || x.kind === 'file')) : null
+    const mod = file === __filename ? module.exports : require(file)
+    if (typeof mod.linkSpecs !== 'function') return null
+    return mod.linkSpecs({ ...ctx, ...over })
   } catch {
     return null
   }
 }
 
-function writeReleaseCopies(ctx, sha, list, journal) {
-  const file = releaseCopiesFile(ctx, sha)
-  const before = lstatOrNull(file) ? fs.readFileSync(file) : null
-  ensureDir(path.dirname(file), journal)
-  writeFileAtomic(file, Buffer.from(`${JSON.stringify(list, null, 2)}\n`, 'utf8'), 0o600)
-  journal.add(`updated ${file}`, () => (before === null ? fs.rmSync(file, { force: true }) : writeFileAtomic(file, before, 0o600)))
-}
+// With every adapter on: what a release ships at all, so a flag or a vendor missing on this machine never makes a
+// copy look unshipped.
+const allAdapters = (ctx) => ({ codexPresent: true, geminiPresent: Boolean(ctx.geminiConfig), personalPresent: true })
 
-const copyRecord = (specs) => specs.filter((s) => s.posixCopy).map(({ dest, rel, kind }) => ({ dest, rel, kind }))
-
-// The previous release's set as the copy manifest knows it: the release path of a copy follows from where it sits.
-function copiesFromManifest(ctx) {
-  const roots = [...(ctx.claudeDirs || [path.join(ctx.home, '.claude')]).map((dir) => ({ dir, prefix: '' })), ...(ctx.geminiConfig ? [{ dir: path.dirname(ctx.geminiConfig), prefix: 'gemini/' }] : [])]
-  const list = []
-  for (const dest of Object.keys(readCopiedFilesManifest(ctx))) {
-    const root = roots.find(({ dir }) => dest.startsWith(dir + path.sep))
-    if (!root) continue
-    const sub = path.relative(root.dir, dest).split(path.sep).join('/')
-    const rel = sub === 'rules/personal.md' && !root.prefix ? 'personal/rules/personal.md' : root.prefix + sub
-    const st = lstatOrNull(dest)
-    list.push({ dest, rel, kind: st?.isDirectory() || (!st && !path.extname(dest)) ? 'dir' : 'file' })
+// Destinations any installed release ships: a link there that resolves into the kit was made by an install.
+function knownDestinations(ctx) {
+  const known = new Set()
+  if (!lstatOrNull(ctx.releasesDir)) return known
+  for (const sha of fs.readdirSync(ctx.releasesDir)) {
+    for (const spec of releaseLinkSpecs(ctx, sha, allAdapters(ctx)) || []) known.add(spec.dest)
   }
-  return list
-}
-
-// A rollback's link specs: the target release's recorded copies, plus the links this installer always makes.
-// Only copies inside the config directories this rollback manages (ctx.claudeDirs, Gemini's config): a directory
-// the person deleted after the record was written stays deleted.
-function rollbackLinkSpecs(ctx, record) {
-  const roots = [...(ctx.claudeDirs || [path.join(ctx.home, '.claude')]), ...(ctx.geminiConfig ? [path.dirname(ctx.geminiConfig)] : [])]
-  return [
-    ...linkSpecs(ctx).filter((spec) => !spec.posixCopy),
-    ...record.filter((x) => roots.some((root) => x.dest.startsWith(root + path.sep))).map((x) => ({ ...x, posixCopy: true, target: path.join(ctx.currentPath, x.rel) }))
-  ]
+  return known
 }
 
 function planLinksPosix(ctx, specs = linkSpecs(ctx)) {
@@ -1710,13 +1686,14 @@ function applyLinksPosix(ctx, plan, journal, changes) {
 // "No adapter would write it" is asked with every adapter on, so a flag or a vendor not present on this machine
 // never retires anything. Only destinations inside a directory this run manages (the Claude config directories
 // and Gemini's config) are considered: a config directory this run was not given keeps its copies.
-// A rollback retires too, against the copies the target release recorded (release-copies/<sha>.json); without a
-// record it retires nothing. POSIX only: the Windows manifest is left as it is (owner's decision of 16.11.2026).
-function planRetiredCopies(ctx, shippedDests = null) {
+// A rollback retires too, against what the target release's own installer ships (releaseLinkSpecs); when that
+// installer cannot say, nothing is retired. POSIX only: the Windows manifest is left as it is (owner's decision of
+// 16.11.2026).
+function planRetiredCopies(ctx, shippedSpecs = linkSpecs({ ...ctx, ...allAdapters(ctx) })) {
   if (IS_WINDOWS) return []
   const manifest_ = readCopiedFilesManifest(ctx)
-  const all = { ...ctx, codexPresent: true, geminiPresent: Boolean(ctx.geminiConfig), personalPresent: true }
-  const shipped = new Set([...(shippedDests || linkSpecs(all).map((spec) => spec.dest)), ...linkSpecs(ctx).filter((spec) => !spec.posixCopy).map((spec) => spec.dest)])
+  const shipped = new Set(shippedSpecs.map((spec) => spec.dest))
+  const known = knownDestinations(ctx)
   const roots = [...(ctx.claudeDirs || [path.join(ctx.home, '.claude')]), ...(ctx.geminiConfig ? [path.dirname(ctx.geminiConfig)] : [])]
   const inside = (dest) => roots.some((root) => dest.startsWith(root + path.sep))
   const plan = []
@@ -1731,8 +1708,9 @@ function planRetiredCopies(ctx, shippedDests = null) {
     plan.push({ dest, action: onDisk === hash ? 'remove' : 'leave', dir: st.isDirectory() })
   }
   // Before skills and agents became copies, an install linked them through `current`; a link to something this
-  // release does not ship dangles once `current` moves. A link that resolves inside the kit is ours by that alone
-  // (planLinksPosix recognises "ours" the same way), so it is removed; a link elsewhere is not looked at.
+  // release does not ship dangles once `current` moves. Removed only when an installed release ships that very
+  // destination and the link resolves inside the kit: a link the person made into the kit, under a name no release
+  // uses, is theirs — named, not removed.
   for (const root of roots) {
     for (const sub of ['skills', 'agents', 'rules']) {
       const dir = path.join(root, sub)
@@ -1741,7 +1719,8 @@ function planRetiredCopies(ctx, shippedDests = null) {
         const dest = path.join(dir, name)
         if (shipped.has(dest) || !fs.lstatSync(dest).isSymbolicLink()) continue
         const raw = fs.readlinkSync(dest)
-        if (insideKit(ctx, path.resolve(dir, raw))) plan.push({ dest, action: 'unlink', old: raw })
+        if (!insideKit(ctx, path.resolve(dir, raw))) continue
+        plan.push({ dest, action: known.has(dest) ? 'unlink' : 'leave-link', old: raw })
       }
     }
   }
@@ -1756,7 +1735,9 @@ function summarizeRetiredCopies(plan) {
         ? `remove ${item.dest} (no longer shipped)`
         : item.action === 'unlink'
           ? `remove link ${item.dest} -> ${item.old} (no longer shipped)`
-          : `leave ${item.dest} (no longer shipped, changed since installed — yours now)`
+          : item.action === 'leave-link'
+            ? `leave link ${item.dest} -> ${item.old} (into the kit, but no installed release ships that name — yours)`
+            : `leave ${item.dest} (no longer shipped, changed since installed — yours now)`
     )
 }
 
@@ -1780,6 +1761,9 @@ function applyRetiredCopies(ctx, plan, journal, changes) {
       fs.rmSync(item.dest, { recursive: true, force: true })
       journal.add(`removed ${item.dest}`, () => (item.dir ? writeDirBuffers(item.dest, before) : writeFileAtomic(item.dest, before, 0o644)))
       changes.push(`removed ${item.dest} (no longer shipped)`)
+    } else if (item.action === 'leave-link') {
+      changes.push(`left link ${item.dest} -> ${item.old}: it points into the kit, but no installed release ships that name — yours`)
+      continue
     } else if (item.action === 'leave') {
       changes.push(`left ${item.dest}: no longer shipped, but changed since it was installed — yours now, delete it yourself if unneeded`)
     }
@@ -3791,10 +3775,8 @@ async function install(ctx) {
       }
     }
     assertConfigDirsInside(ctx)
-    if (!IS_WINDOWS && previous && previous !== source.sha && !readReleaseCopies(ctx, previous)) writeReleaseCopies(ctx, previous, copiesFromManifest(ctx), journal)
     applyLinks(ctx, plan.links, journal, changes)
     applyRetiredCopies(ctx, plan.retired, journal, changes)
-    if (!IS_WINDOWS) writeReleaseCopies(ctx, source.sha, copyRecord(linkSpecs(ctx)), journal)
     const broken = brokenLinks(ctx)
     if (broken.length) throw new InstallError(`links do not resolve after install: ${broken.join(', ')}`)
     for (const c of MCP_CLIENTS) {
@@ -3884,11 +3866,13 @@ function rollback(baseCtx) {
   if (!lstatOrNull(path.join(ctx.releasesDir, target, 'bin', 'agent-collab-kit-hook'))) {
     throw new InstallError(`release ${target} predates the rename to agent-collab-kit: its hook launcher has the old name, so the hooks would stop working. To go back that far, install that commit with its own installer.`)
   }
-  // The target release's own set of copies when it is recorded; otherwise this installer's list, as before.
-  const record = IS_WINDOWS ? null : readReleaseCopies(ctx, target)
-  const links = record ? planLinksPosix(ctx, rollbackLinkSpecs(ctx, record)) : planLinks(ctx)
-  const retired = record ? planRetiredCopies(ctx, record.map((x) => x.dest)) : []
-  if (!record && !IS_WINDOWS) out(`note: release ${target} has no record of its copies (installed before they were recorded): copies follow this installer's list, and none is removed`)
+  // What the target release ships, asked of its own installer: its copies are put back in every config directory
+  // this rollback manages, and the newer copies it lacks are retired while they are as installed.
+  const targetSpecs = IS_WINDOWS ? null : releaseLinkSpecs(ctx, target)
+  const targetAll = targetSpecs && releaseLinkSpecs(ctx, target, allAdapters(ctx))
+  const links = targetSpecs ? planLinksPosix(ctx, targetSpecs) : planLinks(ctx)
+  const retired = targetAll ? planRetiredCopies(ctx, targetAll) : []
+  if (!targetSpecs && !IS_WINDOWS) out(`note: the installer of release ${target} cannot say what it ships: copies follow this installer's list, and none is removed`)
   const missing = REQUIRED_PATHS.filter((rel) => !lstatOrNull(path.join(ctx.releasesDir, target, rel)))
 
   // settings.json keeps calling hooks through `current`: without this, a release that lacks a module

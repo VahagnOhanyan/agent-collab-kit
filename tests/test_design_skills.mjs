@@ -523,3 +523,18 @@ test('a copy no longer installed for a vendor, or of a skill that left the regis
   assert.match(res('claude', 'old'), /^kept: no longer in this registry, but the copy does not say which registry/)
   assert.ok(fs.existsSync(path.join(root, 'c', 'swift', 'SKILL.md')), 'what is still installed stays')
 })
+
+test('two registries with the same skill id: neither updates nor removes the copy the other installed', async () => {
+  const { root, regFile, vs } = await world()
+  const targets = { claude: [path.join(root, 'c')], codex: [], gemini: [path.join(root, 'g')] }
+  vs.installNative(vs.loadRegistry(regFile), { targets })
+  // Registry B: the same skills, its own directory (so its own name); Gemini is not native for any of them.
+  const other = JSON.parse(fs.readFileSync(regFile, 'utf8'))
+  other.skills = other.skills.map((s) => ({ ...s, providers: { ...s.providers, gemini: 'none' } }))
+  const bFile = path.join(root, 'registry-b', 'registry.json')
+  write(bFile, JSON.stringify(other))
+  const rows = vs.installNative(vs.loadRegistry(bFile), { targets })
+  assert.ok(rows.filter((r) => r.provider === 'claude').every((r) => r.result === `kept: installed by the ${path.basename(root)} registry`), JSON.stringify(rows))
+  assert.ok(!rows.some((r) => /remove/.test(r.result)), 'nothing of the first registry is removed')
+  for (const id of ['swift', 'glass']) assert.ok(fs.existsSync(path.join(root, 'g', id, 'SKILL.md')), `${id} stays for gemini`)
+})

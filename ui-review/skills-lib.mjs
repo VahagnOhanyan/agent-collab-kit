@@ -525,6 +525,19 @@ export function installNative(reg, { providers = PROVIDERS, ids = null, targets 
           row('kept: not a directory')
           continue
         }
+        // Another registry's copy (both registries install into the same directories): not this registry's to
+        // update, whatever its id.
+        const owner = (() => {
+          try {
+            return readJson(path.join(dst, MARKER)).registry
+          } catch {
+            return undefined
+          }
+        })()
+        if (owner && reg.registry && owner !== reg.registry) {
+          row(`kept: installed by the ${owner} registry`)
+          continue
+        }
         if (fs.existsSync(dst)) {
           const have = entries(dst)
           const drift = managed.filter((f) => {
@@ -618,6 +631,8 @@ function retireNative(reg, { providers, targets, dryRun }) {
         const skill = byId.get(name)
         if (skill && skill.providers[p] === 'native') continue
         const row = (result) => rows.push({ id: name, provider: p, target: dst, result })
+        // Another registry's copy is never this registry's to remove, even under an id this registry also has.
+        if (marker.registry && marker.registry !== reg.registry) continue
         if (!skill && marker.registry !== reg.registry) {
           if (!marker.registry) row('kept: no longer in this registry, but the copy does not say which registry installed it — delete it yourself if unneeded')
           continue

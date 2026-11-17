@@ -90,9 +90,16 @@ function cleanEnv() {
   return env
 }
 
-function makeSource(name, mutate) {
+function makeSource(name, mutate, { commit = null } = {}) {
   const dir = join(BASE, `src-${name}`)
-  cpSync(TEMPLATE, dir, { recursive: true, verbatimSymlinks: true })
+  // `commit`: the kit as it was at that commit (git archive of this repository), for a release made by its own
+  // installer; otherwise the working tree's template.
+  if (commit) {
+    mkdirSync(dir, { recursive: true })
+    const tar = spawnSync('/bin/sh', ['-c', 'git -C "$1" archive "$2" | tar -x -C "$3"', 'sh', KIT, commit, dir], { encoding: 'utf8' })
+    if (tar.status !== 0) throw new Error(`git archive ${commit}: ${tar.stderr}`)
+    mkdirSync(join(dir, 'agents'), { recursive: true })
+  } else cpSync(TEMPLATE, dir, { recursive: true, verbatimSymlinks: true })
   mutate?.(dir)
   git(dir, ['init', '-q', '-b', 'main'])
   git(dir, ['add', '-A'])
@@ -264,7 +271,11 @@ function makeWorld(name, { codex = CODEX_FIXTURE, claudeState = null } = {}) {
     home,
     bindir,
     run(args, extraEnv = {}) {
-      const r = spawnSync(process.execPath, [INSTALLER, '--home', home, '--bindir', bindir, '--claude-bin', claude, ...args], {
+      return this.runWith(INSTALLER, args, extraEnv)
+    },
+    // Another installer — an older commit's own, for transition tests — in the same world.
+    runWith(installer, args, extraEnv = {}) {
+      const r = spawnSync(process.execPath, [installer, '--home', home, '--bindir', bindir, '--claude-bin', claude, ...args], {
         env: { ...env, ...extraEnv },
         encoding: 'utf8',
         timeout: 15 * 60 * 1000
