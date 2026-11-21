@@ -104,7 +104,7 @@
     },
     {
       "ref": "fable",
-      "id": "claude-fable-5-1",
+      "id": "claude-fable-5-2",
       "vendor": "anthropic",
       "agent": "claude",
       "level": "L3",
