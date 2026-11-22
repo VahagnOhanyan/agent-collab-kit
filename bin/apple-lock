@@ -1,36 +1,57 @@
 #!/usr/bin/env bash
-# apple-lock — run one command under THE machine lock for Apple developer tools.
+# apple-lock — run one command under a lock for Apple developer tools.
 #
 #   apple-lock <command> [args…]
 #
-# Xcode, the simulators and the connected phone are one resource per machine:
-# every session of every project on the machine and every agent
-# (Claude, its subagents, Codex) shares them. Two of them at once is how test
-# runs died on 25.09.2026: one session's `simctl launch` / device build ran
-# while another session's `xcodebuild test` was cloning its simulator, and the
-# clone vanished mid-run ("(ipc/mig) server died", "No matching device … in
-# set …/XCTestDevices", "Channel disconnected"). A lock that only the test
-# script took did not help — everything else ran past it.
+# Two locks, chosen by what the command is (owner's decision of 21.11.2026:
+# another project's build must not hold this project back):
 #
-# What goes through here (regulation: ~/agent-collab-kit/rules/apple-toolchain.md):
-# `xcodebuild` build/test, `simctl boot|shutdown|erase|install|launch|clone`,
-# `devicectl … install|launch`, and any script that runs them.
+#   THE MACHINE LOCK — everything that touches the simulators or the phone.
+#     The simulator service and the connected phone are one resource per
+#     machine: every session of every project and every agent (Claude, its
+#     subagents, Codex) shares them. Two at once is how test runs died on
+#     25.09.2026: one session's `simctl launch` ran while another session's
+#     `xcodebuild test` was cloning its simulator, and the clone vanished
+#     mid-run ("(ipc/mig) server died", "No matching device … in set
+#     …/XCTestDevices", "Channel disconnected").
+#     Taken for: `xcodebuild` with `test` / `test-without-building` or any
+#     action that is not a build, `simctl boot|shutdown|erase|install|launch|
+#     clone|delete`, `devicectl … install|uninstall|launch`, and any other
+#     command or script given to apple-lock.
+#
+#   A BUILD LOCK — one per build folder. Compiling touches no simulator, so
+#     two projects build at the same time; two builds into the SAME folder do
+#     not (they would write over each other), and wait their turn.
+#     Taken for: `xcodebuild` whose only actions are `build`,
+#     `build-for-testing`, `clean`, `analyze`, `archive`. The folder is the
+#     command's `-derivedDataPath`; without one, its `-project`/`-workspace`;
+#     without that, the directory it runs in.
+#
+# A script that builds and then tests asks for the build lock itself and for
+# the machine lock around its test run (APPLE_LOCK_SCOPE below) — always in
+# that order, build lock first.
+#
+# Regulation: ~/agent-collab-kit/rules/apple-toolchain.md.
 #
 # Behaviour:
-#   - One holder at a time: `lockf` on /tmp/apple-dev.lock, commands run in the
-#     order they asked. The holder is written to /tmp/apple-dev.lock.owner
-#     (project, pid, command, start) and removed when it ends.
+#   - One holder of a lock at a time: `lockf` on the lock's file, commands run
+#     in the order they asked. The holder is written to <lock file>.owner
+#     (project, pid, command, start) and removed when it ends. The machine
+#     lock's file is /tmp/apple-dev.lock.
 #   - A waiter prints who holds the lock once a minute, and gives up after
 #     APPLE_LOCK_WAIT seconds (default 3600) with exit 75 — it never kills or
 #     pre-empts the holder.
-#   - Nested: a command already running under the lock (APPLE_LOCK_HELD=1 in its
-#     environment) runs its inner calls directly — taking the lock again from
-#     inside would wait for itself forever.
+#   - Nested: a command already running under the machine lock
+#     (APPLE_LOCK_HELD=1) runs its inner calls directly — taking the lock again
+#     from inside would wait for itself forever. The same for a build inside
+#     the build lock of the same folder (APPLE_BUILD_LOCK_HELD names it). A
+#     command inside a build lock that needs the machine lock takes it.
+#   - APPLE_LOCK_SCOPE=machine|build forces the choice; APPLE_LOCK_KEY names
+#     the build folder for a script that is not itself `xcodebuild`.
 #   - Exit status is the command's own.
 set -uo pipefail
 
-LOCK_FILE="${APPLE_LOCK_FILE:-/tmp/apple-dev.lock}"
-OWNER_FILE="${LOCK_FILE}.owner"
+MACHINE_LOCK_FILE="${APPLE_LOCK_FILE:-/tmp/apple-dev.lock}"
 WAIT_TOTAL="${APPLE_LOCK_WAIT:-3600}"
 STEP="${APPLE_LOCK_STEP:-60}"
 
@@ -41,23 +62,102 @@ fi
 
 # Inner mode: we are the holder. Record it, run, clear.
 if [[ "${APPLE_LOCK_INNER:-}" == "1" ]]; then
-  unset APPLE_LOCK_INNER
-  export APPLE_LOCK_HELD=1
+  # A waiter started by the script as it was before the two locks names
+  # neither: it waits for the machine lock, as it always did.
+  inner_file="${APPLE_LOCK_INNER_FILE:-$MACHINE_LOCK_FILE}"
+  owner_file="${inner_file}.owner"
+  if [[ "${APPLE_LOCK_INNER_SCOPE:-machine}" == "machine" ]]; then
+    export APPLE_LOCK_HELD=1
+  else
+    export APPLE_BUILD_LOCK_HELD="${inner_file}"
+  fi
+  unset APPLE_LOCK_INNER APPLE_LOCK_INNER_FILE APPLE_LOCK_INNER_SCOPE APPLE_LOCK_SCOPE APPLE_LOCK_KEY
   # Tells the outer loop the command RAN (so its status is the command's, even
   # when that status is 75 — the code lockf uses for "not acquired in time").
   [[ -n "${APPLE_LOCK_RAN:-}" ]] && : > "$APPLE_LOCK_RAN"
   unset APPLE_LOCK_RAN
   printf 'project=%s pid=%s since=%s cmd=%s\n' \
-    "$(basename "${PWD}")" "$PPID" "$(date '+%Y-%m-%d %H:%M:%S')" "$*" > "$OWNER_FILE"
-  cleanup() { rm -f "$OWNER_FILE"; }
+    "$(basename "${PWD}")" "$PPID" "$(date '+%Y-%m-%d %H:%M:%S')" "$*" > "$owner_file"
+  cleanup() { rm -f "$owner_file"; }
   trap cleanup EXIT
   "$@"
   exit $?
 fi
 
-# Already under the lock: run directly.
+# Already under the machine lock: everything inside runs directly.
 if [[ "${APPLE_LOCK_HELD:-}" == "1" ]]; then
   exec "$@"
+fi
+
+# ── Which lock ──────────────────────────────────────────────────────────────
+# → "build" when the command is xcodebuild and every action it names is one
+# that only compiles; "machine" otherwise. An xcodebuild with no action builds.
+scope_of() {
+  local args=("$@") index=0 saw_xcodebuild=0 word
+  # Skip `env VAR=…` and `xcrun` in front of the tool.
+  while (( index < ${#args[@]} )); do
+    word="${args[$index]}"
+    case "$word" in
+      env|xcrun|*/env|*/xcrun|*=*) index=$((index + 1)) ;;
+      *) break ;;
+    esac
+  done
+  [[ "$(basename "${args[$index]:-}")" == "xcodebuild" ]] && saw_xcodebuild=1
+  (( saw_xcodebuild )) || { echo machine; return; }
+  index=$((index + 1))
+  while (( index < ${#args[@]} )); do
+    word="${args[$index]}"
+    case "$word" in
+      # Options that take a value: the value is not an action.
+      -project|-workspace|-scheme|-target|-configuration|-destination|-derivedDataPath|-sdk|-arch|-xcconfig|\
+      -resultBundlePath|-archivePath|-clonedSourcePackagesDirPath|-toolchain|-jobs|-destination-timeout|\
+      -default-test-execution-time-allowance|-maximum-test-execution-time-allowance|-collect-test-diagnostics|\
+      -test-timeouts-enabled|-testPlan|-only-testing|-skip-testing|-resultStreamPath|-parallel-testing-worker-count|\
+      -maximum-concurrent-test-device-destinations|-maximum-concurrent-test-simulator-destinations|\
+      -exportArchive|-exportPath|-exportOptionsPlist|-packageCachePath|-IDEPackageSupportDisableManifestSandbox)
+        index=$((index + 2)); continue ;;
+      -*|*=*) index=$((index + 1)); continue ;;
+      build|build-for-testing|clean|analyze|archive) index=$((index + 1)); continue ;;
+      *) echo machine; return ;;
+    esac
+  done
+  echo build
+}
+
+# The build folder of an xcodebuild command, as an absolute path.
+key_of() {
+  local args=("$@") index=0 derived="" project=""
+  while (( index < ${#args[@]} )); do
+    case "${args[$index]}" in
+      -derivedDataPath) derived="${args[$((index + 1))]:-}" ;;
+      -project|-workspace) project="${args[$((index + 1))]:-}" ;;
+    esac
+    index=$((index + 1))
+  done
+  local key="${derived:-${project:-.}}"
+  [[ "$key" == /* ]] || key="${PWD}/${key}"
+  printf '%s' "$key"
+}
+
+scope="${APPLE_LOCK_SCOPE:-$(scope_of "$@")}"
+if [[ "$scope" == "build" ]]; then
+  key="${APPLE_LOCK_KEY:-$(key_of "$@")}"
+  [[ "$key" == /* ]] || key="${PWD}/${key}"
+  LOCK_FILE="/tmp/apple-build.$(printf '%s' "$key" | shasum | cut -c1-16).lock"
+  # A build inside the build lock of the same folder runs directly.
+  if [[ "${APPLE_BUILD_LOCK_HELD:-}" == "$LOCK_FILE" ]]; then
+    exec "$@"
+  fi
+else
+  scope="machine"
+  LOCK_FILE="$MACHINE_LOCK_FILE"
+fi
+OWNER_FILE="${LOCK_FILE}.owner"
+
+# Says which lock the command would take, and takes none.
+if [[ "${APPLE_LOCK_EXPLAIN:-}" == "1" ]]; then
+  echo "$scope $LOCK_FILE"
+  exit 0
 fi
 
 ran_marker="$(mktemp -t apple-lock-ran)"
@@ -68,7 +168,8 @@ while :; do
   # Never wait past the budget: the last step is only what is left of it.
   step=$(( WAIT_TOTAL - waited < STEP ? WAIT_TOTAL - waited : STEP ))
   (( step < 1 )) && step=1
-  APPLE_LOCK_INNER=1 APPLE_LOCK_RAN="$ran_marker" lockf -s -k -t "$step" "$LOCK_FILE" "$0" "$@"
+  APPLE_LOCK_INNER=1 APPLE_LOCK_INNER_FILE="$LOCK_FILE" APPLE_LOCK_INNER_SCOPE="$scope" APPLE_LOCK_RAN="$ran_marker" \
+    lockf -s -k -t "$step" "$LOCK_FILE" "$0" "$@"
   status=$?
   # The command ran: its status is final, whatever it is.
   if [[ -f "$ran_marker" ]]; then exit $status; fi
@@ -80,5 +181,5 @@ while :; do
     echo "apple-lock: gave up after ${waited}s — held by: ${holder}" >&2
     exit 75
   fi
-  echo "apple-lock: waiting ${waited}s — held by: ${holder}" >&2
+  echo "apple-lock: waiting ${waited}s for the ${scope} lock — held by: ${holder}" >&2
 done
