@@ -4,7 +4,7 @@
 // его пишет collab (domain/worktrees.mjs).
 import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
@@ -144,6 +144,196 @@ test('разбор: безопасные формы и текст, где сло
   }
 });
 
+test('разбор: слово, разрезанное кавычками или экранированием, остаётся тем же словом', () => {
+  // bash склеивает `re""set` в `reset` раньше, чем git его увидит — быстрый путь по сырому тексту этого не видел
+  for (const command of ['git re""set --hard', "git sta''sh", 'git st\\ash pop', "git $'re\\x73et' --hard", 'g""it stash', 'git chec""kout -- a.js', "git cl'ea'n -fd"]) {
+    assert.ok(blocked(command).length > 0, `должно находиться: ${command}`);
+  }
+  for (const command of ['echo "re\\"\\"set"', "grep -rn 'sta''sh' src", 'git commit -m "re\\"\\"set --hard"']) {
+    assert.deepEqual(blocked(command), [], `не должно находиться: ${command}`);
+  }
+});
+
+test('разбор: git за управляющим словом оболочки и в eval находится', () => {
+  for (const command of [
+    '{ git stash; }',
+    'if true; then git reset --hard; fi',
+    'if git stash; then echo ok; fi',
+    'for f in a b; do git stash; done',
+    'while git reset --hard; do :; done',
+    '! git stash',
+    'f() { git stash; }; f',
+    'function f { git reset --hard; }; f',
+    'true && { git clean -fd; }',
+    "eval 'git reset --hard'",
+    'eval git stash',
+    'eval "git stash" pop',
+    'time git stash',
+  ]) {
+    assert.ok(blocked(command).length > 0, `должно находиться: ${command}`);
+  }
+  for (const command of ['if true; then git status; fi', '{ echo git stash; }', "eval 'git status'", 'for f in a; do echo reset; done', '{ git stash list; }']) {
+    assert.deepEqual(blocked(command), [], `не должно находиться: ${command}`);
+  }
+});
+
+test('разбор: подкоманда git, собранная подстановкой, рядом с опасным словом — находится', () => {
+  for (const command of ['c=reset; git $c --hard', 'c=reset; git "$c" --hard', 'git $(echo reset) --hard', 'git `echo stash`']) {
+    assert.ok(blocked(command).length > 0, `должно находиться: ${command}`);
+  }
+  assert.deepEqual(blocked('git $SUB status'), [], 'без опасных слов в команде разбор не начинается');
+});
+
+test('разбор: checkout, который перезаписывает файлы без `--`, и switch, который отбрасывает правки', () => {
+  // два слова без дефиса — <ревизия> <путь>: файлы перезаписываются всегда
+  for (const command of ['git checkout HEAD src/a.js', 'git checkout main a.txt b.txt', 'git switch -f main', 'git switch --force main', 'git switch --discard-changes main', 'git switch --disc main']) {
+    assert.ok(blocked(command).length > 0, `должно находиться: ${command}`);
+  }
+  // одно слово — ветка или путь: перезапись, только если такой путь есть в каталоге вызова
+  const onDisk = { pathExists: (p) => p === '/w/copy/a.txt' || p === '/w/copy/src' };
+  assert.ok(dangerousGitCalls('git checkout a.txt', CWD, HOME, onDisk).length > 0);
+  assert.ok(dangerousGitCalls('git checkout src', CWD, HOME, onDisk).length > 0);
+  assert.ok(dangerousGitCalls('cd /w/copy/src && git checkout ../a.txt', CWD, HOME, onDisk).length > 0);
+  assert.deepEqual(dangerousGitCalls('git checkout main', CWD, HOME, onDisk), []);
+  assert.deepEqual(dangerousGitCalls('git checkout a.txt', '/w/other', HOME, onDisk), [], 'путь считается от каталога вызова');
+  for (const command of ['git checkout main', 'git checkout -b feature', 'git checkout -b feature origin/main', 'git checkout -B feature origin/main', 'git checkout --orphan clean', 'git checkout --detach HEAD~1', 'git switch main', 'git switch -c new', 'git switch -c new origin/main', 'git switch --detach HEAD']) {
+    assert.deepEqual(blocked(command), [], `не должно находиться: ${command}`);
+  }
+});
+
+test('разбор: `$\'\\uXXXX\'`, слитные короткие флаги и операнды, которые раскроет оболочка', () => {
+  for (const command of [
+    // bash ≥ 4.2 и zsh читают `\u0072` как `r`
+    "git $'\\u0072eset' --hard",
+    "git $'\\U00000073tash'",
+    // git читает `-qf` как `-q -f`
+    'git checkout -qf HEAD',
+    'git checkout -fq main',
+    'git switch -qf main',
+    'git switch -fq main',
+    // оболочка подставит несколько путей — это уже `<ревизия> <путь>` или список путей
+    'git checkout *',
+    'git checkout ./*',
+    'git checkout src/*.js',
+    'git checkout "$f"',
+    'git checkout $(git diff --name-only)',
+    'git checkout `git ls-files -m`',
+  ]) {
+    assert.ok(blocked(command).length > 0, `должно находиться: ${command}`);
+  }
+  // значение `-b`/`-c` слитно — имя ветки, а не флаги: `-bf` создаёт ветку `f`
+  for (const command of ['git checkout -bf', 'git checkout -qb fix', 'git switch -cf', 'git switch -qc fix', 'git checkout -q main']) {
+    assert.deepEqual(blocked(command), [], `не должно находиться: ${command}`);
+  }
+});
+
+test('разбор: git за присваиванием, за обёрткой перед оболочкой, в find -exec, под именем из переменной и алиасом', () => {
+  for (const command of [
+    'LC_ALL=C git stash',
+    'GIT_EDITOR=true LC_ALL=C git reset --hard',
+    "env bash -c 'git stash'",
+    "sudo sh -c 'git reset --hard'",
+    "time bash -c 'git stash'",
+    'find . -name a.txt -exec git reset --hard ;',
+    'g=git; $g reset --hard',
+    '"$GIT" stash',
+    '${GIT:-git} clean -fd',
+    'git -c alias.r=reset r --hard',
+    'git -c alias.s=stash s',
+  ]) {
+    assert.ok(blocked(command).length > 0, `должно находиться: ${command}`);
+  }
+  for (const command of ['LC_ALL=C git status', "env bash -c 'git status'", '$EDITOR notes.txt # reset', 'git -c core.pager=cat stash list', '"$GIT" stash list']) {
+    assert.deepEqual(blocked(command), [], `не должно находиться: ${command}`);
+  }
+});
+
+test('разбор: `git -C $(…) <подкоманда>` — каталог вычисляется, подкоманда читается как обычно', () => {
+  // раньше подкоманда считалась «собранной подстановкой», и обычная смена ветки блокировалась
+  for (const command of ['git -C $(git rev-parse --show-toplevel) checkout main', 'git -C $(pwd) switch main', 'git -C `pwd` status', 'git --work-tree $(pwd) stash list']) {
+    assert.deepEqual(blocked(command), [], `не должно находиться: ${command}`);
+  }
+  for (const command of ['git -C $(pwd) reset --hard', 'git -C $(git rev-parse --show-toplevel) stash', 'git -C `pwd` clean -fd', 'git -C $(dirname $(pwd)) reset --hard']) {
+    const calls = blocked(command);
+    assert.ok(calls.length > 0, `должно находиться: ${command}`);
+    assert.equal(calls[0].dir, CWD, 'каталог неизвестен — считается каталогом вызова');
+  }
+});
+
+test('разбор: find запускает только то, что стоит после -exec', () => {
+  for (const command of [
+    // `/bin/bash` здесь — где искать, а не что запустить
+    'find /bin/bash -name bash -exec git reset --hard \\;',
+    'find . -name a.txt -execdir git stash \\;',
+    "find . -maxdepth 1 -exec bash -c 'git reset --hard' \\;",
+    'find . -name a.txt -exec git clean -fd {} +',
+  ]) {
+    assert.ok(blocked(command).length > 0, `должно находиться: ${command}`);
+  }
+  // слова git и stash как имена для поиска — не команда
+  for (const command of ['find . -name git -o -name stash', 'find . -name stash -type d', 'find . -name reset -exec git status \\;', 'find . -name git -exec ls {} \\;']) {
+    assert.deepEqual(blocked(command), [], `не должно находиться: ${command}`);
+  }
+});
+
+test('разбор: --pathspec-from-file, bash -ce и алиас через --config-env', () => {
+  for (const command of [
+    'git checkout --pathspec-from-file=paths.txt',
+    'git checkout --pathspec-from-file paths.txt',
+    "bash -ce 'git reset --hard'",
+    "sh -ec 'git stash'",
+    "bash -o pipefail -c 'git stash'",
+    'SUB=reset git --config-env=alias.r=SUB r --hard',
+    'SUB=stash git --config-env alias.s=SUB s',
+  ]) {
+    assert.ok(blocked(command).length > 0, `должно находиться: ${command}`);
+  }
+  for (const command of ["bash -ce 'git status'", 'bash -e scripts/reset.sh']) {
+    assert.deepEqual(blocked(command), [], `не должно находиться: ${command}`);
+  }
+});
+
+test('разбор: несколько -C подряд — каждый от предыдущего', () => {
+  assert.equal(blocked('git -C hooks -C .. reset --hard')[0].dir, CWD);
+  assert.equal(blocked('git -C /abs -C rel stash')[0].dir, '/abs/rel');
+  assert.equal(blocked('git -C rel -C /abs stash')[0].dir, '/abs');
+});
+
+test('разбор: опасная подкоманда, которой аргументы даёт оболочка, — находится; чтение и создание ветки — нет', () => {
+  // что подставится, хук знать не может: `--hard`, `-f` или путь
+  for (const command of [
+    'git reset $(printf %s --hard)',
+    'git switch $(printf %s -f) main',
+    'git reset "$mode"',
+    'git reset `echo --hard`',
+    'git restore --staged "$f"',
+    'git clean $flags',
+    'git switch "$b"',
+  ]) {
+    assert.ok(blocked(command).length > 0, `должно находиться: ${command}`);
+  }
+  for (const command of [
+    'git stash list $(echo -p)',
+    'git stash show "$ref"',
+    'git checkout -b feature $(git rev-parse --abbrev-ref HEAD)',
+    'git checkout -b feature "$base"',
+    'git checkout --detach "$sha"',
+    'git status $(echo reset)',
+    'git log --grep="$(echo clean)"',
+  ]) {
+    assert.deepEqual(blocked(command), [], `не должно находиться: ${command}`);
+  }
+});
+
+test('разбор: стартовая ревизия новой ветки — не путь, даже если такой каталог есть', () => {
+  const onDisk = { pathExists: (p) => p === '/w/copy/main' };
+  for (const command of ['git checkout -b feature main', 'git checkout -B feature main', 'git checkout -bfeature main', 'git checkout --orphan clean main', 'git checkout --detach main']) {
+    assert.deepEqual(dangerousGitCalls(command, CWD, HOME, onDisk), [], `не должно находиться: ${command}`);
+  }
+  // без флага создания ветки одно слово, совпавшее с путём, — по-прежнему путь
+  assert.ok(dangerousGitCalls('git checkout main', CWD, HOME, onDisk).length > 0);
+});
+
 test('разбор: каталог вызова учитывает cd и git -C', () => {
   assert.equal(dangerousGitCalls('git stash', '/w/copy', HOME)[0].dir, '/w/copy');
   assert.equal(dangerousGitCalls('cd ../other && git stash', '/w/copy', HOME)[0].dir, '/w/other');
@@ -210,6 +400,95 @@ withWorld('снимок для аудита — тоже под запретом
   const r = w.bash('git reset --hard', w.snapshot);
   assert.equal(r.code, 2);
   assert.match(r.err, /снимок/);
+});
+
+// Формы, которые хук раньше не видел. Каждая проверяется дважды: настоящий bash с настоящим git на деле стирает
+// незакоммиченную правку (значит, форма опасна, а не выглядит опасной), и хук в привязанной копии её блокирует.
+const BASH = ['/bin/bash', '/usr/bin/bash'].find((b) => !WINDOWS && spawnSync(b, ['-c', 'true']).status === 0) ?? null;
+const ERASING_FORMS = [
+  'git re""set --hard',
+  "git re's'et --hard",
+  '{ git reset --hard; }',
+  'if true; then git reset --hard; fi',
+  'for f in a; do git reset --hard; done',
+  '! git reset --hard',
+  'f() { git reset --hard; }; f',
+  "eval 'git reset --hard'",
+  'eval git reset --hard',
+  'c=reset; git $c --hard',
+  'git checkout a.txt',
+  'git checkout HEAD a.txt',
+  'git switch -f agent/tsk_1-work',
+  'git switch --discard-changes agent/tsk_1-work',
+  'git checkout -qf HEAD',
+  'git switch -qf agent/tsk_1-work',
+  'git checkout ./*',
+  'git checkout $(git ls-files -m)',
+  'LC_ALL=C git reset --hard',
+  "env bash -c 'git reset --hard'",
+  'find . -name a.txt -exec git reset --hard \\;',
+  'g=git; $g reset --hard',
+  'git -c alias.r=reset r --hard',
+  'git -C $(pwd) reset --hard',
+  'find /bin/bash . -maxdepth 1 -name a.txt -exec git reset --hard \\;',
+  'git reset $(printf %s --hard)',
+  'git switch $(printf %s -f) agent/tsk_1-work',
+  "bash -ce 'git reset --hard'",
+  'git checkout --pathspec-from-file=.paths.txt',
+  'git -C .sub -C .. reset --hard',
+  'SUB=reset git --config-env=alias.r=SUB r --hard',
+];
+
+test('настоящий bash нужен тесту стирающих форм', { skip: WINDOWS ? 'POSIX-оболочка' : false }, () => {
+  assert.ok(BASH, 'bash не найден: тест ниже ничего бы не проверил');
+});
+
+withWorld('настоящий bash: каждая из новых форм стирает незакоммиченную правку, и хук в копии её блокирует', (w) => {
+  if (!BASH) return;
+  w.bind();
+  const file = join(w.copy, 'a.txt');
+  const bashEnv = { ...gitEnv, PATH: `${dirname(GIT)}:${process.env.PATH}` };
+  writeFileSync(join(w.copy, '.paths.txt'), 'a.txt\n'); // для --pathspec-from-file; с точки — чтобы `./*` его не брал
+  mkdirSync(join(w.copy, '.sub')); // для `-C .sub -C ..`
+  for (const command of ERASING_FORMS) {
+    writeFileSync(file, 'несохранённая работа\n');
+    const ran = spawnSync(BASH, ['-c', command], { cwd: w.copy, env: bashEnv, encoding: 'utf8' });
+    assert.equal(readFileSync(file, 'utf8'), 'a\n', `bash должен был стереть правку командой ${command}: ${ran.stderr}`);
+    const r = w.bash(command, w.copy);
+    assert.equal(r.code, 2, `${command}: хук должен блокировать, stderr=${r.err}`);
+    assert.match(r.err, /tsk_1/);
+  }
+});
+
+withWorld('в привязанной копии новая ветка от ревизии, совпавшей с каталогом, и find по именам git и stash проходят', (w) => {
+  w.bind();
+  // каталог с именем существующей ветки: стартовая ревизия `checkout -b` не должна читаться как путь
+  mkdirSync(join(w.copy, 'agent', 'tsk_1-work'), { recursive: true });
+  for (const command of ['git checkout -b feature3 agent/tsk_1-work', 'find . -name git -o -name stash', 'git stash list', 'git checkout -b feature4 $(git rev-parse --abbrev-ref HEAD)']) {
+    const r = w.bash(command, w.copy);
+    assert.equal(r.code, 0, `${command}: ${r.err}`);
+  }
+  // а то же слово без флага создания ветки — и ветка, и путь: хук считает его путём
+  assert.equal(w.bash('git checkout agent/tsk_1-work', w.copy).code, 2);
+});
+
+withWorld('в привязанной копии смена и создание ветки, чтение и git в безобидных блоках проходят', (w) => {
+  w.bind();
+  for (const command of ['git checkout -b other2', 'git switch -c other3', 'git switch agent/tsk_1-work', 'git checkout agent/tsk_1-work', 'if true; then git status; fi', '{ git stash list; }', "eval 'git status'", 'git checkout nosuchname',
+    // путь сквозь файл (`a.txt/…`) — не существующий путь, а имя ветки: проверка на диске не должна ронять хук
+    'git checkout a.txt/x', `git checkout ${'n'.repeat(300)}`, 'git -C $(pwd) switch agent/tsk_1-work', 'LC_ALL=C git status']) {
+    const r = w.bash(command, w.copy);
+    assert.equal(r.code, 0, `${command}: ${r.err}`);
+  }
+});
+
+withWorld('вне копий проверка «это путь?» не превращается в блок', (w) => {
+  w.bind();
+  // в основном дереве a.txt — файл; `a.txt/x` даёт ENOTDIR, а не «нет такого пути»
+  for (const command of ['git checkout a.txt/x', `git checkout ${'n'.repeat(300)}`]) {
+    const r = w.bash(command, w.repo);
+    assert.equal(r.code, 0, `${command}: ${r.err}`);
+  }
 });
 
 withWorld('не Bash пропускается, не JSON и не объект — блок', (w) => {

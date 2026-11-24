@@ -811,19 +811,22 @@ function listTestFiles(root, rel = KIT_TEST_DIR) {
 // The argv of the kit's own test run, or a clear refusal: a build copy with no
 // test file in it is a broken release, not a green one, and "no "# tests" line in
 // the TAP summary" says nothing about where to look.
+//
+// The summary of this run is read as TAP (tapVerdict), so the argv names the reporter itself: newer Node (26.8 seen)
+// defaults to `spec` even when the output is not a terminal, and a green run then reads as "no # tests line". Whoever
+// runs this argv gets a summary tapVerdict can read, without having to know that.
+const KIT_TEST_FLAGS = Object.freeze(['--test', '--test-reporter=tap'])
 function kitTestArgv(root) {
   const files = listTestFiles(root)
   if (!files.length) throw new InstallError(`no *${KIT_TEST_SUFFIX} test file under ${KIT_TEST_DIR} in the build copy: the kit cannot be installed without its own tests`)
-  return ['--test', ...files]
+  return [...KIT_TEST_FLAGS, ...files]
 }
 
 function runKitTests(dir, node) {
   const argv = kitTestArgv(dir)
-  out(`kit tests: node --test (${argv.length - 1} files under ${KIT_TEST_DIR}, in the build copy; about a minute)…`)
+  out(`kit tests: node --test (${argv.length - KIT_TEST_FLAGS.length} files under ${KIT_TEST_DIR}, in the build copy; about a minute)…`)
   const started = Date.now()
-  // The summary is read as TAP, so the reporter is named: newer Node (26.8 seen) defaults to `spec` even when the
-  // output is not a terminal, and a green run then reads as "no # tests line".
-  const r = spawnSync(node, [argv[0], '--test-reporter=tap', ...argv.slice(1)], {
+  const r = spawnSync(node, argv, {
     cwd: dir,
     env: childEnv(),
     encoding: 'utf8',

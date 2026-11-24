@@ -68,13 +68,16 @@ test('the kit-test argv names every test file, in a fixed order, and nothing els
   })
   try {
     const argv = lib.kitTestArgv(root)
-    assert.equal(argv[0], '--test')
-    assert.deepEqual(argv.slice(1), ['collab/test/a.test.mjs', 'collab/test/b.test.mjs', 'collab/test/part/nested.test.mjs'])
+    // The summary of this run is read as TAP, so the argv names the reporter: Node 26 prints `spec` by default even
+    // into a pipe, and then a green run has no "# tests" line to read.
+    assert.deepEqual(argv.slice(0, 2), ['--test', '--test-reporter=tap'])
+    const files = argv.slice(2)
+    assert.deepEqual(files, ['collab/test/a.test.mjs', 'collab/test/b.test.mjs', 'collab/test/part/nested.test.mjs'])
 
     // Every argument is a real file relative to the build copy, in one spelling that
     // does not depend on the platform's separator: a directory here is the whole bug,
     // and a backslash would be a second one waiting on Windows.
-    for (const arg of argv.slice(1)) {
+    for (const arg of files) {
       assert.equal(isAbsolute(arg), false, `${arg} must be relative to the build copy`)
       assert.equal(arg.includes('\\'), false, `${arg} must be forward-slashed`)
       const abs = join(root, arg)

@@ -84,6 +84,13 @@ test('here-string: одинарные кавычки — данные, `$\'…\'
   assert.deepEqual(parseCommand("cat <<< $'a\\nb'").segments[0].heredocs, ['a\nb']);
 });
 
+test('`$\'…\'`: `\\u` берёт до четырёх шестнадцатеричных цифр, `\\U` — до восьми', () => {
+  // за `r` стоит буква `e` — тоже шестнадцатеричная цифра, но пятая: bash её к коду не относит
+  assert.deepEqual(words("git $'\\u0072eset' --hard"), [['git', 'reset', '--hard']]);
+  assert.deepEqual(words("git $'\\U00000073tash'"), [['git', 'stash']]);
+  assert.deepEqual(words("echo $'\\x70\\160\\u0070'"), [['echo', 'ppp']]);
+});
+
 test('разделитель heredoc в `$\'…\'` — цитированный: тело не исполняется, строка после закрытия — команда', () => {
   const { segments } = parseCommand("cat <<$'EOF'\n$(foo)\nEOF\nbar baz");
   assert.deepEqual(segments[0].heredocSubs, []);

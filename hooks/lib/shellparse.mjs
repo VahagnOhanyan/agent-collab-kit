@@ -54,7 +54,8 @@ function scanAnsiC(text, from) {
     const n = text[i + 1] ?? '';
     const hex = /^x([0-9a-fA-F]{1,2})/.exec(text.slice(i + 1, i + 4));
     const oct = /^([0-7]{1,3})/.exec(text.slice(i + 1, i + 4));
-    const uni = /^[uU]([0-9a-fA-F]{1,8})/.exec(text.slice(i + 1, i + 10));
+    // `\u` берёт до четырёх шестнадцатеричных цифр, `\U` — до восьми: `$'\u0072eset'` — это `reset`, а не U+072E
+    const uni = /^(?:u([0-9a-fA-F]{1,4})|U([0-9a-fA-F]{1,8}))/.exec(text.slice(i + 1, i + 10));
     if (hex) {
       out += String.fromCharCode(parseInt(hex[1], 16));
       i += hex[0].length;
@@ -62,7 +63,7 @@ function scanAnsiC(text, from) {
       out += String.fromCharCode(parseInt(oct[1], 8));
       i += oct[1].length;
     } else if (uni) {
-      out += String.fromCodePoint(Math.min(parseInt(uni[1], 16), 0x10ffff));
+      out += String.fromCodePoint(Math.min(parseInt(uni[1] ?? uni[2], 16), 0x10ffff));
       i += uni[0].length;
     } else {
       out += simple[n] ?? n;

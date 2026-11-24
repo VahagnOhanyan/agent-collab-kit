@@ -9,7 +9,9 @@ run() {
   local name=$1
   shift
   local out code tests fail skipped
-  out=$(node --test "$@" 2>&1)
+  # The counters below are TAP lines, so the reporter is named: Node 26 prints `spec` by default even into a pipe,
+  # and a green run then has no "# tests" line — every group read as "?" and the script answered 1.
+  out=$(node --test --test-reporter=tap "$@" 2>&1)
   code=$?
   tests=$(printf '%s\n' "$out" | sed -n 's/^# tests //p' | tail -1)
   fail=$(printf '%s\n' "$out" | sed -n 's/^# fail //p' | tail -1)

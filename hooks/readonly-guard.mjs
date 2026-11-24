@@ -58,10 +58,10 @@ const META_UNQUOTED = {
   '`': 'подстановка в обратных кавычках',
   '(': 'скобка `(` (подоболочка, функция, `<(…)`)',
   ')': 'скобка `)`',
-  '{': 'фигурная скобка `{` (группа, brace expansion)',
-  '}': 'фигурная скобка `}`',
+  '{': 'фигурная скобка `{` (группа, brace expansion); ревизию вида `HEAD@{1}` возьми в одинарные кавычки',
+  '}': 'фигурная скобка `}`; ревизию вида `HEAD@{1}` возьми в одинарные кавычки',
   '<': 'перенаправление ввода `<` (heredoc, here-string, `<(…)`, `< файл`)',
-  '~': 'тильда `~` (раскрытие домашнего каталога)',
+  '~': 'тильда `~` (раскрытие домашнего каталога); ревизию вида `HEAD~1` возьми в одинарные кавычки',
   '!': 'символ `!`',
   '\\': 'обратный слеш вне кавычек (экранирование, перенос строки)',
 };
@@ -427,11 +427,41 @@ const GIT_BRANCH_FLAGS = ['--list', '-a', '--all', '-r', '--remotes', '-v', '-vv
   '--no-color', '--color=never'];
 const GIT_CONFIG_SCOPES = ['--global', '--local', '--system', '--worktree', '--show-origin', '--show-scope',
   '--name-only', '-z', '--null'];
-const GIT_CONFIG_ACTIONS = ['--get', '--get-all', '--get-regexp', '--list', '-l', 'get', 'list'];
+const GIT_CONFIG_ACTIONS = ['--get', '--get-all', '--get-regexp', '--list', '-l'];
+const GIT_CONFIG_SUBCOMMANDS = ['get', 'list']; // читающие подкоманды: только первым словом без дефиса
+
+// `git grep -O<программа>` / `--open-files-in-pager[=<программа>]` запускает программу. git читает короткие флаги
+// слитно (`-nOvim` = `-n -Ovim`) и принимает однозначное сокращение длинной опции (`--open-f`), поэтому флаг
+// ищется так, как его прочтёт git: по буквам кластера до флага со значением и по началу длинного имени.
+const GIT_GREP_PAGER = '--open-files-in-pager';
+const GIT_GREP_SHORT_WITH_VALUE = 'efABCm'; // после такой буквы остаток слова — её значение, а не флаги
+
+// Одно слово git grep → { runs: запускает программу, valueNext: следующее слово — значение этого флага }.
+function gitGrepWord(arg) {
+  if (arg.startsWith('--')) {
+    const name = partition(arg)[0];
+    return { runs: name.length > 2 && GIT_GREP_PAGER.startsWith(name), valueNext: false };
+  }
+  if (arg.length < 2 || arg[0] !== '-') return { runs: false, valueNext: false };
+  const letters = arg.slice(1);
+  for (let k = 0; k < letters.length; k += 1) {
+    if (letters[k] === 'O') return { runs: true, valueNext: false };
+    // значение — остаток слова (`-eOpen`), а если слово на этой букве кончилось — следующее слово (`-e Open`)
+    if (GIT_GREP_SHORT_WITH_VALUE.includes(letters[k])) return { runs: false, valueNext: k === letters.length - 1 };
+  }
+  return { runs: false, valueNext: false };
+}
 
 function gitReader(sub, args) {
   rejectArgs(`git ${sub}`, args, { exact: GIT_DIFF_LIKE_REJECT, prefixes: GIT_DIFF_LIKE_PREFIX });
-  if (sub === 'grep') rejectArgs('git grep', args, { prefixes: ['-O', '--open-files-in-pager'] });
+  if (sub !== 'grep') return;
+  const t = texts(args);
+  for (let i = 0; i < t.length; i += 1) {
+    if (t[i] === '--') break;
+    const { runs, valueNext } = gitGrepWord(t[i]);
+    if (runs) throw new Blocked(`\`git grep ${t[i]}\` не разрешён (флаг может писать или запускать код)`);
+    if (valueNext) i += 1; // значение флага — не флаги, даже если начинается с дефиса (`-e -Ovim` ищет текст)
+  }
 }
 
 function gitBranch(sub, args) {
@@ -453,14 +483,20 @@ function gitRemote(sub, args) {
   if (texts(args).some((a) => a !== '-v' && a !== '--verbose')) throw new Blocked('`git remote` разрешён только без аргументов или с `-v`');
 }
 
+// Чтение — либо один флаг действия (`--get <ключ>`), либо подкоманда `get`/`list` ПЕРВЫМ словом без дефиса
+// (`git config list`, `git config get <ключ>`). Слово `get` или `list` дальше — уже значение: `git config
+// alias.x list` записывает алиас, и git отвечает на это кодом 0.
 function gitConfig(sub, args) {
   let actions = 0;
+  const words = [];
   for (const a of texts(args)) {
     if (GIT_CONFIG_ACTIONS.includes(a)) actions += 1;
     else if (GIT_CONFIG_SCOPES.includes(a)) continue;
     else if (a.startsWith('-')) throw new Blocked(`\`git config ${a}\` не разрешён`);
+    else words.push(a);
   }
-  if (actions !== 1) throw new Blocked('`git config` разрешён только для чтения: `--get`, `--get-all`, `--get-regexp`, `--list`/`-l`');
+  const reads = actions === 1 || (actions === 0 && GIT_CONFIG_SUBCOMMANDS.includes(words[0]) && (words[0] === 'list' ? words.length === 1 : words.length >= 2));
+  if (!reads) throw new Blocked('`git config` разрешён только для чтения: `--get`, `--get-all`, `--get-regexp`, `--list`/`-l`, подкоманды `get <ключ>` и `list`');
 }
 
 function gitStash(sub, args) {

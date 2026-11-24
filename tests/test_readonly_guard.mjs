@@ -380,6 +380,86 @@ test('команды вне allowlist — блок', () => checkAll(UNKNOWN_COMM
 test('git: всё, кроме чтения, — блок', () => checkAll(GIT_DENIED, 2));
 test('читатели: опасные флаги — блок', () => checkAll(READER_FLAGS_DENIED, 2));
 test('раннеры и сборка: опасные формы — блок', () => checkAll(RUNNER_DENIED, 2));
+// ── git grep и git config: формы, в которых читающая команда запускает программу или пишет ────
+
+// git разбирает короткие флаги слитно (`-nO…` = `-n -O…`) и принимает однозначное сокращение длинной опции
+// (`--open-f`), так что запрет «слово начинается с -O» пропускал запуск программы.
+const GIT_GREP_RUNS_A_PROGRAM = [
+  'git grep -nOvim x', "git grep -nO'touch x' -e a", 'git grep -iO x', 'git grep -inO x',
+  'git grep --open-f=true -e a', 'git grep --open-fil x', 'git grep --op x', 'git grep --open-files-in-pag=less x',
+  // значение `-e` слитно (`-eA`) — следующее слово уже снова флаг
+  'git grep -eA -Ovim', 'git grep -e a -Ovim', 'git grep -A3 -Ovim x',
+];
+// Буква O в значении другого флага — не флаг: `-e Open` ищет слово, `-A3` — число строк контекста.
+const GIT_GREP_READS = [
+  'git grep -n -e Object', 'git grep -eOpen', 'git grep -ne Open', 'git grep -e Open -i', 'git grep -fOWNERS x',
+  'git grep --only-matching x', 'git grep -e a --or -e b', 'git grep -A3 Object', 'git grep -C 2 -n foo',
+  // значение `-e` отдельным словом остаётся текстом для поиска, даже если похоже на флаг
+  'git grep -e -Ovim', 'git grep -ne -O',
+];
+// `git config <ключ> <значение>` — запись, даже когда значение — слово `get` или `list`: действие — только первое
+// слово без дефиса.
+const GIT_CONFIG_WRITES = [
+  'git config alias.x list', 'git config --global core.editor get', 'git config user.name get', 'git config x list',
+  'git config --local alias.l list', 'git config get',
+];
+const GIT_CONFIG_READS = [
+  'git config list', 'git config get user.name', 'git config --global get core.editor', 'git config list --show-origin',
+  'git config --get alias.x list',
+];
+
+test('git grep: O в слитных коротких флагах и сокращение --open-files-in-pager — блок', () => checkAll(GIT_GREP_RUNS_A_PROGRAM, 2));
+test('git grep: буква O в значении другого флага и соседние длинные опции проходят', () => checkAll(GIT_GREP_READS, 0));
+test('git config: `get` и `list` на месте значения — запись, блок', () => checkAll(GIT_CONFIG_WRITES, 2));
+test('git config: подкоманды get и list и флаги чтения проходят', () => checkAll(GIT_CONFIG_READS, 0));
+
+// Не ответ хука, а то, что делает настоящий git: заблокированные формы на деле запускают программу и пишут в
+// конфиг, пропущенные — ничего не меняют. Без этого список выше — мнение о git, а не факт.
+const REAL_GIT = ['/usr/bin/git', '/opt/homebrew/bin/git'].find((g) => !WINDOWS && spawnSync(g, ['--version']).status === 0) ?? null;
+test('настоящий git: заблокированные формы grep и config действуют, пропущенные — нет', { skip: REAL_GIT ? false : 'git не найден' }, () => {
+  const repo = tempDir('ro-guard-git-');
+  const env = { PATH: process.env.PATH, HOME: join(repo, 'home'), LC_ALL: 'C', GIT_CONFIG_NOSYSTEM: '1' };
+  mkdirSync(env.HOME);
+  const git = (...args) => spawnSync(REAL_GIT, args, { cwd: repo, env, encoding: 'utf8' });
+  assert.equal(git('init', '-q').status, 0);
+  writeFileSync(join(repo, 'f.txt'), 'a\n');
+  assert.equal(git('add', 'f.txt').status, 0);
+  assert.equal(git('-c', 'user.name=t', '-c', 'user.email=t@t', 'commit', '-q', '-m', 'one').status, 0);
+  const config = () => readFileSync(join(repo, '.git', 'config'), 'utf8');
+  const marker = (name) => join(repo, name);
+  const made = (name) => spawnSync('/bin/ls', [marker(name)]).status === 0;
+
+  // формы, которые хук теперь блокирует: программа запущена, конфиг изменён
+  git('grep', `-nOtouch ${marker('cluster')}`, '-e', 'a');
+  assert.ok(made('cluster'), '`git grep -nO<программа>` запускает программу');
+  git('grep', `--open-f=touch ${marker('abbrev')}`, '-e', 'a');
+  assert.ok(made('abbrev'), '`git grep --open-f=<программа>` запускает программу');
+  git('grep', '-ea', `-Otouch ${marker('attached')}`);
+  assert.ok(made('attached'), 'после `-e<текст>` слитно следующее слово — снова флаг');
+  git('grep', '-e', `-Otouch ${marker('pattern')}`);
+  assert.equal(made('pattern'), false, 'после `-e` отдельным словом `-O…` — текст для поиска, программа не запускается');
+  const before = config();
+  assert.equal(git('config', 'alias.x', 'list').status, 0);
+  assert.equal(git('config', '--get', 'alias.x').stdout.trim(), 'list', '`git config <ключ> list` записывает значение');
+  assert.notEqual(config(), before);
+
+  // формы, которые хук пропускает: файлов нет, конфиг тот же
+  const settled = config();
+  git('grep', '-eOpen');
+  git('grep', '-e', 'a', '--only-matching');
+  git('config', 'list');
+  git('config', 'get', 'user.name');
+  git('config', '--get', 'alias.x', 'list');
+  assert.equal(config(), settled, 'читающие формы git config ничего не пишут');
+  assert.equal(spawnSync('/bin/ls', [repo], { encoding: 'utf8' }).stdout.trim().split('\n').sort().join(' '), 'abbrev attached cluster f.txt home');
+});
+
+test('блок на `~` и `{` в ревизии подсказывает кавычки, и в кавычках ревизия проходит', () => {
+  assertBlocked('git diff HEAD~1', DEFAULT_CWD, ['одинарные кавычки', 'HEAD~1']);
+  assertBlocked('git log HEAD@{1}', DEFAULT_CWD, ['одинарные кавычки', 'HEAD@{1}']);
+  checkAll(["git diff 'HEAD~1'", "git log 'HEAD@{1}'"], 0);
+});
+
 test('проверяется каждый сегмент', () => checkAll([
   'ls && rm -rf x', 'ls; rm x', 'ls | rm x', 'ls || rm x', 'rm x && ls', 'rm x | head', 'ls\nrm x',
   'git status; git commit -m x', 'ls | git push', 'cat f | tee out', 'true; ls', 'ls; true', 'ls | sh',
