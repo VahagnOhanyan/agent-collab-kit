@@ -1436,7 +1436,7 @@ const COMMANDS = {
       '',
       '  connect [--id <id>] [--no-journal] [--dry-run]  put this project under the kit: registry entry (write scope, gate, platform) + journal (none with --no-journal); owner only',
       '  disconnect [--dry-run]  take this project off the registry; its journal stays; owner only',
-      '  notes install <skill> <draft-file> [--project <id>] [--dry-run]  put a drafted project note for a skill (verify, ui-shot, device-run, db-migration, api-change, architecture) or a settings file (ui-review.json, architecture.json) into the registry; shows what changes; owner only',
+      '  notes install <skill> <draft-file> [--project <id>] [--dry-run]  put a drafted project note for a skill (verify, ui-shot, device-run, db-migration, api-change, analytics-plan, architecture, ui-review) or a settings file (ui-review.json, architecture.json) into the registry; shows what changes; owner only',
       '  init                   create the journal (.collab/) for this project; nothing else creates it',
       '  check-config [--project <id>]  validate the built-in defaults and the project registry',
       '  setup [--agents a,b] [--lead a] [--single-vendor] [--dry-run]  this machine\'s composition: which agents you have, who leads, who holds which role, review mode; owner only',

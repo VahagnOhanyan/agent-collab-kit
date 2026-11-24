@@ -6,7 +6,7 @@ import { test } from 'node:test'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 
-import { lineChanges, planNoteInstall, NOTE_SKILLS } from '../src/notes.mjs'
+import { lineChanges, planNoteInstall, NOTE_SKILLS, NOTE_TARGETS } from '../src/notes.mjs'
 import { gitRepo, git, linkForTest, runCli, tempDir } from './helpers.mjs'
 
 function world() {
@@ -45,6 +45,18 @@ test('a person installs a drafted note; the registry gets exactly the draft', ()
     assert.equal(again.status, 0)
     assert.match(again.stdout, /identical to what is installed/)
     assert.match(again.stdout, /nothing to do/)
+  } finally {
+    w.cleanup()
+  }
+})
+
+test('the ui-review skill promises `collab notes install ui-review <draft>`, and it lands as ui-review.md', () => {
+  const w = world()
+  try {
+    const text = '# ui-review — notes\n\n- Design system: `docs/design-system.md`\n'
+    const r = runCli(['notes', 'install', 'ui-review', w.draft('ui-review.md', text)], { cwd: w.root, options: w.human })
+    assert.equal(r.status, 0, r.stdout + r.stderr)
+    assert.equal(readFileSync(join(w.registryDir, 'my-app', 'ui-review.md'), 'utf8'), text)
   } finally {
     w.cleanup()
   }
@@ -127,7 +139,11 @@ test('a folder that is not a connected project is refused, and --project names o
 test('line changes count additions and removals as a multiset', () => {
   assert.deepEqual(lineChanges('a\nb\nb', 'a\nb\nc'), { added: ['c'], removed: ['b'] })
   assert.deepEqual(lineChanges('x', 'x'), { added: [], removed: [] })
-  assert.ok(NOTE_SKILLS.includes('verify') && !NOTE_SKILLS.includes('ui-review'))
+  // ui-review reads its project notes too (codex.sh copies ui-review.md into Codex's context), so its notes install
+  // like any skill's; the data file keeps its own name and its own stricter check.
+  assert.ok(NOTE_SKILLS.includes('verify') && NOTE_SKILLS.includes('ui-review') && !NOTE_SKILLS.includes('ui-review.json'))
+  assert.equal(NOTE_TARGETS['ui-review'], 'ui-review.md')
+  assert.equal(NOTE_TARGETS['ui-review.json'], 'ui-review.json')
   assert.throws(() => planNoteInstall({ projectDir: '/nope', skill: 'verify', file: null }), /name the draft file/)
 })
 

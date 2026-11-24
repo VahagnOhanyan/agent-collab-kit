@@ -62,6 +62,11 @@ test('installs into every config directory and registers each one separately', (
     assert.deepEqual(settings.hooks.SessionStart, [{ hooks: [{ type: 'command', command: lib.claudeHookCommand(NODE, cur, 'session-start'), timeout: 15 }] }], dir)
     assert.equal(settings.hooks.UserPromptSubmit, undefined, dir)
   }
+  // The home's .claude/rules is read as a project's rules in every project under the home, so the extra account,
+  // which has its own copy of every rule, excludes it; the default account must never exclude its own rules.
+  assert.deepEqual(JSON.parse(readFileSync(join(second, 'settings.json'), 'utf8')).claudeMdExcludes, [`${join(W.home, '.claude', 'rules')}/**`])
+  assert.equal(JSON.parse(readFileSync(join(W.home, '.claude', 'settings.json'), 'utf8')).claudeMdExcludes, undefined)
+  assert.match(r.stdout, /the default account's rules excluded \(claudeMdExcludes /)
   const settingsBefore = readFileSync(join(second, 'settings.json'))
 
   // Running again changes nothing: both directories are already in step.
@@ -374,4 +379,13 @@ test('rollback --dry-run reports the hook changes and fails on a broken settings
   writeFileSync(join(second, 'settings.json'), '{ broken')
   const broken = W.run(['--rollback', '--dry-run'])
   assert.notEqual(broken.status, 0, broken.all)
+})
+
+test("an extra account's own claudeMdExcludes entries stay; ours is added once", () => {
+  const glob = '/h/.claude/rules/**'
+  assert.deepEqual(lib.withDefaultRulesExcluded({ claudeMdExcludes: ['**/other/CLAUDE.md'], model: 'x' }, glob), { claudeMdExcludes: ['**/other/CLAUDE.md', glob], model: 'x' })
+  const once = lib.withDefaultRulesExcluded({ claudeMdExcludes: [glob] }, glob)
+  assert.deepEqual(once, { claudeMdExcludes: [glob] })
+  assert.deepEqual(lib.withDefaultRulesExcluded(null, glob), { claudeMdExcludes: [glob] })
+  assert.throws(() => lib.withDefaultRulesExcluded({ claudeMdExcludes: 'oops' }, glob), /not a list/)
 })

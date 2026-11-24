@@ -217,9 +217,13 @@ exit 0
 SH
   chmod +x "$cfx/bin/codex"
 
+  # The model rung comes from a fixture registry, never from the machine's installed one.
+  cat >"$cfx/models.json" <<'JSON'
+{"models":[{"ref":"sol","id":"test-sol-id"},{"ref":"astra","id":"test-astra-id"}]}
+JSON
   (
     cd "$repo" && \
-    PATH="$cfx/bin:$PATH" KIT_COLLAB_BIN="$cfx/bin/collab" \
+    PATH="$cfx/bin:$PATH" KIT_COLLAB_BIN="$cfx/bin/collab" KIT_MODELS_JSON="$cfx/models.json" \
     "$uireview/codex.sh" explore "$rundir" 4 \
       >"$work/codex-stdout.log" 2>"$work/codex-stderr.log"
   )
@@ -249,11 +253,6 @@ SH
     bad "codex.sh did not pass mcp_servers.collab.enabled=false"
   fi
 
-  if grep -Eq '^ARG\[[0-9]+\]=gpt-6-astra$' "$argv_log" 2>/dev/null; then
-    ok "codex.sh defaults UI_REVIEW_MODEL to gpt-6-astra"
-  else
-    bad "codex.sh did not default the model to gpt-6-astra"
-  fi
 
   prompt_line="$(grep -n 'PROJECT-CONTEXT-MARKER-12345' "$argv_log" 2>/dev/null | head -1 | cut -d: -f1)"
   first_i_line="$(grep -nE '^ARG\[[0-9]+\]=-i$' "$argv_log" 2>/dev/null | head -1 | cut -d: -f1)"
@@ -266,9 +265,6 @@ SH
   echo
   echo "== 4. codex.sh: model rung from the registry, the owner's override, unknown stages refused =="
 
-  cat >"$cfx/models.json" <<'JSON'
-{"models":[{"ref":"sol","id":"test-sol-id"},{"ref":"astra","id":"test-astra-id"}]}
-JSON
   run_stage() { # run_stage <stage> [extra args…] → exit status; argv appended to $argv_log
     : >"$argv_log"
     ( cd "$repo" && PATH="$cfx/bin:$PATH" KIT_COLLAB_BIN="$cfx/bin/collab" KIT_MODELS_JSON="$cfx/models.json" \
@@ -285,6 +281,19 @@ JSON
     ok "UI_REVIEW_MODEL still overrides the registry rung"
   else
     bad "UI_REVIEW_MODEL override ignored"
+  fi
+
+  # A registry that cannot answer stops the run: no model id is guessed, codex is not called.
+  : >"$argv_log"
+  if ( cd "$repo" && PATH="$cfx/bin:$PATH" KIT_COLLAB_BIN="$cfx/bin/collab" KIT_MODELS_JSON="$cfx/no-such-models.json" \
+        "$uireview/codex.sh" explore "$rundir" 3 >"$work/codex-stage.log" 2>&1 ); then
+    bad "codex.sh ran without a model registry: $(cat "$work/codex-stage.log")"
+  elif [ -s "$argv_log" ]; then
+    bad "codex.sh called codex although the model could not be resolved"
+  elif grep -q "could not resolve the model ref 'astra'" "$work/codex-stage.log" && grep -q 'model registry not found' "$work/codex-stage.log"; then
+    ok "codex.sh stops when the registry cannot name the astra rung, and says why"
+  else
+    bad "codex.sh without a registry: $(cat "$work/codex-stage.log")"
   fi
 
   # The Visual Design Studio stages left with the studio (16.11.2026): asked for, they are refused, not run.

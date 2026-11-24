@@ -25,7 +25,7 @@
 # Env:
 #   KIT_COLLAB_BIN     path to the collab binary (default: $HOME/.agent-collab-kit/current/bin/collab);
 #                      override in tests only.
-#   UI_REVIEW_MODEL    default: gpt-6-astra (rendering needs it). This is a paid, non-default
+#   UI_REVIEW_MODEL    default: the registry's astra rung (`collab models`; rendering needs it). This is a paid, non-default
 #                       model — the ui-review SKILL states its cost and waits for the owner's
 #                       consent before every run; do not call this script without that.
 #                       It is the L3 rung for this vendor (`collab models` is the ladder), chosen
@@ -48,10 +48,14 @@ baselines=("$run"/baseline*.png)
 
 # explore/evaluate render or judge images → the rendering rung. The rung is named by its registry ref
 # (`collab models`), resolved by model.mjs, so a renamed model id follows the registry instead of this file.
-default_ref=astra; default_id=gpt-6-astra
+# No id is written here: when the registry cannot answer, the run stops and says why (a stale id once outlived
+# its model and a whole run went to the wrong one).
+default_ref=astra
 if [ -z "${UI_REVIEW_MODEL:-}" ]; then
-  resolved="$(node "$here/model.mjs" "$default_ref" 2>/dev/null || true)"
-  model="${resolved:-$default_id}"
+  model="$(node "$here/model.mjs" "$default_ref")" || {
+    echo "codex.sh: could not resolve the model ref '$default_ref' from the registry (above); set UI_REVIEW_MODEL=<id from collab models> or fix the registry" >&2
+    exit 69
+  }
 else
   model="$UI_REVIEW_MODEL"
 fi

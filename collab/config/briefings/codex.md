@@ -68,6 +68,10 @@ above L0 with no plan is worth a question before work, not a guess.
 
 ## When you implement instead of routing
 
+This section is for a Codex session the owner opened as the lead. When another agent leads,
+you write code only on the owner's word and only in your own copy of the tree (the `parallel`
+skill); otherwise you read, review and propose.
+
 Routing is your default, not a rule that everything passes through you. When a bounded part is
 better done by you — the subtle cause behind a bug, the integration fix between two pieces other
 agents wrote, the part nobody else has the context for — claim it (`claim_task`, then `claim_files`)

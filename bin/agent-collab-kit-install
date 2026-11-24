@@ -447,7 +447,7 @@ collab MCP server with Claude Code (user scope) and Codex.
                        vendor's own command — and puts everything back if the check fails
   -h, --help           this text
 
-Claude Code reads skills, agents and rules only from the config directory the
+Claude Code reads skills, agents and rules from the config directory the
 session runs under (verified 2026-09-18: a session with CLAUDE_CONFIG_DIR set
 sees that directory and no other), so an account with its own directory needs
 its own copies. Every config directory gets them, and each is registered with
@@ -456,6 +456,10 @@ directory (a disabled account, for instance) is reported and the install
 stands; in the default directory it is still fatal, as it always was. A
 directory is accepted only if its real path — symlinks resolved — is inside
 the home being installed into.
+
+Rules are read twice otherwise: <home>/.claude/rules is also read as a
+project's rules in any project under the home (measured 2026-11-24), so an
+extra account's settings.json gets claudeMdExcludes for that directory.
 
 A vendor whose CLI is not on PATH and whose config directory does not exist yet
 is skipped automatically (Claude: not found -> skipped rather than failing the
@@ -2273,7 +2277,7 @@ function codexRulesBlock(ctx) {
     '',
     ...[...rules, ...personal].map((rel) => `- ${at(rel)}`),
     '',
-    ...(adapters.length ? ['How to call the other agents in your composition (`collab whoami` → `lead_agent`, roles):', '', ...adapters.map((rel) => `- ${at(rel)}`), ''] : []),
+    ...(adapters.length ? ['How to call the other agents in your composition (the `whoami` tool of the `collab` MCP server → `lead_agent`, roles):', '', ...adapters.map((rel) => `- ${at(rel)}`), ''] : []),
     'Procedures — read the one that fits before doing that job (they are Claude Code skills; here they are plain instructions, and the paths inside them are relative to the file):',
     '',
     ...skills.map((rel) => `- ${at(rel)} — ${skillDescription(at(rel))}`),
@@ -2519,6 +2523,32 @@ function applyJsonHooks(plan, journal) {
   return true
 }
 
+// A session of an extra account (CLAUDE_CONFIG_DIR=<home>/.claude-account-2) got every rule twice — measured
+// 24.11.2026: once from its own <dir>/rules/ as the user's rules, and once from <home>/.claude/rules/ as a project's,
+// because the home directory is an ancestor of the project and its .claude/ is read the way a project's is. The
+// account has its own copy of every rule (linkSpecs), so the default account's copy is excluded there with
+// claudeMdExcludes (documented for .claude/rules files; absolute globs; arrays of all settings layers add up). Only
+// that one entry is ours: the rest of the array is the person's and stays. <home>/.claude/CLAUDE.md is not excluded —
+// an extra account has none of its own. A rollback leaves the entry: the account's own rules are still in place.
+function defaultRulesGlob(ctx) {
+  return `${path.join(ctx.home, '.claude', 'rules')}/**`
+}
+
+// The default directory by real path: an alias of it must never get its own rules excluded.
+function isExtraClaudeDir(ctx, dir) {
+  return realpathOr(dir) !== realpathOr((ctx.claudeDirs || [path.join(ctx.home, '.claude')])[0])
+}
+
+function withDefaultRulesExcluded(settings, glob) {
+  const base = settings && typeof settings === 'object' && !Array.isArray(settings) ? settings : {}
+  const have = Array.isArray(base.claudeMdExcludes) ? base.claudeMdExcludes : []
+  if (have.includes(glob)) return base
+  if (base.claudeMdExcludes !== undefined && !Array.isArray(base.claudeMdExcludes)) {
+    throw new InstallError(`claudeMdExcludes in a settings.json is not a list — fix it by hand, then install again`)
+  }
+  return { ...base, claudeMdExcludes: [...have, glob] }
+}
+
 // `cleanOnly` (a rollback): the settings.json files that already exist are cleaned even when the Claude CLI is
 // not on PATH — our entries in them call a launcher whose release may have just lost the module.
 function planClaudeHooks(ctx, available, { cleanOnly = false, retiredHas } = {}) {
@@ -2527,23 +2557,27 @@ function planClaudeHooks(ctx, available, { cleanOnly = false, retiredHas } = {})
   if (noCli && !cleanOnly) return { skipped: true, reason: `${ctx.claudeBin} not found on PATH` }
   const dirs = noCli ? ctx.claudeDirs.filter((dir) => lstatOrNull(path.join(dir, 'settings.json'))) : ctx.claudeDirs
   return {
-    files: dirs.map((dir) =>
-      planJsonHooks(path.join(dir, 'settings.json'), (parsed) => mergeClaudeHooks(parsed, ctx.node.path, ctx.currentPath, available, retiredHas))
-    )
+    files: dirs.map((dir) => {
+      const extra = isExtraClaudeDir(ctx, dir)
+      return planJsonHooks(path.join(dir, 'settings.json'), (parsed) => {
+        const merged = mergeClaudeHooks(parsed, ctx.node.path, ctx.currentPath, available, retiredHas)
+        return extra ? withDefaultRulesExcluded(merged, defaultRulesGlob(ctx)) : merged
+      })
+    })
   }
 }
 
 function applyClaudeHooks(ctx, plan, journal, changes) {
   if (plan.skipped) return
   for (const file of plan.files) {
-    if (applyJsonHooks(file, journal)) changes.push(`claude: ${CLAUDE_HOOK_NAMES} hooks in ${file.file} (retired ones removed) — a new session picks them up`)
+    if (applyJsonHooks(file, journal)) changes.push(`claude: ${CLAUDE_HOOK_NAMES} hooks in ${file.file} (retired ones removed)${isExtraClaudeDir(ctx, path.dirname(file.file)) ? `, the default account's rules excluded (claudeMdExcludes ${defaultRulesGlob(ctx)})` : ''} — a new session picks them up`)
   }
 }
 
 function summarizeClaudeHooks(ctx, plan) {
   if (plan.skipped) return null
   const changed = plan.files.filter((f) => f.changed).map((f) => f.file)
-  return changed.length ? `claude: sync the ${CLAUDE_HOOK_NAMES} hooks (retired ones removed) in ${changed.join(', ')}` : null
+  return changed.length ? `claude: sync the ${CLAUDE_HOOK_NAMES} hooks (retired ones removed; in an extra account's settings also claudeMdExcludes ${defaultRulesGlob(ctx)}) in ${changed.join(', ')}` : null
 }
 
 function planCodexHooks(ctx, { retiredHas, nodePath } = {}) {
@@ -3729,6 +3763,8 @@ async function install(ctx) {
       )
     }
     planned.push(...summarizeRetiredCopies(plan.retired))
+    const briefings = planBriefings(ctx, source.dir, built.dir)
+    planned.push(...summarizeBriefings(briefings))
     for (const c of MCP_CLIENTS) {
       const p = plan.clients[c.id]
       if (p.skipped) continue
@@ -3738,6 +3774,7 @@ async function install(ctx) {
     }
 
     if (ctx.opts.dryRun) {
+      planned.push(...syncKitDesignSkills(ctx, built.dir, { dryRun: true }))
       built.cleanup()
       out('')
       out(`DRY RUN — every check passed; nothing was changed.`)
@@ -3778,6 +3815,7 @@ async function install(ctx) {
     assertConfigDirsInside(ctx)
     applyLinks(ctx, plan.links, journal, changes)
     applyRetiredCopies(ctx, plan.retired, journal, changes)
+    applyBriefings(briefings, journal, changes)
     const broken = brokenLinks(ctx)
     if (broken.length) throw new InstallError(`links do not resolve after install: ${broken.join(', ')}`)
     for (const c of MCP_CLIENTS) {
@@ -3789,6 +3827,7 @@ async function install(ctx) {
     const history = readHistory(ctx)
     const pruned = pruneReleases(ctx, history, source.sha, previous)
     for (const name of pruned) changes.push(`pruned release ${name}`)
+    const designSkills = syncKitDesignSkills(ctx, ctx.currentPath, { dryRun: false })
 
     out('')
     out(`installed: ${source.sha} (commit ${source.commit})`)
@@ -3800,6 +3839,7 @@ async function install(ctx) {
       if (detail) out(detail)
     }
     out(changes.length ? `changed:\n${changes.map((c) => `  - ${c}`).join('\n')}` : 'changed: nothing (already installed and registered)')
+    if (designSkills.length) out(`design skills of the kit:\n${designSkills.map((c) => `  - ${c}`).join('\n')}`)
     out(`rollback:  ${rollbackCommand(ctx)}`)
     out(RESTART)
     for (const line of await unadaptedReport(ctx)) out(line)
@@ -3809,6 +3849,120 @@ async function install(ctx) {
     if (undone.length) error.message += `\nthis run was rolled back:\n${undone.map((u) => `  ${u}`).join('\n')}`
     throw error
   }
+}
+
+// ── the machine composition's briefings ─────────────────────────────────────
+// `collab setup` copies each agent's briefing into the machine composition (<kit>/collab/briefings/), and nothing
+// updated it after that: a briefing fixed in the kit never reached the agents of a machine set up earlier. A briefing
+// still byte-equal to a version the kit once committed is the kit's and follows the release; one equal to none of
+// them was edited by its owner and is left, and named. A missing one is not created — which agents a machine has is
+// the composition's decision (`collab setup`), not the installer's. The source's git history is the list of what was
+// shipped, so no record of it has to be kept.
+const BRIEFINGS_REL = 'collab/config/briefings'
+
+function shippedBlobs(sourceDir, rel) {
+  const r = git(sourceDir, ['log', '--format=', '--raw', '--no-abbrev', 'HEAD', '--', rel])
+  if (r.status !== 0) throw new InstallError(`git log of ${rel} in ${sourceDir}: ${(r.stderr || '').trim()}`)
+  const blobs = new Set()
+  for (const line of r.stdout.split('\n')) {
+    const m = /^:\d+ \d+ ([0-9a-f]+) ([0-9a-f]+) /.exec(line)
+    if (m) for (const id of m.slice(1)) if (!/^0+$/.test(id)) blobs.add(id)
+  }
+  return blobs
+}
+
+function blobIdOf(sourceDir, file) {
+  const r = git(sourceDir, ['hash-object', '--', file])
+  if (r.status !== 0) throw new InstallError(`git hash-object ${file}: ${(r.stderr || '').trim()}`)
+  return r.stdout.trim()
+}
+
+// `shipDir`: a tree of the committed release (the build copy), so an uncommitted edit in the source never ships.
+function planBriefings(ctx, sourceDir, shipDir) {
+  const dir = path.join(ctx.kitDir, 'collab', 'briefings')
+  if (!lstatOrNull(dir)?.isDirectory() || !lstatOrNull(path.join(shipDir, BRIEFINGS_REL))?.isDirectory()) return []
+  const items = []
+  for (const name of fs.readdirSync(path.join(shipDir, BRIEFINGS_REL)).filter((n) => n.endsWith('.md')).sort()) {
+    const dest = path.join(dir, name)
+    const st = lstatOrNull(dest)
+    if (!st) continue
+    if (!st.isFile()) {
+      items.push({ dest, action: 'kept', reason: 'not a regular file' })
+      continue
+    }
+    const original = fs.readFileSync(dest)
+    const next = fs.readFileSync(path.join(shipDir, BRIEFINGS_REL, name))
+    if (original.equals(next)) continue
+    items.push(
+      shippedBlobs(sourceDir, `${BRIEFINGS_REL}/${name}`).has(blobIdOf(sourceDir, dest))
+        ? { dest, action: 'update', original, next, mode: st.mode & 0o777 }
+        : { dest, action: 'kept', reason: 'edited by hand — it matches no version the kit shipped; compare it with the release copy and merge by hand' }
+    )
+  }
+  return items
+}
+
+function summarizeBriefings(items) {
+  return items.map((i) => (i.action === 'update' ? `briefing ${i.dest} <- the release's copy (an older shipped version)` : `briefing ${i.dest}: kept, ${i.reason}`))
+}
+
+function applyBriefings(items, journal, changes) {
+  for (const i of items) {
+    if (i.action !== 'update') {
+      changes.push(`briefing ${i.dest}: kept, ${i.reason}`)
+      continue
+    }
+    if (!fs.readFileSync(i.dest).equals(i.original)) throw new InstallError(`${i.dest} changed while the installer was running`)
+    writeFileAtomic(i.dest, i.next, i.mode)
+    journal.add(`rewrote ${i.dest}`, () => writeFileAtomic(i.dest, i.original, i.mode))
+    changes.push(`briefing ${i.dest} updated to the release's copy`)
+  }
+}
+
+// ── the kit's own design skills ──────────────────────────────────────────────
+// Design skills reach the vendors through their registry (design-skills/registry.json, ui-review/skills-cli.mjs),
+// which the owner runs by hand: a third-party skill needs the network and an audit. A skill whose source is the kit
+// itself needs neither, yet its installed copies stayed as they were the last time somebody ran sync — so every
+// session listed a description of tools retired weeks before. Those skills, and only those, are synced and installed
+// from the release on every install. Advisory, like the report below: the release is already in force, and a design
+// skill is not a boundary, so a failure is named and the install stands.
+function kitDesignSkillIds(root) {
+  try {
+    const reg = JSON.parse(fs.readFileSync(path.join(root, 'design-skills', 'registry.json'), 'utf8'))
+    return reg.skills.filter((s) => s.source?.kind === 'kit').map((s) => s.id)
+  } catch {
+    return []
+  }
+}
+
+function designSkillsCli(ctx, root, args) {
+  const env = childEnv({ HOME: ctx.home })
+  for (const key of Object.keys(env)) if (key.startsWith('VD_')) delete env[key]
+  return spawnSync(ctx.node.path, [path.join(root, 'ui-review', 'skills-cli.mjs'), ...args], { env, encoding: 'utf8', timeout: 120000 })
+}
+
+function designSkillProviders(ctx) {
+  return ['claude', ...(codexAdapterWanted(ctx) ? ['codex'] : []), ...(geminiAdapterWanted(ctx) ? ['gemini'] : [])].join(',')
+}
+
+function syncKitDesignSkills(ctx, root, { dryRun }) {
+  const ids = kitDesignSkillIds(root)
+  if (!ids.length || ctx.opts.skipClaude) return []
+  const tail = (r) => `${(r.stderr || r.stdout || r.error?.message || '').trim().split('\n').slice(-3).join(' / ')}`
+  if (!dryRun) {
+    // Only a cache that is not current is synced: a sync rewrites the cache's marker even when nothing changed, and
+    // installing the same commit again must change nothing.
+    const list = designSkillsCli(ctx, root, ['list'])
+    if (list.status !== 0) return [`design skills of the kit (${ids.join(', ')}): not updated — list failed: ${tail(list)}`]
+    const current = new Set(list.stdout.split('\n').filter((l) => /\scache:ok\s*$/.test(l)).map((l) => l.trim().split(/\s+/)[0]))
+    const stale = ids.filter((id) => !current.has(id))
+    const sync = stale.length ? designSkillsCli(ctx, root, ['sync', ...stale]) : { status: 0 }
+    if (sync.status !== 0) return [`design skills of the kit (${stale.join(', ')}): not updated — sync failed: ${tail(sync)}`]
+  }
+  const inst = designSkillsCli(ctx, root, ['install', '--providers', designSkillProviders(ctx), ...(dryRun ? ['--dry-run'] : []), ...ids])
+  if (inst.status !== 0) return [`design skills of the kit (${ids.join(', ')}): not installed — ${tail(inst)}`]
+  // A dry run cannot sync, so it reports a stale cache as "skipped: cache stale": the real run syncs it first.
+  return inst.stdout.split('\n').filter((l) => l.trim() && !/\bup to date\b/.test(l)).map((l) => `design skill ${l.trim().replace(/\s+/g, ' ')}${dryRun && /cache stale/.test(l) ? ' — the install syncs it first' : ''}`)
 }
 
 // ── vendors found without an adapter ─────────────────────────────────────────
@@ -3972,6 +4126,8 @@ async function main(argv) {
 }
 
 module.exports = {
+  withDefaultRulesExcluded,
+  kitDesignSkillIds,
   mergeCodexHooks,
   removeRetiredHooks,
   RETIRED_HOOKS,

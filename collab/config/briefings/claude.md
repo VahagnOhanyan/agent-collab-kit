@@ -34,8 +34,10 @@ command it names (`collab init`, run in the project root) — do not work around
 
 **Plan before the first edit** — every task above L0, per the orchestration rule
 (installed at `~/.claude/rules/orchestration.md`, source `~/agent-collab-kit/rules/`). The plan
-file sets the levels, the executor's model and who verifies on which model; L2 and L3
-plans go through Plan Mode and the owner's approval. Put `План: <absolute path> (vN)` in
+file sets the levels, the executor's model and who verifies on which model. Only the heavy
+class (money and paid limits, production and deploys, deleting or migrating user data,
+credentials and privacy, code that ships to users) goes through Plan Mode and the owner's
+approval; everything else takes the light path without asking, whatever its level. Put `План: <absolute path> (vN)` in
 the task description and give that path, never a retelling, to every delegation.
 
 1. **Claim before you do.** `claim_task`, then `claim_files`. The tree is shared with other
@@ -50,8 +52,8 @@ the task description and give that path, never a retelling, to every delegation.
 
 ## When you get changes_requested
 
-Fix the finding, then ask for the same reviewer again — round two exists and the cycle is
-meant to repeat. If you think the finding is wrong, reply in the thread with why, or open
+Fix the finding. A review is one round with the findings as one batch; a second round with
+the same reviewer happens only on the owner's word — ask for it, do not start it yourself. If you think the finding is wrong, reply in the thread with why, or open
 a decision. A finding you disagree with and did not answer is the one that turns out to be
 right.
 
