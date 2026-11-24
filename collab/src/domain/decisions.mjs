@@ -16,7 +16,7 @@ import { CODES, CollabError } from '../errors.mjs'
 import { assertNoSecret } from '../policy.mjs'
 import { touchAgent } from './agents.mjs'
 
-export const DECISION_STATUS = Object.freeze(['open', 'disputed', 'decided', 'escalated', 'superseded'])
+// A decision is `open`, `disputed` (positions disagree), `escalated` (handed to the owner) or `decided`.
 
 export function createDecision(ctx, { title, context = '', options = [], task_id = null, position = null }) {
   if (!title) throw new CollabError(CODES.INVALID_INPUT, 'a decision needs a title')
@@ -59,7 +59,7 @@ export function addPosition(ctx, { decision_id, option, rationale }) {
   return ctx.store.transact(async (tx) => {
     const decision = tx.get('decisions', decision_id)
     if (!decision) throw new CollabError(CODES.NOT_FOUND, `no decision ${decision_id}`, { id: decision_id })
-    if (['decided', 'superseded'].includes(decision.status)) {
+    if (decision.status === 'decided') {
       throw new CollabError(CODES.INVALID_INPUT, `decision ${decision_id} is already ${decision.status}`, {
         id: decision_id,
         status: decision.status
@@ -99,6 +99,16 @@ export function resolveDecision(ctx, { decision_id, outcome, rationale, adr_ref 
     if (decision.status === 'escalated' && decided_by_kind === 'agent') {
       throw new CollabError(CODES.NOT_PERMITTED, `decision ${decision_id} is escalated to the owner — only the owner settles it now (\`collab decide\` at their terminal)`, { id: decision_id })
     }
+    // A decision an agent made is not replaced by an agent either — not by another one and not by the same one:
+    // the outcome would silently become whatever was said last. Whoever disagrees hands it to the owner.
+    if (decision.status === 'decided' && decided_by_kind === 'agent') {
+      throw new CollabError(
+        CODES.NOT_PERMITTED,
+        `decision ${decision_id} is already decided (${decision.outcome}, by ${decision.decided_by}) — an agent does not replace a decision. ` +
+          'If you disagree, escalate it to the owner with your reasoning (escalate_decision).',
+        { id: decision_id, outcome: decision.outcome, decided_by: decision.decided_by }
+      )
+    }
     if (decision.status === 'disputed' && decided_by_kind === 'agent') {
       throw new CollabError(
         CODES.NOT_PERMITTED,
@@ -128,6 +138,16 @@ export function escalateDecision(ctx, { decision_id, reason }) {
   return ctx.store.transact(async (tx) => {
     const decision = tx.get('decisions', decision_id)
     if (!decision) throw new CollabError(CODES.NOT_FOUND, `no decision ${decision_id}`, { id: decision_id })
+    // Escalation hands a question to the owner. One the owner has already answered is not a question any more:
+    // escalating it would take the answer off the record (status `decided` → `escalated`).
+    if (decision.status === 'decided' && decision.decided_by_kind === 'user') {
+      throw new CollabError(
+        CODES.NOT_PERMITTED,
+        `decision ${decision_id} was decided by the owner (${decision.outcome}) — there is nothing to escalate. ` +
+          'New facts go to the owner as a message or a new decision.',
+        { id: decision_id, outcome: decision.outcome }
+      )
+    }
     const next = tx.put('decisions', { ...decision, status: 'escalated', escalation_reason: reason })
     touchAgent(tx, ctx)
     tx.emit('decision.escalated', { collection: 'decisions', id: decision_id }, { reason })

@@ -51,6 +51,10 @@ export function projectTask(task, { now, leaseSeconds }) {
   const parked = active && !holdsLease && task.status !== TASK_STATUS.CREATED && Boolean(task.owner)
   return {
     ...task,
+    // The reason of a block belongs to the blocked state. Several doors lead out of it (release, assignment, a
+    // claim, a cancel), and a record written before 24.11.2026 may still carry the reason of a block it left long
+    // ago — so it is read here, where every reader passes, and shown only while the task is blocked.
+    blocked_reason: task.status === TASK_STATUS.BLOCKED ? (task.blocked_reason ?? null) : null,
     lease_expired: leaseExpired,
     // "Claimable" is derived, never stored: a task whose owner vanished is
     // available the moment the lease lapses, with nothing having had to run.
@@ -420,19 +424,35 @@ export function updateTask(ctx, { task_id, status = null, expected_version, note
     const task = tx.get('tasks', task_id)
     if (!task) throw new CollabError(CODES.NOT_FOUND, `no task ${task_id}`, { id: task_id })
 
-    // Field edits (title, description, files…) by any agent keep their old
-    // behaviour. STATUS changes do not: see below.
+    // Field edits (title, description…) by any agent keep their old behaviour.
+    // STATUS changes do not: see below. Neither does `files`.
     const fields = { ...task, ...pick(patch, ['title', 'description', 'priority', 'files', 'depends_on', 'branch', 'waiting_on', 'worktree', 'audit_base', 'git_base']) }
-    if (patch.files !== undefined) {
-      fields.files = normalisePaths(fields.files)
-      assertFilesOnly(ctx, fields.files, 'update_task files')
-    }
     // `spec` is merged, not replaced: it is filled in as the work is understood,
     // and having to re-send the whole thing to add one criterion is how a field
     // like this ends up unused. It is handled here rather than in `pick` for
     // that reason — and because a field the MCP layer does not validate must be
     // normalised before it reaches the disk, or it silently stores nonsense.
     if (patch.spec !== undefined) fields.spec = normaliseSpec(ctx.config, patch.spec, task.spec)
+    if (patch.files !== undefined) {
+      fields.files = normalisePaths(fields.files)
+      // A changed `files` list is a claim (paths added) and a release (paths taken out) by another door, so it
+      // answers like claim_files and release_files: only whoever holds the task, and every added path through
+      // the rules of a claim. The list sent back unchanged is not a change.
+      const held = task.files || []
+      const added = fields.files.filter((p) => !held.includes(p))
+      if (added.length || held.some((p) => !fields.files.includes(p))) {
+        // Taking the task in this same call (status: in_progress) makes the caller its holder; whether it may
+        // take it is decided below by the gate of a claim, and a refusal there stores nothing.
+        const takingIt = status === TASK_STATUS.IN_PROGRESS && status !== task.status
+        if (!takingIt) assertOwnerOrContributor(task, ctx.agentId, 'change the files of')
+        // The rules of a claim read the task as this call leaves it: bases and a delta mark sent together with
+        // the files count, and bases moved apart in the same call do not slip a claim past the delta check.
+        if (added.length) assertClaimable(tx, ctx, fields, added, 'update_task files')
+        else assertFilesOnly(ctx, fields.files, 'update_task files')
+      } else {
+        fields.files = held
+      }
+    }
     // An empty string takes the task out of its stream; a malformed label is refused, not stored.
     if (patch.stream !== undefined) fields.stream = streamOf(patch.stream)
     let admission = null
@@ -455,8 +475,7 @@ export function updateTask(ctx, { task_id, status = null, expected_version, note
       assertTransition({ ...task, spec: fields.spec }, status, { reason, pendingApproval, admission, reviews })
       fields.status = status
       if (admission) Object.assign(fields, admission.fields)
-      if (status === TASK_STATUS.BLOCKED) fields.blocked_reason = reason
-      if (status === TASK_STATUS.IN_PROGRESS) fields.blocked_reason = null
+      fields.blocked_reason = status === TASK_STATUS.BLOCKED ? reason : null
       // The mark that lets this task complete without a second review (transitions.mjs, approved -> in_progress):
       // who reopened it, why, and the review whose approval it still stands on.
       if (backToWork) {
@@ -606,6 +625,73 @@ export function releaseTask(ctx, { task_id, reason = 'released' }) {
   })
 }
 
+// What a task must pass before it holds `wanted`: the rules of a claim, wherever the paths come from
+// (claim_files, or `files` in update_task — the same claim by another door).
+function assertClaimable(tx, ctx, task, wanted, where) {
+  // SHARED INFRASTRUCTURE IS REQUESTED, NOT CLAIMED. The project lists the
+  // paths every feature depends on (its DI container, network client,
+  // session, schema, route table, cross-side registries). A feature task that
+  // needs one of them changed files a request task for whoever integrates,
+  // marked spec.infra_request, and waits on it — so the one place ten tasks
+  // would collide is edited by one of them, first, and the others rebase onto
+  // the new interface instead of each inventing their own.
+  const settings = projectSettings(ctx)
+  if (settings.shared_infra.length && task.spec?.infra_request !== true) {
+    const hits = sharedInfraHits(wanted, settings.shared_infra)
+    if (hits.length) {
+      throw new CollabError(
+        CODES.REQUIRES_COORDINATION,
+        `shared infrastructure is not claimed by a feature task: ${hits.map((h) => `${h.path} (under ${h.under})`).join('; ')}. ` +
+          'Create a request task for it (spec.infra_request: true, role architect), name it in depends_on of your task, and do ' +
+          'not start on these paths until it is completed — the journal records the dependency, it does not wait for you; ' +
+          'or narrow your change so it does not touch these paths.',
+        { hits, shared_infra: settings.shared_infra, settings_file: settings.file }
+      )
+    }
+  }
+
+  // FINDINGS AGE. A task audited against one snapshot and fixing from a later
+  // commit has findings about lines that may no longer exist. Before it claims
+  // anything it reads the diff of its own area and records when it did
+  // (spec.delta_checked_at); without that, the claim is refused.
+  if (task.audit_base && task.git_base && task.audit_base !== task.git_base && !task.spec?.delta_checked_at) {
+    throw new CollabError(
+      CODES.DELTA_REQUIRED,
+      `this task's findings were made against ${task.audit_base} but it starts from ${task.git_base}: read the diff of your ` +
+        'read scope between the two (git diff <audit_base>..<git_base> -- <paths>), re-check the findings, then set ' +
+        'spec.delta_checked_at (update_task) and claim again.',
+      { audit_base: task.audit_base, git_base: task.git_base }
+    )
+  }
+
+  assertFilesOnly(ctx, wanted, where)
+
+  const now = tx.now()
+  const leaseSeconds = ctx.registry.defaults().lease_seconds || DEFAULT_LEASE_SECONDS
+  const conflicts = []
+  // AN OWNERLESS TASK HOLDS NOTHING. On 2026-09-13 three files in a project
+  // tree were locked by a task nobody had ever claimed, and `collab status`
+  // printed its holder as `null`: the listing was there, the lease never was,
+  // so `lease_expired` stayed false forever. Ownership is what holds a file,
+  // not the listing.
+  for (const other of tx.list('tasks', { filter: (t) => t.id !== task.id && !TERMINAL.has(t.status) && Boolean(t.owner) })) {
+    const live = projectTask(other, { now, leaseSeconds })
+    if (live.lease_expired) continue // an abandoned claim holds nothing
+    for (const path of other.files || []) {
+      if (wanted.some((p) => overlaps(p, path))) {
+        conflicts.push({ path, task_id: other.id, owner: other.owner, title: other.title })
+      }
+    }
+  }
+  if (conflicts.length) {
+    throw new CollabError(
+      CODES.PATH_CONFLICT,
+      `those files are claimed by other live work: ${conflicts.map((c) => `${c.path} (${c.task_id}, ${c.owner})`).join('; ')}`,
+      { conflicts }
+    )
+  }
+}
+
 export function claimFiles(ctx, { task_id, paths }) {
   if (!Array.isArray(paths) || paths.length === 0) {
     throw new CollabError(CODES.INVALID_INPUT, 'claim_files needs at least one path')
@@ -620,67 +706,7 @@ export function claimFiles(ctx, { task_id, paths }) {
     assertOwnerOrContributor(task, ctx.agentId, 'claim files for')
     const wanted = normalisePaths(paths)
 
-    // SHARED INFRASTRUCTURE IS REQUESTED, NOT CLAIMED. The project lists the
-    // paths every feature depends on (its DI container, network client,
-    // session, schema, route table, cross-side registries). A feature task that
-    // needs one of them changed files a request task for whoever integrates,
-    // marked spec.infra_request, and waits on it — so the one place ten tasks
-    // would collide is edited by one of them, first, and the others rebase onto
-    // the new interface instead of each inventing their own.
-    const settings = projectSettings(ctx)
-    if (settings.shared_infra.length && task.spec?.infra_request !== true) {
-      const hits = sharedInfraHits(wanted, settings.shared_infra)
-      if (hits.length) {
-        throw new CollabError(
-          CODES.REQUIRES_COORDINATION,
-          `shared infrastructure is not claimed by a feature task: ${hits.map((h) => `${h.path} (under ${h.under})`).join('; ')}. ` +
-            'Create a request task for it (spec.infra_request: true, role architect, depends_on from your task) and wait on it, ' +
-            'or narrow your change so it does not touch these paths.',
-          { hits, shared_infra: settings.shared_infra, settings_file: settings.file }
-        )
-      }
-    }
-
-    // FINDINGS AGE. A task audited against one snapshot and fixing from a later
-    // commit has findings about lines that may no longer exist. Before it claims
-    // anything it reads the diff of its own area and records when it did
-    // (spec.delta_checked_at); without that, the claim is refused.
-    if (task.audit_base && task.git_base && task.audit_base !== task.git_base && !task.spec?.delta_checked_at) {
-      throw new CollabError(
-        CODES.DELTA_REQUIRED,
-        `this task's findings were made against ${task.audit_base} but it starts from ${task.git_base}: read the diff of your ` +
-          'read scope between the two (git diff <audit_base>..<git_base> -- <paths>), re-check the findings, then set ' +
-          'spec.delta_checked_at (update_task) and claim again.',
-        { audit_base: task.audit_base, git_base: task.git_base }
-      )
-    }
-
-    assertFilesOnly(ctx, wanted, 'claim_files')
-
-    const now = tx.now()
-    const leaseSeconds = ctx.registry.defaults().lease_seconds || DEFAULT_LEASE_SECONDS
-    const conflicts = []
-    // AN OWNERLESS TASK HOLDS NOTHING. On 2026-09-13 three files in a project
-    // tree were locked by a task nobody had ever claimed, and `collab status`
-    // printed its holder as `null`: the listing was there, the lease never was,
-    // so `lease_expired` stayed false forever. Ownership is what holds a file,
-    // not the listing.
-    for (const other of tx.list('tasks', { filter: (t) => t.id !== task_id && !TERMINAL.has(t.status) && Boolean(t.owner) })) {
-      const live = projectTask(other, { now, leaseSeconds })
-      if (live.lease_expired) continue // an abandoned claim holds nothing
-      for (const path of other.files || []) {
-        if (wanted.some((p) => overlaps(p, path))) {
-          conflicts.push({ path, task_id: other.id, owner: other.owner, title: other.title })
-        }
-      }
-    }
-    if (conflicts.length) {
-      throw new CollabError(
-        CODES.PATH_CONFLICT,
-        `those files are claimed by other live work: ${conflicts.map((c) => `${c.path} (${c.task_id}, ${c.owner})`).join('; ')}`,
-        { conflicts }
-      )
-    }
+    assertClaimable(tx, ctx, task, wanted, 'claim_files')
 
     const next = tx.put('tasks', { ...task, files: [...new Set([...(task.files || []), ...wanted])] })
     touchAgent(tx, ctx)

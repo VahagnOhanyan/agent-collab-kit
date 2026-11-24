@@ -941,3 +941,62 @@ test('a pending review on a cancelled task stops counting as something the owner
     w.cleanup()
   }
 })
+
+test('the reason of a block belongs to the blocked state: it is not shown once the task has left it', async () => {
+  const w = world()
+  try {
+    const block = async (title) => {
+      const task = await w.claude.createTask({ title, action: 'edit a file' })
+      await w.claude.claimTask({ task_id: task.id })
+      const blocked = await w.claude.blockTask({ task_id: task.id, reason: `waiting for ${title}` })
+      assert.equal(blocked.blocked_reason, `waiting for ${title}`, 'while blocked, the reason is there')
+      return task.id
+    }
+    // every way out of `blocked` an agent has
+    const released = await block('a release')
+    await w.claude.releaseTask({ task_id: released })
+    const cancelled = await block('a cancel')
+    await w.claude.updateTask({ task_id: cancelled, status: 'cancelled', reason: 'not needed' })
+    const assigned = await block('an assignment')
+    await w.claude.assignTask({ task_id: assigned, to: 'codex' })
+    const resumed = await block('a resume')
+    await w.claude.updateTask({ task_id: resumed, status: 'in_progress' })
+
+    for (const id of [released, cancelled, assigned, resumed]) {
+      const task = w.claude.getTask({ task_id: id })
+      assert.notEqual(task.status, 'blocked')
+      assert.equal(task.blocked_reason, null, `${task.status}: a task that is not blocked carries no block reason`)
+    }
+    // on the record itself a status change clears it too (a cancel here); a release leaves it for the reader to hide
+    assert.equal(w.claude.ctx.store.get('tasks', cancelled).blocked_reason, null)
+    assert.equal(w.claude.ctx.store.get('tasks', resumed).blocked_reason, null)
+    // the listing is read through the same projection
+    assert.deepEqual((await w.claude.listTasks({})).filter((t) => t.blocked_reason).map((t) => t.id), [])
+  } finally {
+    w.cleanup()
+  }
+})
+
+test('an inbox longer than one page shows the newest messages, and the unread count is the real one', async () => {
+  // The page used to be cut from the oldest end: with 60 unread, the ten newest — the review answer that had just
+  // arrived among them — were never shown, and whoami said "50".
+  const w = world()
+  try {
+    for (let i = 1; i <= 60; i += 1) {
+      w.clock.advance(5) // ids are ordered by their time prefix
+      await w.claude.sendMessage({ to_agent: 'codex', subject: `m${String(i).padStart(2, '0')}`, body: 'a note' })
+    }
+    const page = await w.codex.getMessages({ unread_only: true })
+    assert.equal(page.length, 50, 'one page')
+    assert.equal(page.at(-1).subject, 'm60', 'the newest message is on the page')
+    assert.equal(page[0].subject, 'm11', 'the page is the newest fifty, oldest of them first')
+    assert.equal(w.codex.whoami().unread_messages, 60, 'the count is not cut to a page')
+
+    const all = await w.codex.getMessages({ unread_only: true, limit: 200 })
+    assert.deepEqual([all.length, all[0].subject, all.at(-1).subject], [60, 'm01', 'm60'])
+    const three = await w.codex.getMessages({ limit: 3 })
+    assert.deepEqual(three.map((m) => m.subject), ['m58', 'm59', 'm60'])
+  } finally {
+    w.cleanup()
+  }
+})

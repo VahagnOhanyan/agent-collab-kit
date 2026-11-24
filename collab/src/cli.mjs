@@ -64,15 +64,24 @@ const dim = (s) => `${C.dim}${s}${C.off}`
 
 // The CLI acts as the owner unless told otherwise. `--as <agent>` is for
 // driving a flow by hand and for tests; it never unlocks approval resolution.
-function parseArgs(argv) {
+// Flags that are a yes, not a value. They never take the word after them: `collab close --complete T-1 T-2` closes
+// both tasks, `collab inbox --unread codex` is codex's inbox, and `collab worktree gc --dry-run <anything>` stays a
+// dry run. Written with `=` a switch keeps what stands after the `=`, and an empty value is the switch itself:
+// `--dry-run=` and `--dry-run=<anything>` are both a dry run.
+// `--no-check` is deliberately NOT here: it turns a safety check off and is read as on only when it stands alone
+// (`flags['no-check'] === true`). As a switch, `integrate T --no-check false` would have skipped the checks.
+const SWITCHES = new Set(['dry-run', 'json', 'no-open', 'no-journal', 'single-vendor', 'adopt', 'unread', 'pending', 'failed', 'all', 'complete', 'cancel'])
+
+export function parseArgs(argv) {
   const args = []
   const flags = {}
   for (let i = 0; i < argv.length; i += 1) {
     const token = argv[i]
     if (token.startsWith('--')) {
-      const [name, inline] = token.slice(2).split('=')
-      if (inline !== undefined) flags[name] = inline
-      else if (argv[i + 1] && !argv[i + 1].startsWith('--')) flags[name] = argv[++i]
+      const eq = token.indexOf('=')
+      const name = eq < 0 ? token.slice(2) : token.slice(2, eq)
+      if (eq >= 0) flags[name] = token.slice(eq + 1) || (SWITCHES.has(name) ? true : '') // everything after the first `=`: `--reason=a=b` is `a=b`
+      else if (!SWITCHES.has(name) && argv[i + 1] && !argv[i + 1].startsWith('--')) flags[name] = argv[++i]
       else flags[name] = true
     } else args.push(token)
   }
@@ -1360,7 +1369,7 @@ const COMMANDS = {
       return
     }
     if (sub === 'gc') {
-      const dry = flags['dry-run'] === true
+      const dry = Boolean(flags['dry-run'])
       const copies = api.listWorktrees().filter((c) => c.removable)
       if (!copies.length) {
         out(dim('nothing to remove: every recorded copy belongs to an open task or is a snapshot'))

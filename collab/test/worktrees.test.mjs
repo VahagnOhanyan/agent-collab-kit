@@ -222,3 +222,119 @@ test('a snapshot is recorded without a task and is never removable by gc', async
     w.cleanup()
   }
 })
+
+// update_task carries a `files` list too. It is the same claim by another door, so it answers the same way.
+
+test('update_task files: a path added through an update passes the same checks as claim_files', async () => {
+  const w = world({ sharedInfra: ['App/DI/'] })
+  try {
+    const mine = await w.claude.createTask({ title: 'Edit the map', action: 'edit a file' })
+    await w.claude.claimTask({ task_id: mine.id })
+    await w.claude.claimFiles({ task_id: mine.id, paths: ['App/Map/MapView.swift'] })
+
+    const theirs = await w.codex.createTask({ title: 'Also the map', action: 'edit a file' })
+    await w.codex.claimTask({ task_id: theirs.id })
+    // the file another live task holds
+    const conflict = await rejects(() => w.codex.updateTask({ task_id: theirs.id, patch: { files: ['App/Map/MapView.swift'] } }), CODES.PATH_CONFLICT)
+    assert.equal(conflict.details.conflicts[0].task_id, mine.id)
+    // shared infrastructure
+    await rejects(() => w.codex.updateTask({ task_id: theirs.id, patch: { files: ['App/DI/Container.swift'] } }), CODES.REQUIRES_COORDINATION)
+    assert.deepEqual(w.codex.getTask({ task_id: theirs.id }).files, [], 'a refused update stores nothing')
+    // an ordinary file of its own goes through
+    const ok = await w.codex.updateTask({ task_id: theirs.id, patch: { files: ['App/Feed/FeedView.swift'] } })
+    assert.deepEqual(ok.files, ['App/Feed/FeedView.swift'])
+
+    // findings made against another commit: the diff is read first
+    const aged = await w.claude.createTask({ title: 'Fix the audit findings', action: 'edit a file' })
+    await w.claude.claimTask({ task_id: aged.id, git_base: 'bbbbbbb', audit_base: 'aaaaaaa' })
+    await rejects(() => w.claude.updateTask({ task_id: aged.id, patch: { files: ['App/Album/AlbumView.swift'] } }), CODES.DELTA_REQUIRED)
+  } finally {
+    w.cleanup()
+  }
+})
+
+test("update_task files: only the task's holder changes its files; taking a path out is a release", async () => {
+  const w = world()
+  try {
+    const theirs = await w.codex.createTask({ title: 'Theme pass', action: 'edit a file' })
+    await w.codex.claimTask({ task_id: theirs.id })
+    await w.codex.claimFiles({ task_id: theirs.id, paths: ['App/Shared/Theme.swift', 'App/Shared/Fonts.swift'] })
+
+    // somebody else can neither rewrite nor erase the claim of a task it does not hold
+    await rejects(() => w.claude.updateTask({ task_id: theirs.id, patch: { files: ['App/Other.swift'] } }), CODES.NOT_PERMITTED)
+    await rejects(() => w.claude.updateTask({ task_id: theirs.id, patch: { files: [] } }), CODES.NOT_PERMITTED)
+    assert.deepEqual(w.codex.getTask({ task_id: theirs.id }).files, ['App/Shared/Theme.swift', 'App/Shared/Fonts.swift'])
+    // an update that sends the list back unchanged changes nothing and is not a claim
+    const same = await w.claude.updateTask({ task_id: theirs.id, patch: { description: 'noted', files: ['App/Shared/Fonts.swift', 'App/Shared/Theme.swift'] } })
+    assert.equal(same.description, 'noted')
+
+    // the holder narrows its own claim, and the freed file can be claimed at once
+    const narrowed = await w.codex.updateTask({ task_id: theirs.id, patch: { files: ['App/Shared/Theme.swift'] } })
+    assert.deepEqual(narrowed.files, ['App/Shared/Theme.swift'])
+    const mine = await w.claude.createTask({ title: 'Fonts', action: 'edit a file' })
+    await w.claude.claimTask({ task_id: mine.id })
+    const claimed = await w.claude.claimFiles({ task_id: mine.id, paths: ['App/Shared/Fonts.swift'] })
+    assert.deepEqual(claimed.files, ['App/Shared/Fonts.swift'])
+  } finally {
+    w.cleanup()
+  }
+})
+
+test('update_task files: taking the task and naming its files in one call is one claim', async () => {
+  const w = world()
+  try {
+    const held = await w.codex.createTask({ title: 'Theme pass', action: 'edit a file' })
+    await w.codex.claimTask({ task_id: held.id })
+    await w.codex.claimFiles({ task_id: held.id, paths: ['App/Shared/Theme.swift'] })
+
+    // nobody holds this one yet: the caller becomes its holder by the same call
+    const free = await w.codex.createTask({ title: 'Fonts', action: 'edit a file' })
+    const taken = await w.claude.updateTask({ task_id: free.id, status: 'in_progress', patch: { files: ['App/Shared/Fonts.swift'] } })
+    assert.deepEqual([taken.status, taken.owner, taken.files], ['in_progress', 'claude', ['App/Shared/Fonts.swift']])
+
+    // the rules of a claim hold in that call too, and a refusal takes nothing
+    const other = await w.codex.createTask({ title: 'Theme again', action: 'edit a file' })
+    await rejects(() => w.claude.updateTask({ task_id: other.id, status: 'in_progress', patch: { files: ['App/Shared/Theme.swift'] } }), CODES.PATH_CONFLICT)
+    const untouched = w.claude.getTask({ task_id: other.id })
+    assert.deepEqual([untouched.status, untouched.owner, untouched.files], ['created', null, []])
+  } finally {
+    w.cleanup()
+  }
+})
+
+test('update_task files: the claim rules read the task as the same call leaves it', async () => {
+  const w = world()
+  try {
+    // bases moved apart and files claimed in one call: the findings are aged by this very call
+    const fresh = await w.claude.createTask({ title: 'Fix the audit findings', action: 'edit a file' })
+    await w.claude.claimTask({ task_id: fresh.id })
+    await rejects(() => w.claude.updateTask({ task_id: fresh.id, patch: { files: ['App/A.swift'], audit_base: 'aaaaaaa', git_base: 'bbbbbbb' } }), CODES.DELTA_REQUIRED)
+    const untouched = w.claude.getTask({ task_id: fresh.id })
+    assert.deepEqual([untouched.files, untouched.audit_base ?? null], [[], null], 'a refused update stores nothing')
+
+    // the delta mark and the files in one call: the diff was read, the claim goes through
+    const aged = await w.claude.createTask({ title: 'Fix more findings', action: 'edit a file' })
+    await w.claude.claimTask({ task_id: aged.id, git_base: 'bbbbbbb', audit_base: 'aaaaaaa' })
+    const ok = await w.claude.updateTask({ task_id: aged.id, patch: { files: ['App/B.swift'], spec: { delta_checked_at: '2026-11-24T10:00:00.000Z' } } })
+    assert.deepEqual(ok.files, ['App/B.swift'])
+  } finally {
+    w.cleanup()
+  }
+})
+
+test("update_task files: a contributor of the task may change its files, like its owner", async () => {
+  const w = world()
+  try {
+    const task = await w.claude.createTask({ title: 'Shared work', action: 'edit a file' })
+    await w.claude.claimTask({ task_id: task.id })
+    await w.claude.releaseTask({ task_id: task.id })
+    await w.codex.claimTask({ task_id: task.id })
+    const now = w.codex.getTask({ task_id: task.id })
+    assert.equal(now.owner, 'codex')
+    assert.ok(now.contributors.includes('claude'), 'claude worked on it and stays a contributor')
+    const changed = await w.claude.updateTask({ task_id: task.id, patch: { files: ['App/C.swift'] } })
+    assert.deepEqual(changed.files, ['App/C.swift'])
+  } finally {
+    w.cleanup()
+  }
+})

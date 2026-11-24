@@ -11,12 +11,14 @@
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
 import { spawn, spawnSync } from 'node:child_process'
-import { mkdtempSync, readFileSync, rmSync, writeFileSync, existsSync } from 'node:fs'
-import { tmpdir } from 'node:os'
+import { mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync, existsSync } from 'node:fs'
+import { hostname, tmpdir } from 'node:os'
 import { join, dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
-import { acquireSync, isStale, readOwner, releaseSync, trackedLockPaths, withLock } from '../src/lock.mjs'
+import fs from 'node:fs'
+import { syncBuiltinESMExports } from 'node:module'
+import { acquireSync, breakStale, isStale, lockIdentity, readOwner, releaseSync, removeIfSame, trackedLockPaths, withLock } from '../src/lock.mjs'
 import { CODES } from '../src/errors.mjs'
 import { removeTree } from './helpers.mjs'
 
@@ -109,6 +111,168 @@ test('a killed holder leaves a stale lock that the next process breaks', async (
   }
 })
 
+// A lock of a process that died: pid above the default ceiling, this host.
+function plantDead(lock, token = 'dead00') {
+  writeFileSync(lock, JSON.stringify({ pid: 4194303, host: hostname(), agent: 'ghost', token, acquired_at: new Date().toISOString() }))
+}
+
+test('a breaker removes only the lock it judged stale, never the fresh one that replaced it', () => {
+  // The interleaving that put two processes inside at once: P2 judges the dead lock stale and is preempted; P1
+  // breaks it and takes a fresh lock; P2 wakes up and breaks "the stale lock" — which is P1's by now.
+  const { dir, lock } = scratch()
+  try {
+    plantDead(lock)
+    const judgedByP2 = lockIdentity(lock)
+    assert.equal(typeof judgedByP2, 'string')
+
+    assert.equal(acquireSync(lock, { agentId: 'p1' }).brokeStale?.agent, 'ghost', 'P1 breaks the dead lock')
+    const p1 = acquireSync(lock, { agentId: 'p1' })
+    assert.equal(p1.acquired, true, 'and takes a fresh one')
+
+    assert.equal(breakStale(lock, judgedByP2, 30_000), false, 'P2 must see that the lock is no longer the one it judged')
+    assert.equal(readOwner(lock)?.token, p1.token, "P1's lock is still in place")
+    const p3 = acquireSync(lock, { agentId: 'p3' })
+    assert.equal(p3.acquired, false, 'so nobody else gets in while P1 is inside')
+    assert.equal(p3.holder?.agent, 'p1')
+    releaseSync(p1)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('positive control: the lock that was judged stale is the one that gets broken', () => {
+  const { dir, lock } = scratch()
+  try {
+    plantDead(lock)
+    assert.equal(breakStale(lock, lockIdentity(lock), 30_000), true)
+    assert.equal(existsSync(lock), false)
+    assert.equal(existsSync(`${lock}.breaking`), false, 'the breaker leaves nothing behind')
+    assert.equal(lockIdentity(lock), null, 'no lock, no identity')
+    assert.equal(breakStale(lock, 'anything', 30_000), false, 'and nothing to break')
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('breakers take turns: while one is at work the other backs off, and a breaker that died is cleared', () => {
+  const { dir, lock } = scratch()
+  try {
+    plantDead(lock)
+    // another process is breaking right now
+    writeFileSync(`${lock}.breaking`, '')
+    const waiting = acquireSync(lock, { agentId: 'p2' })
+    assert.equal(waiting.acquired, false)
+    assert.equal(readOwner(lock)?.agent, 'ghost', 'the stale lock is left to the breaker at work')
+    assert.equal(existsSync(`${lock}.breaking`), true, "a fresh breaker file is somebody's turn, not garbage")
+
+    // A turn a few seconds old is still somebody's: a breaker that is alive and slow must not lose it, or it would
+    // go on to move a fresh lock aside. The measure is the lock's own — staleMs.
+    const recent = new Date(Date.now() - 5_000)
+    utimesSync(`${lock}.breaking`, recent, recent)
+    acquireSync(lock, { agentId: 'p2' })
+    assert.equal(existsSync(`${lock}.breaking`), true, 'five seconds is not dead')
+    assert.equal(readOwner(lock)?.agent, 'ghost')
+
+    // that breaker died: its turn is older than staleMs
+    const long = new Date(Date.now() - 120_000)
+    utimesSync(`${lock}.breaking`, long, long)
+    acquireSync(lock, { agentId: 'p2' }) // clears the dead breaker
+    assert.equal(existsSync(`${lock}.breaking`), false)
+    acquireSync(lock, { agentId: 'p2' }) // breaks the stale lock
+    const mine = acquireSync(lock, { agentId: 'p2' })
+    assert.equal(mine.acquired, true)
+    releaseSync(mine)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+test('a file that is not the one judged is put back, never destroyed — also where hard links do not work', () => {
+  const { dir, lock } = scratch()
+  const leftovers = () => readdirSync(dir).filter((name) => name !== 'store.lock')
+  try {
+    // the one that was judged: removed, nothing left beside it
+    writeFileSync(lock, 'stale')
+    assert.equal(removeIfSame(lock, () => true), true)
+    assert.equal(existsSync(lock), false)
+    assert.deepEqual(leftovers(), [])
+
+    // somebody's live file: back under its name, same content
+    writeFileSync(lock, 'live')
+    assert.equal(removeIfSame(lock, () => false), false)
+    assert.equal(readFileSync(lock, 'utf8'), 'live')
+    assert.deepEqual(leftovers(), [])
+
+    // a look that fails is not a verdict
+    assert.equal(removeIfSame(lock, () => { throw new Error('unreadable') }), false)
+    assert.equal(readFileSync(lock, 'utf8'), 'live')
+
+    // a file system without hard links: the live file used to be destroyed here
+    const realLink = fs.linkSync
+    fs.linkSync = () => { throw Object.assign(new Error('operation not supported'), { code: 'ENOTSUP' }) }
+    syncBuiltinESMExports()
+    try {
+      assert.equal(removeIfSame(lock, () => false), false)
+    } finally {
+      fs.linkSync = realLink
+      syncBuiltinESMExports()
+    }
+    assert.equal(readFileSync(lock, 'utf8'), 'live', 'put back by name')
+    assert.deepEqual(leftovers(), [])
+
+    // its name was taken while it was aside: the newcomer's file is not touched
+    assert.equal(removeIfSame(lock, () => { writeFileSync(lock, 'newcomer'); return false }), false)
+    assert.equal(readFileSync(lock, 'utf8'), 'newcomer')
+    assert.deepEqual(leftovers(), [])
+
+    // nothing there: nothing to do
+    rmSync(lock)
+    assert.equal(removeIfSame(lock, () => true), false)
+  } finally {
+    rmSync(dir, { recursive: true, force: true })
+  }
+})
+
+// The claim itself, on real processes: after a holder died, several waiters look at its lock in the same instant.
+// Before the break became "remove that one file, in turn", two of them were inside together in half of such rounds.
+const RACER = join(HERE, 'fixtures', 'lock-race-worker.mjs')
+
+async function raceForDeadLock(dir, contenders, { deadTurn = false } = {}) {
+  const lock = join(dir, 'store.lock')
+  plantDead(lock)
+  if (deadTurn) {
+    // a breaker died while holding the turn
+    writeFileSync(`${lock}.breaking`, '')
+    const long = new Date(Date.now() - 120_000)
+    utimesSync(`${lock}.breaking`, long, long)
+  }
+  const exits = Array.from({ length: contenders }, (_, id) => {
+    const child = spawn(process.execPath, [RACER, lock, dir, String(id)], { stdio: 'ignore' })
+    return new Promise((resolve) => child.on('exit', (code) => resolve(code)))
+  })
+  while (!Array.from({ length: contenders }, (_, id) => existsSync(join(dir, `ready-${id}`))).every(Boolean)) await new Promise((r) => setTimeout(r, 5))
+  writeFileSync(join(dir, 'go'), '')
+  return Promise.all(exits)
+}
+
+test('six real processes meeting a dead holder\'s lock at one instant: never two inside', { timeout: 120_000 }, async () => {
+  for (let round = 0; round < 12; round += 1) {
+    const dir = mkdtempSync(join(tmpdir(), 'collab-lock-race-'))
+    try {
+      const codes = await raceForDeadLock(dir, 6, { deadTurn: round % 2 === 1 })
+      assert.deepEqual(codes, [0, 0, 0, 0, 0, 0], `round ${round}: exit 3 is a process that found another one inside`)
+      assert.equal(existsSync(join(dir, 'store.lock')), false, 'the lock is released')
+      // After a breaker that died holding the turn, a turn may stay behind for a moment: one waiter looked at the
+      // dead turn, another cleared it, a third took a fresh one, and the first — acting on what it saw — moved the
+      // fresh turn aside and put it back after its owner had finished. It is nobody's and is cleared once it is
+      // staleMs old; what matters above — never two inside — holds on this path too.
+      if (round % 2 === 0) assert.equal(existsSync(join(dir, 'store.lock.breaking')), false, `round ${round}: no turn is left behind`)
+    } finally {
+      rmSync(dir, { recursive: true, force: true })
+    }
+  }
+})
+
 test('a live holder is waited for, not broken', async () => {
   const { dir, lock } = scratch()
   try {
@@ -160,7 +324,10 @@ test('a timeout against a genuinely held lock throws LOCK_TIMEOUT with the holde
   try {
     // Hold the lock from a CHILD process so the in-process queue cannot help.
     const holder = spawn(process.execPath, [WORKER, lock, counter, '1', '1500'], { stdio: 'ignore' })
-    await new Promise((r) => setTimeout(r, 400)) // let the child take it
+    // Wait until the child really holds the lock: a fixed pause was not enough on a loaded machine, and then
+    // this process took the lock itself and no timeout happened.
+    for (let waited = 0; readOwner(lock)?.pid !== holder.pid && waited < 20_000; waited += 20) await new Promise((r) => setTimeout(r, 20))
+    assert.equal(readOwner(lock)?.pid, holder.pid, 'the child holds the lock')
 
     let error = null
     try {

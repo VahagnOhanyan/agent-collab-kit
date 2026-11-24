@@ -120,16 +120,18 @@ export function getMessages(ctx, { agent_id = null, unread_only = false, task_id
     return false
   }
 
-  return ctx.store.list('messages', {
+  const found = ctx.store.list('messages', {
     filter: (m) => {
       if (thread_id) return m.thread_id === thread_id
       if (task_id && m.task_id !== task_id) return false
       if (!addressed(m)) return false
       if (unread_only && m.read_by && m.read_by[who]) return false
       return true
-    },
-    limit
+    }
   })
+  // One page is the NEWEST `limit` messages, oldest of them first. Nothing acknowledges most messages (a review
+  // answer stays unread for good), so a page cut from the oldest end hid exactly what had just arrived.
+  return limit > 0 ? found.slice(-limit) : found
 }
 
 export function getThread(ctx, thread_id) {

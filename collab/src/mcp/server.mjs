@@ -108,6 +108,12 @@ export function serve({ input = process.stdin, output = process.stdout, api, too
   const framer = createFramer({
     onParseError: (error) => write(encodeError(null, RPC.PARSE_ERROR, `could not parse the message: ${error.message}`)),
     onMessage: async (message) => {
+      // Valid JSON that is not a request object — `null`, a number, a string, an array (JSON-RPC batches are not
+      // part of MCP) — is answered, not destructured: a rejection here is unhandled and ends the server.
+      if (message === null || typeof message !== 'object' || Array.isArray(message)) {
+        write(encodeError(null, RPC.INVALID_REQUEST, 'a message must be a JSON object; batches are not supported'))
+        return
+      }
       const { id, method } = message
       // No id means a notification. A notification is NEVER answered — replying
       // to one desynchronises a client that is matching responses to requests.

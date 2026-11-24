@@ -326,7 +326,8 @@ export function createApi({
         state_dir: store.paths.root,
         config: configSource(),
         open_tasks: mine.map((t) => ({ id: t.id, title: t.title, status: t.status })),
-        unread_messages: messages.getMessages(ctx, { unread_only: true }).length,
+        // a count, not a page: no limit
+        unread_messages: messages.getMessages(ctx, { unread_only: true, limit: 0 }).length,
         pending_reviews: reviews.listReviews(ctx, { reviewer: agentId, pending_only: true }).length,
         how_to_reply:
           'Read your inbox with get_messages, take work with claim_task, answer a review with submit_review. ' +

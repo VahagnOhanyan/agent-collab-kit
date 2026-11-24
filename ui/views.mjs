@@ -109,7 +109,8 @@ export async function taskView(api, taskId) {
     // getMessages() also filters by who a message is addressed to, and the panel
     // reads as the lead: that would hide every message between other agents.
     // The task's page is the whole conversation about it.
-    messages: api.store.list('messages', { filter: (message) => message.task_id === taskId, limit: 200 }),
+    // the newest 200, oldest of them first — the same page rule as an inbox (collab/src/domain/messages.mjs)
+    messages: api.store.list('messages', { filter: (message) => message.task_id === taskId }).slice(-200),
     delegations: task.delegations || []
   }
 }

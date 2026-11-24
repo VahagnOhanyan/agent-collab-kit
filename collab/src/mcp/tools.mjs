@@ -259,7 +259,7 @@ export const TOOLS = [
         action: str('What you will DO: a verb and an object ("fix the frame crop on iPhone Duo", "write tests for the story model", "исправить обрезку кадра"). Not the task title, not a symptom. This is what gets classified; without it the title is.'),
         action_kind: str('The kind of action, when the words have no verb the table knows. It can raise the class the words give, never lower it.', { enum: ['read', 'edit', 'test', 'publish', 'delete', 'secrets', 'deploy', 'pay'] }),
         files: arr('Files this work will touch — files, not directories: a directory is refused, it would lock every file under it for every other agent. A file that does not exist yet can be named.', { type: 'string' }),
-        depends_on: arr('Task ids this one waits for.', { type: 'string' }),
+        depends_on: arr('Task ids this one stands on. A note for whoever reads the task: the journal does not hold a task back until they are done.', { type: 'string' }),
         parent_task: str('The task this one is created within. Omit it and, if you hold exactly one task right now, that one becomes the parent; with several held there is no guess.'),
         stream: str(STREAM_HELP + ' Omit it and the task takes its parent task\'s stream, if it has a parent.'),
         spec: SPEC
@@ -344,7 +344,7 @@ export const TOOLS = [
           title: str('New title.'),
           description: str(`New description — the whole text, replacing the old. ${DESCRIPTION_HELP}`),
           priority: str('New priority.', { enum: ['p0', 'p1', 'p2', 'p3'] }),
-          files: arr('Replacement file list.', { type: 'string' }),
+          files: arr('Replacement file list. A change of the list is a claim and a release: only the task\'s owner or a contributor may make it (or whoever takes the task with status in_progress in the same call), and every path it adds passes the rules of claim_files.', { type: 'string' }),
           branch: str('The branch this work lives on.'),
           worktree: str('Absolute path of the working copy this task is bound to (normally set by `collab worktree add`).'),
           git_base: str('The commit this task starts fixing from.'),
@@ -488,13 +488,14 @@ export const TOOLS = [
     name: 'get_messages',
     title: 'Read your inbox',
     description:
-      'Messages addressed to you — directly, or through a role or capability you hold. Reading does not mark them read; ' +
-      'use ack_message or reply_message for that.',
+      'Messages addressed to you — directly, or through a role or capability you hold: the newest ones, oldest of them ' +
+      'first. whoami.unread_messages is the whole count; when it is more than you got, ask with a larger limit. Reading ' +
+      'does not mark them read; use ack_message or reply_message for that.',
     inputSchema: object({
       unread_only: bool('Only what you have not acknowledged.'),
       task_id: str('Only messages about this task.'),
       thread_id: str('One conversation.'),
-      limit: int('Maximum returned.')
+      limit: int('How many of the newest to return: 50 by default, 0 for all of them.')
     }),
     annotations: READ,
     handler: (input, api) => api.getMessages(input)
@@ -670,8 +671,9 @@ export const TOOLS = [
     name: 'resolve_decision',
     title: 'Close a decision',
     description:
-      'Record the outcome and the reasoning that settled it. Refused while the decision is disputed: that one goes to ' +
-      'the owner, through escalate_decision.',
+      'Record the outcome and the reasoning that settled it. Refused while the decision is disputed or escalated — that ' +
+      'one is the owner\'s — and refused once it is decided: an agent does not replace a decision, not even its own. ' +
+      'Whoever disagrees hands it to the owner with escalate_decision.',
     inputSchema: object(
       { decision_id: str('The decision id.'), outcome: str('What was decided.'), rationale: str('Why this and not the other.'), adr_ref: str('Path of the ADR it became, if any.') },
       ['decision_id', 'outcome', 'rationale']
@@ -682,7 +684,9 @@ export const TOOLS = [
   {
     name: 'escalate_decision',
     title: 'Send a decision to the owner',
-    description: 'Hand an unresolvable disagreement to the owner, with the reason it cannot be settled between agents.',
+    description:
+      'Hand an unresolvable disagreement — or a decision another agent made that you disagree with — to the owner, with ' +
+      'the reason it cannot be settled between agents. A decision the owner has already made is not escalated.',
     inputSchema: object({ decision_id: str('The decision id.'), reason: str('Why the agents cannot settle it.') }, ['decision_id', 'reason']),
     annotations: WRITE,
     handler: (input, api) => api.escalateDecision(input)
@@ -691,7 +695,7 @@ export const TOOLS = [
     name: 'get_decisions',
     title: 'List decisions',
     description: 'Decisions already taken and disagreements still open, so the same ground is not re-argued.',
-    inputSchema: object({ status: str('open, disputed, decided, escalated or superseded.'), task_id: str('One task.') }),
+    inputSchema: object({ status: str('open, disputed, decided or escalated.'), task_id: str('One task.') }),
     annotations: READ,
     handler: (input, api) => api.listDecisions(input)
   },

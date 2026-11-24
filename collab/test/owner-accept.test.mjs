@@ -228,3 +228,32 @@ test('a decision recorded as the owner\'s is made only at the owner\'s terminal,
     w.cleanup()
   }
 })
+
+test('a decision an agent made is not rewritten by an agent; whoever disagrees escalates, and what the owner decided is not escalated', async () => {
+  const w = world()
+  try {
+    const decision = await w.claude.createDecision({ title: 'Which shape', options: [{ id: 'a' }, { id: 'b' }] })
+    await w.claude.resolveDecision({ decision_id: decision.id, outcome: 'a', rationale: 'a keeps one owner of the rule' })
+    const read = () => w.claude.listDecisions().find((d) => d.id === decision.id)
+
+    // "said last" does not win: neither another agent nor the same one replaces the outcome
+    await assert.rejects(() => w.codex.resolveDecision({ decision_id: decision.id, outcome: 'b', rationale: 'b is simpler' }), (e) => e.code === CODES.NOT_PERMITTED && /already decided/.test(e.message) && /escalate/i.test(e.message))
+    await assert.rejects(() => w.claude.resolveDecision({ decision_id: decision.id, outcome: 'b', rationale: 'changed my mind' }), (e) => e.code === CODES.NOT_PERMITTED)
+    assert.deepEqual([read().status, read().outcome, read().decided_by], ['decided', 'a', 'claude'])
+
+    // the way to disagree is to hand it to the owner
+    await w.codex.escalateDecision({ decision_id: decision.id, reason: 'b is simpler and nobody weighed it' })
+    assert.equal(read().status, 'escalated')
+
+    // the owner decides; that is final for agents — not rewritten and not escalated again
+    const { resolveDecision } = await import('../src/domain/decisions.mjs')
+    await resolveDecision(w.claude.ctx, { decision_id: decision.id, outcome: 'b', rationale: 'the owner said b', decided_by_kind: 'user' })
+    await assert.rejects(() => w.codex.escalateDecision({ decision_id: decision.id, reason: 'still a' }), (e) => e.code === CODES.NOT_PERMITTED && /decided by the owner/.test(e.message))
+    assert.deepEqual([read().status, read().outcome, read().decided_by_kind], ['decided', 'b', 'user'])
+    // the owner may decide again
+    await resolveDecision(w.claude.ctx, { decision_id: decision.id, outcome: 'a', rationale: 'the owner changed it', decided_by_kind: 'user' })
+    assert.equal(read().outcome, 'a')
+  } finally {
+    w.cleanup()
+  }
+})

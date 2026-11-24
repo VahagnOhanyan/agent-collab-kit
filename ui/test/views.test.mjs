@@ -126,3 +126,19 @@ test('the task list passes status_changed_at through and marks an older task\'s 
   assert.equal(b.status_changed_at, '2026-09-20T10:00:00Z')
   assert.equal(b.status_changed_approx, true)
 })
+
+test('the task page shows the newest messages about the task when there are more than a page', async () => {
+  const task = { id: 'tsk_long', title: 'A long conversation', status: 'in_progress', delegations: [] }
+  const all = Array.from({ length: 205 }, (_, i) => ({ id: `msg_${String(i + 1).padStart(3, '0')}`, task_id: task.id, to: { agent: 'someone' } }))
+  const api = {
+    getTask: () => task,
+    listTasks: async () => [task],
+    listReviews: () => [],
+    listApprovals: () => [],
+    store: { list: (collection, { filter }) => all.filter(filter) }
+  }
+  const shown = await taskView(api, task.id)
+  assert.equal(shown.messages.length, 200, 'one page')
+  assert.equal(shown.messages.at(-1).id, 'msg_205', 'the newest message is on the page')
+  assert.equal(shown.messages[0].id, 'msg_006', 'oldest of the newest first')
+})

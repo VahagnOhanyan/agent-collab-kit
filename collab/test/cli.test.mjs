@@ -7,6 +7,7 @@
 // because that is the thing that was wrong while every unit test was green.
 
 import assert from 'node:assert/strict'
+import { parseArgs } from '../src/cli.mjs'
 import { test } from 'node:test'
 import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, statSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
@@ -36,6 +37,9 @@ test('inbox prints the message that is actually there', async () => {
     const result = run(w, ['inbox', 'codex'])
     assert.equal(result.status, 0, result.stderr)
     assert.match(result.stdout, /claude -> codex/)
+    // a flag that takes no value does not swallow the word after it: `--unread codex` is still codex's inbox
+    const unread = run(w, ['inbox', '--unread', 'codex'])
+    assert.match(unread.stdout, /claude -> codex/, unread.stdout)
     assert.match(result.stdout, /every failure path/)
     assert.doesNotMatch(result.stdout, /nothing addressed/)
   } finally {
@@ -401,6 +405,13 @@ test('worktree add/list/gc: a copy and a branch per task, recorded on the task; 
     const dry = run(w, ['worktree', 'gc', '--dry-run'])
     assert.match(dry.stdout, /would remove/)
     assert.ok(existsSync(copy))
+    // A dry run is a dry run however the flag is written: `--dry-run=true` used to be read as "not dry" and the
+    // copy was removed; a word after the flag used to be swallowed as its value with the same result.
+    for (const spelling of [['--dry-run=true'], ['--dry-run=1'], ['--dry-run=false'], ['--dry-run='], ['--dry-run', 'please']]) {
+      const again = run(w, ['worktree', 'gc', ...spelling])
+      assert.match(again.stdout, /would remove/, spelling.join(' '))
+      assert.ok(existsSync(copy), `${spelling.join(' ')} must not remove the copy`)
+    }
     const gc = run(w, ['worktree', 'gc'])
     assert.equal(gc.status, 0, gc.stderr)
     assert.match(gc.stdout, /^removed /m)
@@ -416,4 +427,31 @@ test('worktree add/list/gc: a copy and a branch per task, recorded on the task; 
   } finally {
     w.cleanup()
   }
+})
+
+test('a flag value keeps everything after the first `=`', () => {
+  const w = scratch()
+  try {
+    // the stream label is refused, and the message quotes the value the command received
+    const result = run(w, ['tasks', '--stream=a=b'])
+    assert.notEqual(result.status, 0)
+    assert.match(result.stderr + result.stdout, /got "a=b"/)
+  } finally {
+    w.cleanup()
+  }
+})
+
+test('a switch that turns a safety check off is on only when it stands alone', () => {
+  // `--no-check` skips the project's checks before a task branch enters the base. A word after it must not be
+  // dropped while the checks are skipped: it becomes the flag's value, and the value is not "on".
+  const spoken = parseArgs(['worktree', 'integrate', 'tsk_1', '--no-check', 'false'])
+  assert.notEqual(spoken.flags['no-check'], true)
+  assert.deepEqual(spoken.args, ['worktree', 'integrate', 'tsk_1'])
+  assert.notEqual(parseArgs(['worktree', 'integrate', 'tsk_1', '--no-check=false']).flags['no-check'], true)
+  assert.equal(parseArgs(['worktree', 'integrate', 'tsk_1', '--no-check']).flags['no-check'], true)
+
+  // the harmless switches: never a value from the next word, and an empty `=` is still the switch
+  assert.deepEqual(parseArgs(['close', '--complete', 'T-1', 'T-2', '--reason', 'done']), { args: ['close', 'T-1', 'T-2'], flags: { complete: true, reason: 'done' } })
+  assert.equal(parseArgs(['worktree', 'gc', '--dry-run=']).flags['dry-run'], true)
+  assert.equal(parseArgs(['tasks', '--stream=']).flags.stream, '', 'a flag that takes a value keeps an empty one')
 })

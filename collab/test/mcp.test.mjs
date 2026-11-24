@@ -172,6 +172,28 @@ test('a malformed line is -32700 and the stream keeps working', async () => {
   }
 })
 
+test('a line that is valid JSON but not a request object is -32600 and the server stays up', async () => {
+  // `null`, a number, a string, an array (JSON-RPC batches are not part of MCP): destructuring such a message
+  // used to reject inside the handler, and the unhandled rejection took the whole server down.
+  const sbx = sandbox()
+  const server = serverIn(sbx)
+  try {
+    await server.request(1, 'initialize', { protocolVersion: '2025-06-18' })
+    for (const line of ['null', '5', '"ping"', '[]', '[{"jsonrpc":"2.0","id":7,"method":"ping"}]', 'true']) server.raw(`${line}\n`)
+    await new Promise((r) => setTimeout(r, 150))
+    assert.equal(server.unsolicited.length, 6, 'every such line gets an answer')
+    for (const answer of server.unsolicited) {
+      assert.equal(answer.error.code, -32600)
+      assert.equal(answer.id, null)
+    }
+    const alive = await server.request(2, 'ping')
+    assert.deepEqual(alive.result, {})
+  } finally {
+    await server.stop()
+    sbx.cleanup()
+  }
+})
+
 test('a message split across writes is reassembled', async () => {
   const sbx = sandbox()
   const server = serverIn(sbx)
