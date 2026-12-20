@@ -44,6 +44,8 @@ const MEANINGS = [
   ['own temporary artefacts removed', 'rules/orchestration.md', 'Кто создал временный артефакт, тот его и удаляет'],
   ['a decision for the owner carries the price of every option', 'rules/orchestration.md', 'Цена — на каждой стороне'],
   ['what was decided is not rewritten silently', 'rules/orchestration.md', 'Принятое не переписывается молча'],
+  ['independent looks go in one step', 'rules/orchestration.md', 'Независимые просмотры'],
+  ['a broad search goes to a subagent', 'rules/orchestration.md', 'субагенту-разведчику'],
   ['no gates, only tests', 'rules/orchestration.md', 'Гейтов нет — только тесты'],
 ]
 
