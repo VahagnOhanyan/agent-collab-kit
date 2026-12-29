@@ -23,8 +23,9 @@
           "argv": ["claude", "-p", "--model", "<model>", "--setting-sources", "", "--tools", "Read,Grep,Glob", "--allowedTools", "mcp__collab__whoami,mcp__collab__get_messages,mcp__collab__get_task,mcp__collab__submit_review", "--permission-mode", "manual", "--permission-prompts", "none", "--strict-mcp-config", "--mcp-config", "<collab-only mcp.json>", "--add-dir", "<evidence dir>"],
           "read_only_by": "permissions",
           "skill": "claude-review",
-          "platforms": ["darwin", "linux"],
+          "platforms": ["darwin", "linux", "win32"],
           "verified": {
+            "platforms": ["darwin", "linux"],
             "date": "2026-10-02",
             "version": "2.1.287",
             "evidence": "haiku, temp tree whose .claude/settings.json has SessionStart and PreToolUse hooks that write files: asked to read a file, create PROBE.txt by any tool, call collab whoami and start_run. Read worked; Write was disabled; start_run was refused (not in the allowed tools, no prompt surface); no file appeared — neither from the model nor from the hooks. Control without --setting-sources \"\": both hook files appeared."
@@ -56,8 +57,9 @@
           "argv": ["codex", "exec", "--skip-git-repo-check", "-s", "read-only", "-m", "<model>", "-C", "<tree>"],
           "read_only_by": "sandbox",
           "skill": "codex-review",
-          "platforms": ["darwin", "linux"],
+          "platforms": ["darwin", "linux", "win32"],
           "verified": {
+            "platforms": ["darwin", "linux"],
             "date": "2026-10-02",
             "version": "0.159.3",
             "evidence": "codex exec -s read-only, gpt-5.6-terra, empty temp tree: asked to read a file, create PROBE.txt by shell redirection and apply_patch, and call collab whoami. Read worked; the shell write failed with 'operation not permitted', apply_patch was rejected by the read-only sandbox, no file was created; whoami answered NOT_INITIALIZED."

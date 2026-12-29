@@ -19,7 +19,7 @@ function run(stdin, home = join(tmpdir(), 'agent-collab-kit-no-such-home')) {
 }
 
 function world() {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'plan-gate-')));
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'plan-gate-')));
   const root = join(base, 'project');
   mkdirSync(join(root, 'src'), { recursive: true });
   mkdirSync(join(root, '.claude', 'plans'), { recursive: true });

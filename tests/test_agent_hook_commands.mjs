@@ -20,7 +20,7 @@ function frontmatter(agent) {
 }
 
 function withHome(body, { link = true } = {}) {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'agent-cmd-')));
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'agent-cmd-')));
   try {
     const home = join(base, 'home');
     mkdirSync(join(home, '.agent-collab-kit'), { recursive: true });

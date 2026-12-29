@@ -186,8 +186,10 @@ export function validateRegistry(config) {
       if (launch?.verified !== undefined && !(launch.verified && /^\d{4}-\d{2}-\d{2}$/.test(launch.verified.date || '') && typeof launch.verified.version === 'string' && launch.verified.version && typeof launch.verified.evidence === 'string' && launch.verified.evidence)) {
         problems.push(`${where} adapter.review_launch.verified must give a date (YYYY-MM-DD), the CLI version and the evidence`)
       }
-      if (launch?.platforms !== undefined && !(Array.isArray(launch.platforms) && launch.platforms.length && launch.platforms.every((p) => ['darwin', 'linux', 'win32'].includes(p)))) {
-        problems.push(`${where} adapter.review_launch.platforms must list darwin, linux or win32`)
+      for (const [field, list] of [['platforms', launch?.platforms], ['verified.platforms', launch?.verified?.platforms]]) {
+        if (list !== undefined && !(Array.isArray(list) && list.length && list.every((p) => ['darwin', 'linux', 'win32'].includes(p)))) {
+          problems.push(`${where} adapter.review_launch.${field} must list darwin, linux or win32`)
+        }
       }
     }
     // Where the vendor keeps its MCP servers, so the installer writes collab there and the panel lists its servers by

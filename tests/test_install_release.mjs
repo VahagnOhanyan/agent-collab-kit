@@ -65,7 +65,7 @@ test('clean install: kit tests green, release activated, links, Claude and Codex
   const r = A.run(['--source', world.source])
   assert.equal(r.status, 0, r.all)
 
-  assert.match(r.stdout, /kit tests: \d+ tests, \d+ pass, 0 fail, 0 skipped, 0 cancelled/)
+  assert.match(r.stdout, /kit tests: \d+ tests, \d+ pass, 0 fail, (0 skipped|\d+ skipped \(this platform\)), 0 cancelled/)
   assert.match(r.stdout, /smoke: check-config ok; MCP initialize \+ tools\/list = \d+ tools, same names as tools\.mjs; whoami -> NOT_INITIALIZED; nothing created/)
   assert.ok(r.stdout.includes(`node for registrations: ${NODE}\n`), r.stdout)
   assert.match(r.stdout, new RegExp(`installed: ${SHA1}`))

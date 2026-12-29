@@ -24,7 +24,7 @@
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { Blocked, existingParent, gitRoots, readJsonOrNull, safeRealpath } from './claim-guard.mjs';
-import { killActiveChildren, realpathLoose } from './lib/paths.mjs';
+import { killActiveChildren, realpathLoose, shellCommand } from './lib/paths.mjs';
 import { parseCommand } from './lib/shellparse.mjs';
 
 export const failClosed = true;
@@ -303,8 +303,8 @@ async function decide({ stdinBuffer, env, cwd: hostCwd }) {
   const home = env.HOME || env.USERPROFILE;
   if (typeof home !== 'string' || !path.isAbsolute(home)) throw new Blocked('HOME не задан или не абсолютный — блокирую');
   const event = loadEvent(stdinBuffer);
-  if (event.tool_name !== 'Bash') return { pass: true, why: 'не Bash' };
-  const command = event.tool_input?.command;
+  if (!['Bash', 'PowerShell'].includes(event.tool_name)) return { pass: true, why: 'не оболочка' };
+  const command = shellCommand(event);
   if (typeof command !== 'string') throw new Blocked('в событии нет tool_input.command — блокирую');
   const cwd = typeof event.cwd === 'string' && path.isAbsolute(event.cwd) ? event.cwd : hostCwd;
   if (typeof cwd !== 'string' || !path.isAbsolute(cwd)) throw new Blocked('cwd события не абсолютный — блокирую');

@@ -189,11 +189,15 @@ function tailEvents(eventsFile, res, clock, secrets) {
     // An initialized journal has a parent directory; a disappearing one is
     // reported by the next API request rather than crashing this connection.
   }
+  // The watch starts late on macOS and can miss an append made right after the stream opens; without a second look that
+  // event would wait for the next one. flush() reads only when the size changed.
+  const recheck = setInterval(flush, 1000)
   const keepalive = (clock?.setInterval || setInterval)(() => res.write(': keepalive\n\n'), 25_000)
   const stop = () => {
     if (closed) return
     closed = true
     watcher?.close()
+    clearInterval(recheck)
     ;(clock?.clearInterval || clearInterval)(keepalive)
   }
   res.on('close', stop)

@@ -33,7 +33,7 @@ const soon = (minutes) => new Date(Date.now() + minutes * 60_000).toISOString();
 
 // Репозиторий с одним коммитом, журналом и копией задачи. Копия и основное дерево делят один `.collab/`.
 function world() {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'claim-guard-')));
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'claim-guard-')));
   const home = join(base, 'home');
   const repo = join(base, 'repo');
   mkdirSync(home);

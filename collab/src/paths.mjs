@@ -209,9 +209,14 @@ export const COLLECTIONS = Object.freeze([
 
 export const LAYOUT_DIRS = Object.freeze(['tmp', 'locks', ...COLLECTIONS])
 
+// The real path, in the spelling git answers with. On Windows realpathSync keeps a short 8.3 name (C:\Users\RUNNER~1)
+// that git expands, so one directory had two names and its own journal was refused as "copied or moved"; the native
+// call expands it, sometimes with a \\?\ prefix.
+export const realpath = IS_WINDOWS ? (path) => realpathSync.native(path).replace(/^\\\\\?\\(?=[A-Za-z]:)/, '') : (path) => realpathSync(path)
+
 export function safeRealpath(path) {
   try {
-    return realpathSync(path)
+    return realpath(path)
   } catch {
     return resolve(path)
   }

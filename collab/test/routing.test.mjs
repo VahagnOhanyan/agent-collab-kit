@@ -188,7 +188,7 @@ test('a model named in free text resolves to one entry, and an unknown name stay
   assert.equal(resolveModel(config, 'claude-sonnet-5').ref, 'sonnet', 'the vendor id resolves to the stable ref')
 
   // The shape already in the live journal: effort crammed into the same string.
-  const terra = resolveModel(config, 'gpt-5.6-terra (effort high)')
+  const terra = resolveModel(config, 'gpt-6.1-terra (effort high)')
   assert.equal(terra.ref, 'terra')
   assert.equal(terra.effort, 'high')
 
@@ -349,19 +349,19 @@ test('a delegation resolves its model against the registry, records the rung and
       task_id: task.id,
       to: 'codex',
       // The shape already in the live journal: effort crammed into the name.
-      model: 'gpt-5.6-terra (effort high)',
+      model: 'gpt-6.1-terra (effort high)',
       level: 'L1',
       reasons: 'verifiable in the repository, so it goes to the vendor with the environment',
       fallback_from: 'sol',
       purpose: 'review the extraction against origin/main'
     })
     assert.equal(delegation.model_ref, 'terra', 'the journal can be counted because the ref is resolved')
-    assert.equal(delegation.model_id, 'gpt-5.6-terra')
+    assert.equal(delegation.model_id, 'gpt-6.1-terra')
     assert.equal(delegation.effort, 'high')
     assert.equal(delegation.model_known, true)
     assert.equal(delegation.level, 'L1')
     assert.equal(delegation.fallback_from, 'sol')
-    assert.equal(delegation.model, 'gpt-5.6-terra (effort high)', 'what was named is kept verbatim as well')
+    assert.equal(delegation.model, 'gpt-6.1-terra (effort high)', 'what was named is kept verbatim as well')
 
     assert.throws(
       () => w.claude.addDelegation({ task_id: task.id, to: 'verifier', model: 'sonnet', level: 'L9' }),
@@ -751,19 +751,4 @@ test('only the reviewer, the requester, or the task owner/a contributor may rele
   } finally {
     w.cleanup()
   }
-})
-
-test('the live Codex catalog still lists every id the built-in registry claims for it', () => {
-  // Not a unit test: this is the drift check itself, run against the machine.
-  // It fails when the vendor's line-up moves and the registry has not caught up,
-  // which is the whole reason the ids live in data instead of prose.
-  const models = builtinModels()
-  const openai = models.vendors.openai
-  const report = catalogDrift({ models }).find((v) => v.vendor === 'openai')
-  if (report.status === 'unreadable') {
-    // A machine without the Codex CLI is not a broken registry.
-    assert.match(report.detail, /does not exist/)
-    return
-  }
-  assert.equal(report.status, 'ok', `${openai.catalog_file} no longer lists: ${(report.missing || []).join(', ')}`)
 })

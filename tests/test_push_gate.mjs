@@ -19,7 +19,7 @@ function run(stdin, home = join(tmpdir(), 'agent-collab-kit-no-such-home'), extr
 }
 
 function world({ gate = 'gate.mjs', gateExit = 0 } = {}) {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'push-gate-')));
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'push-gate-')));
   const root = join(base, 'project');
   mkdirSync(root, { recursive: true });
   const ran = join(base, 'gate-ran');
@@ -397,4 +397,18 @@ test('нештатный вход и хост без collab — проход, х
   }
   assert.equal(run({ tool_name: 'Bash', tool_input: { command: 'git push' }, cwd: tmpdir() }).code, 0, 'нет collab');
   assert.equal(run({ tool_name: 'Bash', tool_input: { command: 'git push -f' }, cwd: tmpdir() }).code, 2, 'обход блокируется и без collab');
+});
+
+scenario('push из PowerShell с обратным слешем в -C запускает гейт того каталога', { gateExit: 1 }, (w) => {
+  const event = { hook_event_name: 'PreToolUse', tool_name: 'PowerShell', tool_input: { command: 'git -C .\\project push' }, cwd: dirname(w.root) };
+  assert.equal(run(event, w.home).code, 2);
+  assert.equal(w.gateRan(), true);
+});
+
+test('PowerShell: обратный слеш — часть пути, в Bash команда не меняется', async () => {
+  const { shellCommand } = await import('../hooks/lib/paths.mjs');
+  const command = 'git -C C:\\work\\app status';
+  assert.equal(shellCommand({ tool_name: 'PowerShell', tool_input: { command } }), 'git -C C:/work/app status');
+  assert.equal(shellCommand({ tool_name: 'Bash', tool_input: { command } }), command);
+  assert.equal(shellCommand({ tool_name: 'PowerShell', tool_input: {} }), undefined);
 });

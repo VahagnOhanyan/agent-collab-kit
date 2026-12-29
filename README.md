@@ -4,7 +4,7 @@
 
 ## Быстрый старт
 
-Нужны git и Node.js 20.19+. Проверено на macOS; Linux и Windows поддержаны частично (на Windows живой проверки ещё не было).
+Нужны git и Node.js 20.19+. На Windows — именно Git for Windows: его Git Bash исполняет хуки агентов и команды скиллов. Проверено на macOS; на Linux и Windows набор гоняет только CI, установки на настоящей машине ещё не было.
 
 1. **Склонировать** репозиторий в домашнюю папку — `~/agent-collab-kit` (Windows: `%USERPROFILE%\agent-collab-kit`). Проще всего — GitHub Desktop: на странице репозитория зелёная кнопка **Code → Open with GitHub Desktop**. Для приватного репозитория нужен доступ к нему и программа с окном входа в GitHub (GitHub Desktop, VS Code или Git Credential Manager), иначе git спросит пароль, которого GitHub не принимает.
 2. **Установить:**
@@ -48,7 +48,7 @@ collab connect             # подключить проект; журнал (.c
 | `/verify`, `/ui-shot`, `/device-run`, `/db-migration`, `/api-change` | Проверка перед «готово»; скриншот на симуляторе; запуск на телефоне с логом; смена схемы БД; смена формы данных на проводе. Без имён проектов: всё проектное читают из реестра — `<реестр>/<проект>/verify.md`, `ui-shot.md`, `device-run.md`, `db-migration.md`, `api-change.md` (параметры сборки — общий `ui-review.json`). Нет заметок — скилл сам готовит черновик, а владелец кладёт его одной командой в своём терминале: `collab notes install <скилл> <файл>` (показывает, что изменится; агенту она недоступна) | `skills/verify/`, `skills/ui-shot/`, `skills/device-run/`, `skills/db-migration/`, `skills/api-change/` |
 | Хуки | Все хуки — Node (`hooks/*.mjs`), один код для macOS и Windows; хост запускает их через лаунчер `bin/agent-collab-kit-hook <имя>` | `hooks/`, модель угроз — `hooks/SECURITY-hooks.md` |
 
-**Платформы.** macOS и Windows; нужен Node 20.19+. На macOS проверено прогонами; на Windows код есть, но живой проверки ещё не было (см. `hooks/SECURITY-hooks.md`).
+**Платформы.** macOS, Linux и Windows (с Git for Windows); нужен Node 20.19+. На macOS проверено прогонами; на Windows — только CI (см. `hooks/SECURITY-hooks.md`). Роли ревьюера на Windows помечены `(not confirmed)`, пока там не сделана проба записи (скиллы `claude-review`, `codex-review`). Xcode, симуляторы, `apple-lock` и iOS-скиллы работают только на Mac.
 | Правила (постоянные) | То, что верно в каждой сессии, — коротко, ≤250 строк на все `rules/*.md`: приоритет проекта, план до правки, независимая проверка, границы, решение владельцу, термины, Apple-замок; ставятся в `~/.claude*/rules/` | `rules/` |
 | Процедуры правил | Скиллы, которые сессия читает только для своей работы: `orchestration` (уровни, назначения, слоты проверок, раунды ревью, мутации, смета), `development` (порядок разработки, страница-план с примерами, оценка по восьми пунктам), `modules` (модульные границы, слияние, перенос, рэтчет), `parallel` (вторая сессия в своей копии) | `skills/{orchestration,development,modules,parallel}/` |
 | Правило терминологии | Любая задача начинается со словаря «термин → имя в коде → что видно», который владелец подтверждает до работы; ставится в `~/.claude/rules/` | `rules/terminology.md` |

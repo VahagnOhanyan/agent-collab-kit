@@ -57,10 +57,18 @@ test('a project roles.json cannot make a reviewer role writable: read_only is ra
 
 test('a launch that cannot run here is no launch: the program missing, or another platform', () => {
   assert.equal(probeAgent(agentOf('codex'), CAPS, machine({ binaries: ['claude'] })).review_launch.status, 'missing')
-  const windows = probeAgent(agentOf('claude'), CAPS, machine({ platform: 'win32' })).review_launch
+  const windows = probeAgent(agentOf('gemini'), CAPS, machine({ platform: 'win32' })).review_launch
   assert.equal(windows.status, 'missing')
   assert.match(windows.reason, /win32/)
   assert.equal(probeAgent(agentOf('claude'), CAPS, machine()).review_launch.status, 'confirmed')
+})
+
+test('a launch proven on another platform only is kept and marked, never confirmed', () => {
+  for (const id of ['claude', 'codex']) {
+    const launch = probeAgent(agentOf(id), CAPS, machine({ platform: 'win32' })).review_launch
+    assert.equal(launch.status, 'unknown', id)
+    assert.match(launch.reason, /darwin, linux.*win32/)
+  }
 })
 
 test('asking by name or by capability does not route a review to an agent with no reviewer role', async () => {

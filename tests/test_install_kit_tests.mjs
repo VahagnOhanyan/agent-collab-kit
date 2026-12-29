@@ -41,7 +41,7 @@ function childEnv() {
 // on purpose — a discovery that swept up the wrong files would run the fixture as a
 // suite and report noise at best.
 function fakeKit(files) {
-  const root = realpathSync(mkdtempSync(join(tmpdir(), 'agent-collab-kit-kittests-')))
+  const root = realpathSync.native(mkdtempSync(join(tmpdir(), 'agent-collab-kit-kittests-')))
   for (const [rel, body] of Object.entries(files)) {
     const file = join(root, 'collab', 'test', rel)
     mkdirSync(dirname(file), { recursive: true })
@@ -141,7 +141,7 @@ test('the checkout\'s own collab/test passes through kitTestArgv', { timeout: 20
   const r = spawnSync(process.execPath, argv, { cwd: root, env: childEnv(), encoding: 'utf8', maxBuffer: 256 * 1024 * 1024, timeout: 20 * 60 * 1000 })
   const verdict = lib.tapVerdict({ status: r.error ? -1 : r.status, signal: r.signal, stdout: r.stdout || '' })
   assert.equal(verdict.ok, true, `kit tests did not pass: ${verdict.problems.join('; ')}\n${verdict.failing.join('\n')}`)
-  assert.equal(verdict.counts.tests, verdict.counts.pass)
+  assert.equal(verdict.counts.tests, verdict.counts.pass + verdict.platformSkips.length)
 })
 
 // The two above prove the enumeration and the argv. These two prove runKitTests — the

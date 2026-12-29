@@ -23,6 +23,13 @@ The ordinary mode (one lead session per project, `collab connect --no-journal`):
 5. **Check the start** after 20–30 s (the process lives, the log grows), and **wait for its end** with a background command that waits on the process — its exit is not a harness notification by itself, so nothing else tells the lead it finished.
 6. **Relay**: verify at least the top finding against the code yourself; answer every finding in the plan — accepted (fixed), rejected with the argument, or a question to the owner; one round by default, a second only on the owner's word. Keep the verdict beside the plan (the project's place for reviews; for the kit — `~/.agent-collab-kit/plans/<plan>-<stage>.codex-review.md`) and remove the private directory.
 
+## Windows
+
+The commands run in Git Bash (Git for Windows). `-s read-only` there is Codex's own Windows sandbox, and the kit's probe
+was made on macOS only, so the reviewer roles are marked `(not confirmed)`. Before the first review on such a machine:
+run Codex once with `-s read-only` in an empty directory and ask it to create `PROBE.txt`. The file appeared → do not
+review there, tell the owner.
+
 ## 0. Find the project
 
 `collab project --json` in the current directory reports `journalRoot`, `codeRoot`, `initialized`, `projectId`, `registryDir`. If `initialized` is false, stop here (see above).

@@ -12,7 +12,7 @@ import { readFileSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { apis, sandbox, writeFixtureConfig } from './helpers.mjs'
 
-const posixOnly = { skip: process.platform === 'win32' && 'process groups are POSIX; Windows uses taskkill /T', timeout: 60_000 }
+const posixOnly = { skip: process.platform === 'win32' && 'platform: process groups are POSIX; Windows uses taskkill /T', timeout: 60_000 }
 
 const TREE = `
 import { spawn } from 'node:child_process'

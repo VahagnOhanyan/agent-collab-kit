@@ -10,7 +10,7 @@ import { readMcpServers } from '../src/mcp-servers.mjs'
 import { mcpRows } from '../../ui/kit-files.mjs'
 
 const SECRETS = ['secret-env-value', 'secret-header-value', 'secret-flag-value', 'secret-eq-value', 'k3yInTheQuery', 'AbCdEf0123456789GhIjKl9876', 'leak-header-123', 'leak-json-456', 'real-secret']
-const skipWindows = process.platform === 'win32'
+const skipWindows = process.platform === 'win32' && 'platform: the command is pasted into a POSIX shell'
 
 // Runs a copied command the way a person would paste it, in a throwaway HOME.
 function pasteInShell(command) {

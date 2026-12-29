@@ -22,7 +22,7 @@ const skipPosix = WINDOWS ? 'проверки POSIX-путей и прав' : fa
 const TEMP = [];
 process.on('exit', () => TEMP.forEach((d) => rmSync(d, { recursive: true, force: true })));
 function tempDir(prefix) {
-  const d = realpathSync(mkdtempSync(join(tmpdir(), prefix)));
+  const d = realpathSync.native(mkdtempSync(join(tmpdir(), prefix)));
   TEMP.push(d);
   return d;
 }

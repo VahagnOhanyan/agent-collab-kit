@@ -29,10 +29,10 @@
 // minutes reproducing it.
 
 import { spawn, spawnSync } from 'node:child_process'
-import { appendFileSync, existsSync, lstatSync, realpathSync } from 'node:fs'
+import { appendFileSync, existsSync, lstatSync } from 'node:fs'
 import { basename, dirname, isAbsolute, join, normalize, relative, resolve, sep } from 'node:path'
 import { CODES, CollabError } from './errors.mjs'
-import { FIXED_PATH, FIXED_PATH_DIRS, isExecutableFile, sanitisedEnv } from './paths.mjs'
+import { FIXED_PATH, FIXED_PATH_DIRS, isExecutableFile, realpath, sanitisedEnv } from './paths.mjs'
 import { touchAgent } from './domain/agents.mjs'
 
 const IS_WINDOWS = process.platform === 'win32'
@@ -120,7 +120,7 @@ export function realpathLoose(path) {
   let current = resolve(path)
   for (;;) {
     try {
-      return join(realpathSync(current), ...rest)
+      return join(realpath(current), ...rest)
     } catch {
       try {
         if (lstatSync(current).isSymbolicLink()) return null
@@ -141,7 +141,7 @@ function workingTree(ctx) {
   const codeRoot = ctx.roots?.codeRoot
   if (!codeRoot) throw refuse('there is no working tree to run checks in for this journal')
   try {
-    return { codeRoot, realRoot: realpathSync(codeRoot) }
+    return { codeRoot, realRoot: realpath(codeRoot) }
   } catch {
     throw refuse(`the working tree ${codeRoot} is not there`, { worktree: codeRoot })
   }

@@ -72,6 +72,9 @@ function reviewLaunchAnswer(agent, installed, env) {
     return { status: 'missing', reason: `запуск на ревью без права записи написан для ${launch.platforms.join(', ')}, а эта машина — ${env.platform}` }
   }
   if (!launch.verified) return { status: 'unknown', reason: `запуск на ревью есть (${launch.read_only_by}), но пробой не проверен` }
+  if (Array.isArray(launch.verified.platforms) && !launch.verified.platforms.includes(env.platform)) {
+    return { status: 'unknown', reason: `запуск на ревью есть (${launch.read_only_by}), но проба была на ${launch.verified.platforms.join(', ')}, а эта машина — ${env.platform}` }
+  }
   return { status: 'confirmed', reason: `запуск на ревью без права записи (${launch.read_only_by}) проверен ${launch.verified.date} на версии ${launch.verified.version}` }
 }
 

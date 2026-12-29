@@ -30,7 +30,7 @@ const sh = (cwd, ...argv) => {
 // A repository with a pipeline: three features (one in stream `alpha`, one in `only-spec`, one in none) and three
 // roadmap items — one per feature, one with no feature.
 function pipeline() {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'stream-filter-')))
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'stream-filter-')))
   sh(dir, 'git', 'init', '-q', '-b', 'main')
   sh(dir, 'git', 'config', 'user.email', 't@example.invalid')
   sh(dir, 'git', 'config', 'user.name', 'T')
@@ -103,7 +103,7 @@ test('/api/streams lists the streams of the tasks and of the specifications, sor
 })
 
 test('a project with neither a journal nor a pipeline has no streams, and says so without failing', async () => {
-  assert.deepEqual(await streamsView(null, realpathSync(mkdtempSync(join(tmpdir(), 'stream-filter-none-')))), { streams: [] })
+  assert.deepEqual(await streamsView(null, realpathSync.native(mkdtempSync(join(tmpdir(), 'stream-filter-none-')))), { streams: [] })
 })
 
 test('/api/overview counts the tasks, approvals, questions and reviews of one stream; agents are the project\'s', async (t) => {

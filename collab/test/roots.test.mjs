@@ -8,7 +8,8 @@
 
 import assert from 'node:assert/strict'
 import { test } from 'node:test'
-import { existsSync, mkdirSync, rmSync } from 'node:fs'
+import { existsSync, mkdirSync, mkdtempSync, rmSync } from 'node:fs'
+import { tmpdir } from 'node:os'
 import { join, parse as parsePath } from 'node:path'
 
 import { createApi } from '../src/api.mjs'
@@ -183,5 +184,21 @@ test('the facade refuses to open a journal that was never initialised, and says 
     assert.throws(() => createApi({ agentId: 'nobody', cwd: repo, configDir }), (e) => e.code === CODES.UNKNOWN_AGENT)
   } finally {
     rmSync(base, { recursive: true, force: true })
+  }
+})
+
+const shortTemp = process.platform === 'win32' && tmpdir().includes('~')
+test('Windows: a directory reached by its short 8.3 name is the same project git names in full', { skip: !shortTemp && 'platform: needs a Windows temp path with a short name (RUNNER~1)' }, () => {
+  const short = mkdtempSync(join(tmpdir(), 'collab-short-'))
+  try {
+    gitRepo(join(short, 'repo'))
+    const cwd = join(short, 'repo')
+    initJournal({ cwd })
+    const roots = resolveRoots({ cwd })
+    assert.equal(roots.initialized, true, roots.journal?.reason)
+    assert.ok(!roots.journalRoot.includes('~'), roots.journalRoot)
+    assert.equal(resolveRoots({ cwd: roots.journalRoot }).journalRoot, roots.journalRoot)
+  } finally {
+    rmSync(short, { recursive: true, force: true })
   }
 })

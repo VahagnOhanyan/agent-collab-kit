@@ -21,7 +21,7 @@
 // Границы (алиасы из конфигурации git, команда, собранная из переменных без слова push) — SECURITY-hooks.md.
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { CapTimeout, cleanEnv, homeDir, runCapped } from './lib/paths.mjs';
+import { CapTimeout, cleanEnv, homeDir, runCapped, shellCommand } from './lib/paths.mjs';
 import { gateArgv, gitRoot, projectSettingStrict } from './lib/project.mjs';
 import { parseCommand } from './lib/shellparse.mjs';
 
@@ -230,7 +230,7 @@ export async function main({ stdinText, env, cwd: hostCwd, stderr }) {
   } catch {
     return 0;
   }
-  const command = event?.tool_input?.command;
+  const command = shellCommand(event);
   if (typeof command !== 'string') return 0;
   const home = homeDir(env);
   const cwd = typeof event.cwd === 'string' && event.cwd ? event.cwd : hostCwd;

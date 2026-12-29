@@ -29,6 +29,7 @@ function world() {
   git(main, ['config', 'user.name', 'collab-test'])
   git(main, ['config', 'user.email', 'test@example.invalid'])
   git(main, ['config', 'commit.gpgsign', 'false'])
+  git(main, ['config', 'core.autocrlf', 'false']) // the machine's own setting must not rewrite the fixtures
   writeFileSync(join(main, 'a.txt'), 'a\n')
   git(main, ['add', '.'])
   git(main, ['commit', '-q', '-m', 'init'])
@@ -75,7 +76,7 @@ test('green: the branch is rebased onto a moved base, the checks run in the copy
   assert.equal(result.checks.length, 2)
   // cwd is the copy and both placeholders were substituted
   const seen = readFileSync(join(w.copy, 'seen.txt'), 'utf8').split('|')
-  assert.equal(seen[0], git(w.copy, ['rev-parse', '--show-toplevel']))
+  assert.equal(seen[0], w.copy)
   assert.deepEqual(seen[1].split(','), ['tsk_t1', w.copy])
 })
 

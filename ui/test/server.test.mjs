@@ -25,6 +25,19 @@ async function panel(t, options = {}) {
   return started
 }
 
+// The panel rechecks the log every second, so the wait covers a busy machine. When it does run out, the poll and the open
+// stream are closed: left running, they kept the test process alive for good and hung the whole suite.
+async function delivered(response, arrived) {
+  const deadline = Date.now() + 15_000
+  while (!arrived()) {
+    if (Date.now() > deadline) {
+      response.destroy()
+      throw new Error('SSE event was not delivered')
+    }
+    await new Promise((resolve) => setTimeout(resolve, 10))
+  }
+}
+
 function digest(root) {
   const hash = createHash('sha256')
   const visit = (dir) => {
@@ -147,15 +160,7 @@ test('M7 SSE waits for the newline before publishing a half-written event', asyn
   await new Promise((resolve) => setTimeout(resolve, 50))
   assert.doesNotMatch(text, /data:/)
   appendFileSync(events, '\n')
-  await new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('SSE event was not delivered')), 1000)
-    const poll = setInterval(() => {
-      if (!text.includes('data:')) return
-      clearInterval(poll)
-      clearTimeout(timeout)
-      resolve()
-    }, 10)
-  })
+  await delivered(response, () => text.includes('data:'))
   assert.match(text, /data: \{"type":"task\.created"\}/)
   response.destroy()
 })
@@ -185,15 +190,7 @@ test('M6b SSE events are scrubbed like every other body', async (t) => {
   response.on('data', (chunk) => { text += chunk.toString('utf8') })
   await new Promise((resolve) => setTimeout(resolve, 20))
   appendFileSync(events, `${JSON.stringify({ type: 'task.files_claimed', data: { file: `${process.env.HOME}/my-app/a.js`, note: sentinel, token: TOKEN } })}\n`)
-  await new Promise((resolve, reject) => {
-    const timeout = setTimeout(() => reject(new Error('SSE event was not delivered')), 1000)
-    const poll = setInterval(() => {
-      if (!text.includes('data:')) return
-      clearInterval(poll)
-      clearTimeout(timeout)
-      resolve()
-    }, 10)
-  })
+  await delivered(response, () => text.includes('data:'))
   response.destroy()
   assert.match(text, /task\.files_claimed/, 'the event itself is delivered')
   assert.doesNotMatch(text, new RegExp(sentinel))

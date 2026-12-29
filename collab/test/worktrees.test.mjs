@@ -167,7 +167,7 @@ test('a working copy is bound to one task, recorded on the task and in worktrees
     assert.equal(w.claude.projectSettings().worktrees_dir, 'copies')
     const task = await w.claude.createTask({ title: 'Album audit', action: 'edit a file', needs_review: false })
     await w.claude.claimTask({ task_id: task.id })
-    const copy = join(w.sbx.root, 'copies', `${task.id}-album`)
+    const copy = join(w.sbx.root, 'copies', `${task.id}-album`).replaceAll('\\', '/') // the journal keeps paths with /
     const record = await w.claude.registerWorktree({ task_id: task.id, path: copy, branch: `agent/${task.id}-album`, git_base: 'abc1234' })
     assert.equal(record.kind, 'task')
     const bound = w.claude.getTask({ task_id: task.id })

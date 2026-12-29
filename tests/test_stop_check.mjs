@@ -24,7 +24,7 @@ process.exitCode = bad ? 1 : 0
 `;
 
 function world({ quick = { argv: [process.execPath, 'check.js'], timeout_s: 30 } } = {}) {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'stop-check-')));
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'stop-check-')));
   const root = join(base, 'project');
   mkdirSync(join(root, 'src'), { recursive: true });
   mkdirSync(join(root, 'docs'), { recursive: true });

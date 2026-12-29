@@ -1,6 +1,6 @@
 import { lstatSync, readFileSync, readdirSync } from 'node:fs'
 import { homedir } from 'node:os'
-import { basename, join, relative } from 'node:path'
+import { basename, join, relative, sep } from 'node:path'
 
 import { readMcpServers } from '../collab/src/mcp-servers.mjs'
 import { mcpAddCommands } from '../collab/src/mcp-share.mjs'
@@ -38,9 +38,9 @@ function record(file, kitRoot, fields) {
   try {
     const stat = lstatSync(file)
     if (!stat.isFile() || stat.isSymbolicLink()) throw new Error('not a regular file')
-    return { ...fields(frontmatter(file)), path: relative(kitRoot, file) }
+    return { ...fields(frontmatter(file)), path: relative(kitRoot, file).split(sep).join('/') }
   } catch (error) {
-    return { ...fields({}), path: relative(kitRoot, file), problem: error.message }
+    return { ...fields({}), path: relative(kitRoot, file).split(sep).join('/'), problem: error.message }
   }
 }
 

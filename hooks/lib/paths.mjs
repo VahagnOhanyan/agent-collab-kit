@@ -163,6 +163,13 @@ export function collabProject(cwd, home, timeoutMs = 5000) {
 
 // ── командная строка ──────────────────────────────────────────────────────────
 
+// Команда из события хука для POSIX-разбора. В PowerShell `\` — часть пути, а не экранирование: без замены
+// `git -C C:\copies\t1` читалась бы как `C:copiest1`, и хук проверял бы не тот каталог. Git понимает `/` и там.
+export function shellCommand(event) {
+  const command = event?.tool_input?.command;
+  return event?.tool_name === 'PowerShell' && typeof command === 'string' ? command.replaceAll('\\', '/') : command;
+}
+
 export const SEGMENT_SPLIT = /\|\||&&|&|;|\||\r?\n/;
 
 // Слова одного сегмента. POSIX: кавычки и обратный слеш-экранирование. Windows: обратный слеш — часть

@@ -1,8 +1,5 @@
 name: test
 
-# Not yet active: this workflow ships with the Windows-portability work but
-# only starts running once this repository has a GitHub remote and this file
-# is pushed to it. Until then it is dormant, on purpose.
 on:
   push:
   pull_request:
@@ -14,6 +11,7 @@ jobs:
       matrix:
         os: [ubuntu-latest, macos-latest, windows-latest]
     runs-on: ${{ matrix.os }}
+    timeout-minutes: 45 # a hung test must not hold a runner for hours
     steps:
       - uses: actions/checkout@v4
         with:
@@ -48,10 +46,17 @@ jobs:
       # rewriting) rather than just unit-testing pieces of it. Same reason for
       # the explicit shell and the glob as above.
       - name: installer test suite
+        if: ${{ !cancelled() }} # its own failures must be seen even when the suite above is red
         shell: bash
         run: node --test tests/test_install_*.mjs tests/test_adapters.mjs
         env:
           AGENT_COLLAB_KIT_TEST_SOURCE: ${{ github.workspace }}
+
+      # Everything else in tests/: the hooks (path and shell parsing differ on Windows) and the skills' checks.
+      - name: hooks and skills test suite
+        if: ${{ !cancelled() }}
+        shell: bash
+        run: node --test $(find tests -maxdepth 1 -name 'test_*.mjs' ! -name 'test_install_*' ! -name 'test_adapters.mjs' | sort)
 
       # A real dry-run against this checkout itself, outside the test
       # harness's own temp-world fixtures — the thing an owner would actually
@@ -60,6 +65,7 @@ jobs:
       # correctly absent on a bare CI runner, so no --skip-* flags are needed
       # for the auto-skip logic to do the right thing.
       - name: real dry-run against this checkout
+        if: ${{ !cancelled() }}
         shell: bash
         run: |
           mkdir -p "$RUNNER_TEMP/agent-collab-kit-dryrun-home" "$RUNNER_TEMP/agent-collab-kit-dryrun-bin"

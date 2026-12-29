@@ -49,7 +49,8 @@ test('collab ui prints a token URL and exits cleanly on SIGTERM', async (t) => {
   assert.equal((await get(fakePanel, '/', { token })).status, 200)
   child.kill('SIGTERM')
   const exit = await new Promise((resolve) => child.once('exit', (code, signal) => resolve({ code, signal })))
-  assert.deepEqual(exit, { code: 0, signal: null })
+  // Windows has no signals to catch: kill() ends the process at once.
+  assert.deepEqual(exit, process.platform === 'win32' ? { code: null, signal: 'SIGTERM' } : { code: 0, signal: null })
 })
 
 test('collab ui rejects unsupported flags before opening a socket', () => {

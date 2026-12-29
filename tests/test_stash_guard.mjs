@@ -31,7 +31,7 @@ function runHook(stdin, { home, cwd }) {
 
 // Репозиторий с коммитом, копией задачи tsk_1 (привязана в worktrees.json) и снимком для аудита.
 function world() {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'stash-guard-')));
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'stash-guard-')));
   const home = join(base, 'home');
   const repo = join(base, 'repo');
   mkdirSync(home);
@@ -374,7 +374,7 @@ withWorld('вне копий — основное дерево и каталог
   w.bind();
   assert.equal(w.bash('git stash', w.repo).code, 0);
   assert.equal(w.bash('git reset --hard', w.repo).code, 0);
-  const outside = realpathSync(mkdtempSync(join(tmpdir(), 'stash-guard-out-')));
+  const outside = realpathSync.native(mkdtempSync(join(tmpdir(), 'stash-guard-out-')));
   try {
     assert.equal(w.bash('git stash pop', outside).code, 0);
   } finally {
@@ -494,6 +494,11 @@ withWorld('вне копий проверка «это путь?» не прев
 withWorld('не Bash пропускается, не JSON и не объект — блок', (w) => {
   w.bind();
   assert.equal(runHook({ tool_name: 'Read', tool_input: {}, cwd: w.copy }, { home: w.home, cwd: w.copy }).code, 0);
+  const powershell = (command) => runHook({ tool_name: 'PowerShell', tool_input: { command }, cwd: w.copy }, { home: w.home, cwd: w.copy }).code;
+  assert.equal(powershell('git reset --hard'), 2, 'PowerShell — такая же оболочка');
+  assert.equal(powershell('git status'), 0);
+  const fromRepo = { tool_name: 'PowerShell', tool_input: { command: `git -C ${w.copy.replaceAll('/', '\\')} reset --hard` }, cwd: w.repo };
+  assert.equal(runHook(fromRepo, { home: w.home, cwd: w.repo }).code, 2, 'обратный слеш в PowerShell — часть пути');
   assert.equal(runHook('not json', { home: w.home, cwd: w.copy }).code, 2);
   assert.equal(runHook('[]', { home: w.home, cwd: w.copy }).code, 2);
   assert.equal(runHook({ tool_name: 'Bash', tool_input: {}, cwd: w.copy }, { home: w.home, cwd: w.copy }).code, 2);

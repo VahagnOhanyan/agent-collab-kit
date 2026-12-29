@@ -13,7 +13,7 @@ import { cloneIntoCopy } from '../src/worktree-clone.mjs'
 import { sandbox, writeJson } from './helpers.mjs'
 
 function trees() {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'wt-clone-')))
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'wt-clone-')))
   const root = join(base, 'root')
   const copy = join(base, 'copy')
   mkdirSync(join(root, 'backend', 'node_modules', 'pkg'), { recursive: true })
@@ -22,7 +22,7 @@ function trees() {
   return { base, root, copy, cleanup: () => rmSync(base, { recursive: true, force: true }) }
 }
 
-test('on macOS the dependency tree is cloned and the clone is the copy\'s own', { skip: process.platform !== 'darwin' && 'clonefile is macOS-only' }, () => {
+test('on macOS the dependency tree is cloned and the clone is the copy\'s own', { skip: process.platform !== 'darwin' && 'platform: clonefile is macOS-only' }, () => {
   const t = trees()
   try {
     const [r] = cloneIntoCopy({ codeRoot: t.root, copyDir: t.copy, paths: ['backend/node_modules'] })

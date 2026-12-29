@@ -111,7 +111,7 @@ test('claude mcp get parser: formats captured from Claude Code 2.1.270; the exit
 })
 
 test('node for registrations: stable candidate path as-is, else realpath of the PATH node with a warning', () => {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'agent-collab-kit-node-')))
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'agent-collab-kit-node-')))
   try {
     const cellar = join(dir, 'Cellar', 'node@20', '20.19.6', 'bin')
     mkdirSync(cellar, { recursive: true })
@@ -254,8 +254,8 @@ test('Claude settings: plan-gate, claim-guard, stash-guard, push-gate, post-edit
     { matcher: 'Bash', hooks: [theirs] },
     { matcher: 'Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: gate, timeout: 15 }] },
     { matcher: 'Edit|Write|MultiEdit|NotebookEdit', hooks: [{ type: 'command', command: lib.claudeHookCommand(node, cur, 'claim-guard'), timeout: 15 }] },
-    { matcher: 'Bash', hooks: [{ type: 'command', command: lib.claudeHookCommand(node, cur, 'stash-guard'), timeout: 15 }] },
-    { matcher: 'Bash', hooks: [{ type: 'command', command: push, timeout: 180 }] }
+    { matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: lib.claudeHookCommand(node, cur, 'stash-guard'), timeout: 15 }] },
+    { matcher: 'Bash|PowerShell', hooks: [{ type: 'command', command: push, timeout: 180 }] }
   ])
   assert.doesNotMatch(gate + push, /exit 2/, 'not a boundary: a broken launch must not block every call')
   const project = { type: 'command', command: '"$(git rev-parse --show-toplevel)"/scripts/claude-hooks/plan-gate.py' }
@@ -276,7 +276,7 @@ test('Claude settings: a wrapper that merely mentions the launcher is not ours; 
     { matcher: 'Bash', hooks: [wrapper] }
   ] } }
   const merged = lib.mergeClaudeHooks(existing, '/new/node', cur)
-  const bash = merged.hooks.PreToolUse.filter((g) => g.matcher === 'Bash')
+  const bash = merged.hooks.PreToolUse.filter((g) => /^Bash/.test(g.matcher))
   assert.deepEqual(bash.map((g) => g.hooks[0].command), [
     lib.claudeHookCommand('/new/node', cur, 'push-gate'),
     theirs.command,
@@ -296,7 +296,7 @@ test('Claude settings: a launcher from another install root is not ours; our ent
   const before = { type: 'command', command: 'before.sh' }
   const after = { type: 'command', command: 'after.sh' }
   const merged = lib.mergeClaudeHooks({ hooks: { PreToolUse: [{ matcher: 'Bash', hooks: [before, oldPush, after] }] } }, '/new/node', cur)
-  const flat = merged.hooks.PreToolUse.filter((g) => g.matcher === 'Bash').flatMap((g) => g.hooks.map((h) => h.command))
+  const flat = merged.hooks.PreToolUse.filter((g) => /^Bash/.test(g.matcher)).flatMap((g) => g.hooks.map((h) => h.command))
   assert.deepEqual(flat, [before.command, lib.claudeHookCommand('/new/node', cur, 'push-gate'), after.command, lib.claudeHookCommand('/new/node', cur, 'stash-guard')], 'order before, ours, after; the hook that was not there yet is appended')
 })
 

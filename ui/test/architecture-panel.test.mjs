@@ -30,7 +30,7 @@ const sh = (cwd, ...argv) => {
 
 // A repository with a pipeline that has been audited and has a two-task roadmap.
 function pipeline() {
-  const dir = realpathSync(mkdtempSync(join(tmpdir(), 'arch-panel-')))
+  const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'arch-panel-')))
   sh(dir, 'git', 'init', '-q', '-b', 'main')
   sh(dir, 'git', 'config', 'user.email', 't@example.invalid')
   sh(dir, 'git', 'config', 'user.name', 'T')
@@ -62,7 +62,7 @@ function digest(dir) {
 }
 
 test('a project without a pipeline says so, and a broken one says why', () => {
-  const none = architectureView(realpathSync(mkdtempSync(join(tmpdir(), 'arch-panel-none-'))))
+  const none = architectureView(realpathSync.native(mkdtempSync(join(tmpdir(), 'arch-panel-none-'))))
   assert.equal(none.initialised, false)
   assert.equal(none.missing, true)
 })

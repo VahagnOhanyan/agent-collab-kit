@@ -1,3 +1,6 @@
 # A Windows batch file is read line by line by cmd.exe, which mishandles labels and blocks with bare LF endings.
+# Everything else is LF on every machine: with autocrlf, git (git archive too) would hand out CRLF on Windows, and the
+# installed copies, their hashes and the shell scripts would differ from macOS.
+* text=auto eol=lf
 *.cmd text eol=crlf
 *.sh text eol=lf

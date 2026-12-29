@@ -334,7 +334,7 @@ const expectedBlock = (home) =>
 
 export function setup() {
   before(() => {
-    BASE = realpathSync(mkdtempSync(join(tmpdir(), 'agent-collab-kit-install-test-')))
+    BASE = realpathSync.native(mkdtempSync(join(tmpdir(), 'agent-collab-kit-install-test-')))
     TEMPLATE = join(BASE, 'template')
     // 'projects': this machine's own registries (e.g. projects/<id>) are
     // exactly the kind of local, un-reproducible runtime state '.collab' is

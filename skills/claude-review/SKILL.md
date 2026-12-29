@@ -15,9 +15,11 @@ nor the hooks could write; without `--setting-sources ""` the hooks did.
 
 Any lead runs this — Claude or another vendor's agent — through its shell. Nothing starts it on its own.
 
-**macOS and Linux only.** The steps use a POSIX shell (`mktemp`, `chmod`, `printf`, redirection). On Windows the
-facts take the reviewer roles away from Claude (the launch lists `platforms: darwin, linux`) — there is no proven
-read-only launch there yet, so do not improvise one.
+**Windows: not proven yet.** The steps run in Git Bash (Git for Windows). The probe behind the launch was made on macOS
+only, so on Windows the reviewer roles are marked `(not confirmed)`. Before the first review on such a machine run the
+probe once: the launch of step 3 in an empty directory, asked to create `PROBE.txt` by any tool. The file appeared →
+do not review there, tell the owner. It did not → tell the owner the date and the CLI version, so the catalog can name
+`win32` in `verified.platforms`.
 
 **What this does not prove.** The journal records which agent answers a review, not how its session was launched. An
 open Claude session with edit rights, under the same id, could still answer. The guarantee is: reviewer roles go only
@@ -50,6 +52,9 @@ The reviewer has **no shell**, so it cannot run `git diff` itself. The lead prep
    out_dir=$(mktemp -d "${TMPDIR:-/tmp}/claude-review.XXXXXXXX") && chmod 700 "$out_dir" && echo "$out_dir"
    ```
 
+   On Windows print it with `cygpath -m "$out_dir"` and use that form everywhere below: Git Bash translates a path given
+   as an argument, but not one inside the prompt text, so the reviewer would look for a `/tmp/…` that is not there.
+
 3. Into it, everything the change is — the reviewer cannot run git to find what is missing:
    - committed on the branch: `git -C <tree> diff origin/main...HEAD > <out_dir>/diff.patch`;
    - staged: `git -C <tree> diff --cached >> <out_dir>/diff.patch`;
@@ -62,8 +67,7 @@ The reviewer has **no shell**, so it cannot run `git diff` itself. The lead prep
 5. A journal-only MCP config — the review session sees `collab` and nothing else (no browser, no other servers):
 
    ```bash
-   printf '{"mcpServers":{"collab":{"command":"%s","args":["%s"],"env":{"COLLAB_AGENT_ID":"claude"}}}}\n' \
-     "$(command -v node)" "$HOME/.agent-collab-kit/current/collab/src/mcp/server.mjs" > "<out_dir>/mcp.json"
+   node -e 'const server = require("path").join(require("os").homedir(), ".agent-collab-kit/current/collab/src/mcp/server.mjs"); console.log(JSON.stringify({ mcpServers: { collab: { command: process.execPath, args: [server], env: { COLLAB_AGENT_ID: "claude" } } } }))' > "<out_dir>/mcp.json"
    ```
 
 ## 3. Run the review — one per run, in the background

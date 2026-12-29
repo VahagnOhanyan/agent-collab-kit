@@ -19,7 +19,7 @@ function launch(name, stdin, home, extraEnv = {}) {
 }
 
 function world(projectExtra) {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'post-edit-')));
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'post-edit-')));
   const root = join(base, 'project');
   mkdirSync(join(root, 'scripts'), { recursive: true });
   spawnSync('git', ['init', '-q', root]);

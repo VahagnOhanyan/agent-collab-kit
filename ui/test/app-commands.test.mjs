@@ -22,7 +22,7 @@ test('a plain id stays readable; anything else is one shell word', () => {
   assert.equal(shellArg("it's"), `'it'\\''s'`)
 })
 
-test('the pasted command passes the agent-written id as one argument and runs nothing else', { skip: process.platform === 'win32' }, () => {
+test('the pasted command passes the agent-written id as one argument and runs nothing else', { skip: process.platform === 'win32' && 'platform: the command is pasted into a POSIX shell' }, () => {
   for (const hostile of ['ok; echo PWNED', 'ok && echo PWNED', '$(echo PWNED)', '`echo PWNED`', "x'; echo PWNED; '", 'a b']) {
     const line = commandLine(['printf', "'%s\\n'", shellArg(hostile)])
     const out = spawnSync('bash', ['-c', line], { encoding: 'utf8' })

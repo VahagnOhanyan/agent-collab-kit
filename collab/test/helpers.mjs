@@ -5,12 +5,13 @@
 // from inside a real project must not end up writing that project's journal.
 
 import { execFileSync, spawn, spawnSync } from 'node:child_process'
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
+import { mkdirSync, mkdtempSync, rmSync, statSync, symlinkSync, writeFileSync } from 'node:fs'
 import { tmpdir } from 'node:os'
 import { dirname, join } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 
 import { createApi } from '../src/api.mjs'
+import { realpath } from '../src/paths.mjs'
 import { loadConfigFrom } from '../src/registry.mjs'
 
 const HERE = dirname(fileURLToPath(import.meta.url))
@@ -19,7 +20,7 @@ export const SERVER = join(HERE, '..', 'src', 'mcp', 'server.mjs')
 export const LAUNCHER = join(HERE, '..', '..', 'bin', 'collab')
 export const KIT_REGISTRY = join(HERE, '..', '..', 'projects')
 
-export const tempDir = (prefix = 'collab-') => realpathSync(mkdtempSync(join(tmpdir(), prefix)))
+export const tempDir = (prefix = 'collab-') => realpath(mkdtempSync(join(tmpdir(), prefix)))
 
 // The built-in roles with every `read_only` mark removed — what a project roles.json written before the rule looks
 // like. Loading it must raise the marks back (review-launch.test.mjs): a project cannot make a reviewer writable.
@@ -308,7 +309,7 @@ export function initialisedJournal(stateDir) {
     mkdirSync(join(stateDir, dir), { recursive: true })
   }
   // Bound to the realpath of its root, exactly as `collab init` binds it.
-  const journalRoot = realpathSync(dirname(stateDir))
+  const journalRoot = realpath(dirname(stateDir))
   writeFileSync(join(stateDir, 'journal.json'), `${JSON.stringify({ collab_journal: 1, created_at: new Date().toISOString(), journal_root: journalRoot })}\n`)
   return stateDir
 }

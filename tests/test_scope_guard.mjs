@@ -35,7 +35,7 @@ function runHook(stdin, { home, agent = 'implementer', cwd, extraEnv = {}, timeo
 }
 
 function world() {
-  const base = realpathSync(mkdtempSync(join(tmpdir(), 'scope-guard-')));
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'scope-guard-')));
   const dirs = { home: join(base, 'home'), code: join(base, 'code'), registry: join(base, 'registry') };
   for (const d of Object.values(dirs)) mkdirSync(d);
   mkdirSync(join(dirs.registry, 'demo'));

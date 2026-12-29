@@ -49,7 +49,7 @@ fs.writeFileSync(out, JSON.stringify(body))
 `
 
 function repo({ config = {}, files = {} } = {}) {
-  const dir = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'arch-test-')))
+  const dir = fs.realpathSync.native(fs.mkdtempSync(path.join(os.tmpdir(), 'arch-test-')))
   sh(dir, 'git', 'init', '-q', '-b', 'main')
   sh(dir, 'git', 'config', 'user.email', 't@example.invalid')
   sh(dir, 'git', 'config', 'user.name', 'T')

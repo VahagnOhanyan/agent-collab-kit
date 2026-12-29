@@ -20,7 +20,7 @@ import { dirname, join, resolve } from 'node:path'
 import { fileURLToPath, pathToFileURL } from 'node:url'
 import { createApi, describeProject, legacyJournalLookup } from './api.mjs'
 import { checkConfig } from './check-config.mjs'
-import { DEFAULT_CONFIG_DIR, defaultRegistryDir, initJournal, MACHINE_CONFIG_DIR, PERSISTENT_REGISTRY_DIR, RELEASE_REGISTRY_DIR, resolveRoots, runGit } from './paths.mjs'
+import { DEFAULT_CONFIG_DIR, defaultRegistryDir, initJournal, MACHINE_CONFIG_DIR, PERSISTENT_REGISTRY_DIR, RELEASE_REGISTRY_DIR, realpath, resolveRoots, runGit } from './paths.mjs'
 import { disconnectRoot, ensurePersistentRegistry, proposeConnection, writeConnection } from './connect.mjs'
 import { planNoteInstall, writeNote } from './notes.mjs'
 import { findProject, listProjects } from './projects.mjs'
@@ -1329,7 +1329,7 @@ const COMMANDS = {
       const base = git(codeRoot, ['rev-parse', '--verify', `${flags.base || 'HEAD'}^{commit}`])
       if (existsSync(dir)) throw new CollabError('PATH_CONFLICT', `${dir} already exists`)
       git(codeRoot, ['worktree', 'add', dir, '-b', branch, base])
-      const record = await api.registerWorktree({ task_id: task.id, path: realpathSync(dir), branch, git_base: base })
+      const record = await api.registerWorktree({ task_id: task.id, path: realpath(dir), branch, git_base: base })
       out(
         `${C.bold}${record.path}${C.off}`,
         `  branch   ${branch}`,
@@ -1348,7 +1348,7 @@ const COMMANDS = {
       const dir = join(copiesDir, `${slugOf(flags.name) || 'audit'}-${stamp}-${sha.slice(0, 7)}`)
       if (existsSync(dir)) throw new CollabError('PATH_CONFLICT', `${dir} already exists`)
       git(codeRoot, ['worktree', 'add', '--detach', dir, sha])
-      const record = await api.registerWorktree({ path: realpathSync(dir), git_base: sha, kind: 'snapshot' })
+      const record = await api.registerWorktree({ path: realpath(dir), git_base: sha, kind: 'snapshot' })
       out(
         `${C.bold}${record.path}${C.off}`,
         `  detached at ${sha.slice(0, 12)} — read-only snapshot for audits (claim-guard blocks edits in it)`,
