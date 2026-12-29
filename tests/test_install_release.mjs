@@ -93,7 +93,7 @@ test('clean install: kit tests green, release activated, links, Claude and Codex
   // this only changes POSIX and adds the same treatment for directories.
   for (const skill of ['codex-review', 'ui-review']) {
     const dest = join(A.home, '.claude', 'skills', skill)
-    assert.equal(lstatSync(dest).isSymbolicLink(), false, `${skill} is a real directory, not a symlink`)
+    assert.equal(lstatSync(dest).isSymbolicLink(), IS_WINDOWS, `${skill} is a real directory, not a symlink (on Windows a junction)`)
     assert.ok(readFileSync(join(dest, 'SKILL.md')).equals(readFileSync(join(cur, 'skills', skill, 'SKILL.md'))))
   }
   for (const agent of ['implementer', 'verifier']) {

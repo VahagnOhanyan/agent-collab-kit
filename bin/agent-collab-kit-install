@@ -389,7 +389,18 @@ function atomicSymlink(target, dest, type) {
   const tmp = path.join(path.dirname(dest), `.${path.basename(dest)}.agent-collab-kit-tmp-${process.pid}-${rand()}`)
   fs.symlinkSync(target, tmp, type)
   try {
-    fs.renameSync(tmp, dest)
+    if (IS_WINDOWS && lstatOrNull(dest)?.isSymbolicLink()) {
+      // Windows renames nothing over a junction: the old one steps aside first and comes back if the switch fails.
+      const old = `${tmp}-old`
+      fs.renameSync(dest, old)
+      try {
+        fs.renameSync(tmp, dest)
+      } catch (error) {
+        fs.renameSync(old, dest)
+        throw error
+      }
+      fs.rmSync(old, { force: true })
+    } else fs.renameSync(tmp, dest)
   } catch (error) {
     fs.rmSync(tmp, { force: true })
     throw error
@@ -918,9 +929,11 @@ function mcpHandshake(node, server, cwd, expectedNames) {
       settled = true
       clearTimeout(timer)
       if (error) {
-        child.kill('SIGKILL')
         error.message += stderr ? `\nserver stderr:\n${tail(stderr, 15)}` : ''
-        reject(error)
+        // Rejected once the server is gone: until then Windows does not let its folder be removed.
+        if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return reject(error)
+        child.once('exit', () => reject(error))
+        child.kill('SIGKILL')
       } else resolve(value)
     }
     const timer = setTimeout(() => finish(new InstallError('MCP smoke test timed out after 30s')), 30_000)
@@ -3361,7 +3374,7 @@ function planAdapterRegistration(ctx, adapter) {
 function verifyAdapter(ctx, adapter) {
   if (!adapter.registration.verify) return // a catalog entry whose vendor has no command that lists its servers
   const [bin, ...args] = adapter.registration.verify.argv
-  const run = spawnSync(bin, args, { encoding: 'utf8', timeout: 30000, env: childEnv({ HOME: ctx.home }), stdio: ['ignore', 'pipe', 'pipe'] })
+  const run = spawnSync(bin, args, { encoding: 'utf8', timeout: 30000, env: childEnv({ HOME: ctx.home, USERPROFILE: ctx.home }), stdio: ['ignore', 'pipe', 'pipe'] })
   const text = `${run.stdout || ''}\n${run.stderr || ''}`
   if (run.error || run.status !== 0 || !(run.stdout || '').includes(adapter.registration.verify.expect)) {
     const why = run.error ? run.error.message : run.status !== 0 ? `it exited with ${run.status}` : `"${adapter.registration.verify.expect}" is not in its output`
@@ -3946,7 +3959,7 @@ function kitDesignSkillIds(root) {
 }
 
 function designSkillsCli(ctx, root, args) {
-  const env = childEnv({ HOME: ctx.home })
+  const env = childEnv({ HOME: ctx.home, USERPROFILE: ctx.home })
   for (const key of Object.keys(env)) if (key.startsWith('VD_')) delete env[key]
   return spawnSync(ctx.node.path, [path.join(root, 'ui-review', 'skills-cli.mjs'), ...args], { env, encoding: 'utf8', timeout: 120000 })
 }

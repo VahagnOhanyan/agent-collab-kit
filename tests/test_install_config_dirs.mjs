@@ -7,7 +7,7 @@ import assert from 'node:assert/strict'
 import { existsSync, lstatSync, mkdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { setup, lib, NODE, makeSource, commitChange, makeWorld, snapshot } from './helpers/install-world.mjs'
+import { setup, IS_WINDOWS, lib, NODE, makeSource, commitChange, makeWorld, snapshot } from './helpers/install-world.mjs'
 
 const world = setup()
 
@@ -30,7 +30,7 @@ test('installs into every config directory and registers each one separately', (
   for (const dir of [join(W.home, '.claude'), second]) {
     for (const skill of ['codex-review', 'ui-review']) {
       const dest = join(dir, 'skills', skill)
-      assert.equal(lstatSync(dest).isSymbolicLink(), false, `${dest} is a real directory`)
+      assert.equal(lstatSync(dest).isSymbolicLink(), IS_WINDOWS, `${dest} is a real directory (on Windows a junction)`)
       assert.ok(readFileSync(join(dest, 'SKILL.md')).equals(readFileSync(join(cur, 'skills', skill, 'SKILL.md'))), dest)
     }
     for (const agent of ['implementer', 'verifier']) {
@@ -270,7 +270,7 @@ test('two spellings of one config directory are installed into once', () => {
   // The alias resolves to the primary directory, so the wording stays the short one
   // and the copy manifest has one key per destination, not two.
   assert.doesNotMatch(r.stdout, /claude \(/)
-  const manifest = JSON.parse(readFileSync(W.kit('posix-copies.json'), 'utf8'))
+  const manifest = JSON.parse(readFileSync(W.kit(IS_WINDOWS ? 'windows-links.json' : 'posix-copies.json'), 'utf8'))
   assert.equal(Object.keys(manifest).filter((k) => k.includes('.claude-alias')).length, 0)
   const again = W.run(['--source', source, '--skip-kit-tests', '--claude-config-dir', alias])
   assert.equal(again.status, 0, again.all)

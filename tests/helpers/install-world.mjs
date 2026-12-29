@@ -326,8 +326,8 @@ const expectedBlock = (home) =>
   [
     '[mcp_servers.collab]',
     '# Managed by agent-collab-kit-install: the active agent-collab-kit release, through ~/.agent-collab-kit/current.',
-    `command = "${NODE}"`,
-    `args = ["${home}/.agent-collab-kit/current/collab/src/mcp/server.mjs"]`,
+    `command = ${JSON.stringify(NODE)}`,
+    `args = [${JSON.stringify(join(home, '.agent-collab-kit', 'current', 'collab', 'src', 'mcp', 'server.mjs'))}]`,
     'env = { COLLAB_AGENT_ID = "codex" }',
     'startup_timeout_sec = 20'
   ].join('\n')

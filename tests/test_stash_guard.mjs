@@ -415,11 +415,12 @@ withWorld('нет worktrees.json — копии не привязаны, про�
 
 withWorld('вызов из основного дерева в копию (git -C, cd) тоже блокируется', (w) => {
   w.bind();
-  assert.equal(w.bash(`git -C ${w.copy} stash pop`, w.repo).code, 2);
-  assert.equal(w.bash(`cd ${w.copy} && git reset --hard`, w.repo).code, 2);
+  const copy = w.copy.replaceAll('\\', '/'); // в Bash `\` без кавычек — экранирование, не путь
+  assert.equal(w.bash(`git -C ${copy} stash pop`, w.repo).code, 2);
+  assert.equal(w.bash(`cd ${copy} && git reset --hard`, w.repo).code, 2);
   assert.equal(w.bash(`bash -c 'git stash'`, w.copy).code, 2);
   // и наоборот: git -C в основное дерево из копии не блокируется — граница держит копию, а не сессию
-  assert.equal(w.bash(`git -C ${w.repo} stash`, w.copy).code, 0);
+  assert.equal(w.bash(`git -C ${w.repo.replaceAll('\\', '/')} stash`, w.copy).code, 0);
 });
 
 withWorld('снимок для аудита — тоже под запретом', (w) => {
