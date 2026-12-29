@@ -161,6 +161,8 @@ const lstatOrNull = (p) => {
 }
 // Windows: the native call expands a short 8.3 name (RUNNER~1), as git does; realpathSync keeps it.
 const realpath = IS_WINDOWS ? (p) => fs.realpathSync.native(p).replace(/^\\\\\?\\(?=[A-Za-z]:)/, '') : (p) => fs.realpathSync(p)
+// A folder a child process has just worked in: Windows keeps it busy for a moment after the process is gone.
+const REMOVE_TEMP = Object.freeze({ recursive: true, force: true, maxRetries: 10, retryDelay: 100 })
 const realpathOr = (p) => {
   try {
     return realpath(p)
@@ -1002,7 +1004,7 @@ function mcpHandshake(node, server, cwd, expectedNames) {
 }
 
 async function smoke(dir, node) {
-  const empty = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-collab-kit-smoke-')))
+  const empty = realpath(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-collab-kit-smoke-')))
   try {
     if (git(empty, ['rev-parse', '--git-dir']).status === 0) throw new InstallError(`smoke folder ${empty} is inside a git repository`)
     const journal = walkUpFor(empty, '.collab')
@@ -1022,7 +1024,7 @@ async function smoke(dir, node) {
     if (left.length) throw new InstallError(`the smoke test left files in a folder without a journal: ${left.join(', ')}`)
     out(`smoke: check-config ok; MCP initialize + tools/list = ${hs.tools} tools, same names as tools.mjs; whoami -> ${hs.code}; nothing created`)
   } finally {
-    fs.rmSync(empty, { recursive: true, force: true })
+    fs.rmSync(empty, REMOVE_TEMP)
   }
 }
 
@@ -1077,13 +1079,13 @@ function copyLivePersonalLayer(sourceDir, buildDir) {
 
 async function build(ctx, source, journal) {
   let parent
-  if (ctx.opts.dryRun) parent = fs.realpathSync(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-collab-kit-dry-')))
+  if (ctx.opts.dryRun) parent = realpath(fs.mkdtempSync(path.join(os.tmpdir(), 'agent-collab-kit-dry-')))
   else {
     ensureDir(ctx.tmpDir, journal)
     parent = ctx.tmpDir
   }
   const dir = path.join(parent, `${source.sha}-${rand()}`)
-  const cleanup = () => fs.rmSync(ctx.opts.dryRun ? parent : dir, { recursive: true, force: true })
+  const cleanup = () => fs.rmSync(ctx.opts.dryRun ? parent : dir, REMOVE_TEMP)
   try {
     fs.mkdirSync(dir)
     const tar = `${dir}.tar`
@@ -2617,25 +2619,31 @@ function detailAppliedCodex(ctx, plan) {
 
 // ── Claude Code: user-scope MCP registration ───────────────────────────────
 
+// One word of a cmd.exe command line. An npm-installed `claude` is a .cmd shim, which Windows starts only through
+// cmd.exe, and with `shell` Node joins the words with spaces and quotes nothing: "C:\Program Files\nodejs\node.exe",
+// Node's usual place, was registered as "C:\Program".
+function cmdWord(word) {
+  if (/["\r\n]/.test(word)) throw new InstallError(`cannot pass ${JSON.stringify(word)} to a Windows command line`)
+  return /^[\w.:\\/=@+-]+$/.test(word) ? word : `"${word.replace(/\\+$/, '$&$&')}"`
+}
+
+function spawnClaude(ctx, args, { cwd, configDir }) {
+  // configDir: which account's settings this call reads and writes. Claude Code
+  // takes it from CLAUDE_CONFIG_DIR, so one registration per directory.
+  const options = { cwd, env: childEnv(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}), encoding: 'utf8', timeout: 120_000 }
+  return IS_WINDOWS ? spawnSync([ctx.claudeBin, ...args].map(cmdWord).join(' '), { ...options, shell: true }) : spawnSync(ctx.claudeBin, args, options)
+}
+
 function runClaude(ctx, args, configDir = null) {
   // A neutral cwd: `claude mcp get` resolves local and project scopes from it,
   // and a project's .mcp.json must not be mistaken for the user registration.
   const cwd = fs.mkdtempSync(path.join(os.tmpdir(), 'agent-collab-kit-claude-'))
   try {
-    // On Windows an npm-installed `claude` is a .cmd shim, which CreateProcess
-    // refuses to launch directly (only true .exe/.com binaries qualify) —
-    // shell:true routes it through cmd.exe. Node still receives `args` as an
-    // array here and quotes each element itself before handing the command
-    // line to cmd.exe, so this does not reopen the shell-string-injection
-    // hole that keeping `args` as a plain argv array everywhere else avoids.
-    // configDir: which account's settings this call reads and writes. Claude Code
-    // takes it from CLAUDE_CONFIG_DIR, so one registration per directory.
-    const env = childEnv(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {})
-    const r = spawnSync(ctx.claudeBin, args, { cwd, env, encoding: 'utf8', timeout: 120_000, shell: IS_WINDOWS })
+    const r = spawnClaude(ctx, args, { cwd, configDir })
     if (r.error) throw new InstallError(`could not run ${ctx.claudeBin} ${args.join(' ')}: ${r.error.message}`)
     return r
   } finally {
-    fs.rmSync(cwd, { recursive: true, force: true })
+    fs.rmSync(cwd, REMOVE_TEMP)
   }
 }
 
@@ -2954,8 +2962,7 @@ function readProjectMcpWanted(ctx) {
 
 // runClaude with the project root as the working directory: that is what local scope is keyed by.
 function runClaudeAt(ctx, args, configDir, cwd) {
-  const env = childEnv(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {})
-  const r = spawnSync(ctx.claudeBin, args, { cwd, env, encoding: 'utf8', timeout: 120_000, shell: IS_WINDOWS })
+  const r = spawnClaude(ctx, args, { cwd, configDir })
   if (r.error) throw new InstallError(`could not run ${ctx.claudeBin} ${args.join(' ')} in ${cwd}: ${r.error.message}`)
   return r
 }
@@ -4137,6 +4144,7 @@ module.exports = {
   RETIRED,
   mergeClaudeHooks,
   claudeHookCommand,
+  cmdWord,
   replaceManagedBlock,
   codexRulesBlock,
   CODEX_RULES_SOURCES,

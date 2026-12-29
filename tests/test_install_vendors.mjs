@@ -418,8 +418,8 @@ test('dry-run runs the checks and the smoke test but changes nothing', () => {
   // wording, not "link ... ->" — there is no symlink to point at.
   assert.match(r.stdout, /copy .*verifier\.md <- .*current[\\/]agents[\\/]verifier\.md \(create\)/)
   assert.match(r.stdout, /copy .*rules[\\/]orchestration\.md <- .*current[\\/]rules[\\/]orchestration\.md \(create\)/)
-  // bin/collab is unaffected: still a plain symlink, still "link ... ->".
-  assert.match(r.stdout, /link .*collab -> .*current[\\/]bin[\\/]collab \(create\)/)
+  // bin/collab is unaffected: still a plain symlink (on Windows a .cmd shim), still "link ... ->".
+  assert.match(r.stdout, /link .*collab(\.cmd)? -> .*current[\\/]bin[\\/]collab \(create\)/)
   assert.match(r.stdout, /codex: append \[mcp_servers\.collab\]/)
   assert.match(r.stdout, /claude: add user-scope collab/)
   assert.match(r.stdout, /gemini: create mcpServers\.collab/)

@@ -110,19 +110,29 @@ test('claude mcp get parser: formats captured from Claude Code 2.1.270; the exit
   assert.equal(lib.parseClaudeGet({ status: 0, stdout: userish, stderr: '' }).scope, 'user')
 })
 
+test('a word of a Windows command line: a path with a space stays one word, a quote is refused', () => {
+  assert.equal(lib.cmdWord('C:\\Program Files\\nodejs\\node.exe'), '"C:\\Program Files\\nodejs\\node.exe"')
+  assert.equal(lib.cmdWord('C:\\Users\\x\\server.mjs'), 'C:\\Users\\x\\server.mjs')
+  assert.equal(lib.cmdWord('COLLAB_AGENT_ID=claude'), 'COLLAB_AGENT_ID=claude')
+  assert.equal(lib.cmdWord('a&b'), '"a&b"')
+  assert.equal(lib.cmdWord('C:\\my dir\\'), '"C:\\my dir\\\\"', 'the closing quote is not escaped by the path')
+  assert.throws(() => lib.cmdWord('a" & del x'), /cannot pass/)
+})
+
 test('node for registrations: stable candidate path as-is, else realpath of the PATH node with a warning', () => {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'agent-collab-kit-node-')))
   try {
     const cellar = join(dir, 'Cellar', 'node@20', '20.19.6', 'bin')
     mkdirSync(cellar, { recursive: true })
-    const real = join(cellar, 'node')
+    const name = process.platform === 'win32' ? 'node.exe' : 'node'
+    const real = join(cellar, name)
     writeFileSync(real, '#!/bin/sh\n', { mode: 0o755 })
     const brewBin = join(dir, 'brew-bin')
     mkdirSync(brewBin)
-    symlinkSync(real, join(brewBin, 'node'))
+    symlinkSync(real, join(brewBin, name))
     const missing = join(dir, 'missing', 'node')
 
-    assert.deepEqual(lib.resolveNode({ candidates: [missing, join(brewBin, 'node')], pathEnv: '' }), { path: join(brewBin, 'node'), warning: null })
+    assert.deepEqual(lib.resolveNode({ candidates: [missing, join(brewBin, name)], pathEnv: '' }), { path: join(brewBin, name), warning: null })
     const viaPath = lib.resolveNode({ candidates: [missing], pathEnv: `relative/dir${delimiter}${join(dir, 'empty')}${delimiter}${brewBin}` })
     assert.equal(viaPath.path, real)
     assert.match(viaPath.warning, /resolved from PATH.*may break when Node is upgraded/)
@@ -219,7 +229,7 @@ test('Claude settings: plan-gate, claim-guard, stash-guard, push-gate, post-edit
   const cur = '/Users/x/.agent-collab-kit/current'
   const gate = lib.claudeHookCommand(node, cur, 'plan-gate')
   const push = lib.claudeHookCommand(node, cur, 'push-gate')
-  assert.equal(gate, '"/opt/node/bin/node" "/Users/x/.agent-collab-kit/current/bin/agent-collab-kit-hook" plan-gate')
+  assert.equal(gate, `"/opt/node/bin/node" "${join(cur, 'bin', 'agent-collab-kit-hook')}" plan-gate`)
   assert.deepEqual([...lib.RETIRED_HOOKS].sort(), ['codex-guard', 'context-watch', 'idle-watch', 'model-guard'])
   const theirs = { type: 'command', command: 'push-gate.py', timeout: 180 }
   const old = (name) => ({ type: 'command', command: lib.claudeHookCommand('/old/node', cur, name), timeout: 10 })

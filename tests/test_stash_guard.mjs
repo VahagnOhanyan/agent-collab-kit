@@ -296,7 +296,7 @@ test('разбор: --pathspec-from-file, bash -ce и алиас через --co
 });
 
 test('разбор: несколько -C подряд — каждый от предыдущего', () => {
-  assert.equal(blocked('git -C hooks -C .. reset --hard')[0].dir, CWD);
+  assert.equal(blocked('git -C hooks -C .. reset --hard')[0].dir, resolve(CWD));
   assert.equal(blocked('git -C /abs -C rel stash')[0].dir, resolve('/abs/rel'));
   assert.equal(blocked('git -C rel -C /abs stash')[0].dir, resolve('/abs'));
 });
@@ -362,7 +362,7 @@ test('окружение хука на Windows: git и его bash находя�
 });
 
 test('разбор: каталог вызова учитывает cd и git -C', () => {
-  assert.equal(dangerousGitCalls('git stash', '/work/copy', HOME)[0].dir, resolve('/work/copy'));
+  assert.equal(dangerousGitCalls('git stash', '/work/copy', HOME)[0].dir, '/work/copy');
   assert.equal(dangerousGitCalls('cd ../other && git stash', '/work/copy', HOME)[0].dir, resolve('/work/other'));
   assert.equal(dangerousGitCalls('git -C /abs/dir stash pop', '/work/copy', HOME)[0].dir, resolve('/abs/dir'));
   assert.equal(dangerousGitCalls('git -C rel stash pop', '/work/copy', HOME)[0].dir, resolve('/work/copy/rel'));

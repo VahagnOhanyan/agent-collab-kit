@@ -710,7 +710,7 @@ export function nextActions(ctx) {
   for (const t of readyTasks(state, config)) {
     // What was already written about this feature is read before anything is planned: its specification, and the
     // documents that are about it and were not judged obsolete. Cheaper than finding it all out again.
-    const spec = t.feature && fs.existsSync(path.join(ctx.root, config.spec.dir, `${t.feature}.json`)) ? path.join(config.spec.dir, `${t.feature}.json`) : null
+    const spec = t.feature && fs.existsSync(path.join(ctx.root, config.spec.dir, `${t.feature}.json`)) ? path.posix.join(config.spec.dir, `${t.feature}.json`) : null
     const documents = t.feature ? Object.entries(state.sources).filter(([, s]) => (s.features || []).includes(t.feature) && s.verdict !== 'obsolete' && s.status !== 'removed').map(([rel]) => rel) : []
     actions.push({ action: 'write_plan', task: t.id, title: t.title, level: t.level, significant: isSignificant(config, t), ...(t.feature ? { feature: t.feature, read_first: [...(spec ? [spec] : []), ...documents] } : {}) })
   }

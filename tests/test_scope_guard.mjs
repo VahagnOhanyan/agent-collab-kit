@@ -18,8 +18,8 @@ import { WINDOWS_ENV } from './helpers/hook-env.mjs';
 const LAUNCHER = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agent-collab-kit-hook');
 const WINDOWS = process.platform === 'win32';
 const GIT = ['/usr/bin/git', '/opt/homebrew/bin/git'].find((g) => !WINDOWS && spawnSync(g, ['--version']).status === 0) ?? (WINDOWS ? 'git' : null);
-// На Linux каталог временных файлов — сам /tmp, где у хука исключение: миры тестов там кладутся в /var/tmp.
-const WORLDS = process.platform === 'linux' ? '/var/tmp' : tmpdir();
+// На Linux и Windows каталог временных файлов ОС — то место, где у хука исключение: миры тестов там кладутся рядом.
+const WORLDS = process.platform === 'linux' ? '/var/tmp' : WINDOWS ? dirname(realpathSync.native(tmpdir())) : tmpdir();
 const skipNoSymlink = WINDOWS ? 'symlink на Windows требует прав' : false;
 const skipNoGit = GIT ? false : 'git не найден';
 
@@ -320,8 +320,7 @@ withApp('каталог как цель — блок', (w) => {
 scenario('/tmp вне git — проходит без collab', (w) => {
   const d = w.tmpDir();
   for (const target of [join(d, 'notes.txt'), join(d, 'deeper', 'not-yet', 'file.txt')]) {
-    const extraEnv = WINDOWS ? { TEMP: process.env.TEMP } : {};
-    const r = w.run({ tool_name: 'Write', tool_input: { file_path: target }, cwd: w.code }, { extraEnv });
+    const r = w.run({ tool_name: 'Write', tool_input: { file_path: target }, cwd: w.code });
     assert.equal(r.code, 0, `${target}: ${r.err}`);
   }
 });

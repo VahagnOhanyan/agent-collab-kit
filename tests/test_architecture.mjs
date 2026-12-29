@@ -52,6 +52,7 @@ function repo({ config = {}, files = {} } = {}) {
   sh(dir, 'git', 'init', '-q', '-b', 'main')
   sh(dir, 'git', 'config', 'user.email', 't@example.invalid')
   sh(dir, 'git', 'config', 'user.name', 'T')
+  sh(dir, 'git', 'config', 'core.autocrlf', 'false') // the tests compare file contents
   const all = {
     'src/a.js': 'export const a = 1\n',
     'src/b.js': 'export const b = 2\n',
