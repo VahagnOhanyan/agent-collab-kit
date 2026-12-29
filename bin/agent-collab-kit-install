@@ -399,7 +399,11 @@ function atomicSymlink(target, dest, type) {
         fs.renameSync(old, dest)
         throw error
       }
-      fs.rmSync(old, { force: true })
+      try {
+        fs.rmSync(old, { force: true })
+      } catch {
+        // The switch is done; a leftover link must not report it as failed, or the caller would not record its undo.
+      }
     } else fs.renameSync(tmp, dest)
   } catch (error) {
     fs.rmSync(tmp, { force: true })
@@ -1706,8 +1710,7 @@ function applyLinksPosix(ctx, plan, journal, changes) {
 // installer cannot say, nothing is retired. POSIX only: the Windows manifest is left as it is (owner's decision of
 // 16.11.2026).
 function planRetiredCopies(ctx, shippedSpecs = linkSpecs({ ...ctx, ...allAdapters(ctx) })) {
-  if (IS_WINDOWS) return []
-  const manifest_ = readCopiedFilesManifest(ctx)
+  const manifest_ = IS_WINDOWS ? readWindowsManifest(ctx) : readCopiedFilesManifest(ctx)
   const shipped = new Set(shippedSpecs.map((spec) => spec.dest))
   const known = knownDestinations(ctx)
   const roots = [...(ctx.claudeDirs || [path.join(ctx.home, '.claude')]), ...(ctx.geminiConfig ? [path.dirname(ctx.geminiConfig)] : [])]
@@ -1734,7 +1737,7 @@ function planRetiredCopies(ctx, shippedSpecs = linkSpecs({ ...ctx, ...allAdapter
       for (const name of fs.readdirSync(dir).sort()) {
         const dest = path.join(dir, name)
         if (shipped.has(dest) || !fs.lstatSync(dest).isSymbolicLink()) continue
-        const raw = fs.readlinkSync(dest)
+        const raw = normaliseLinkTarget(fs.readlinkSync(dest))
         const resolved = path.resolve(dir, raw)
         if (!insideKit(ctx, resolved)) continue
         plan.push({ dest, action: known.get(dest)?.has(resolved) ? 'unlink' : 'leave-link', old: raw })
@@ -1760,13 +1763,13 @@ function summarizeRetiredCopies(plan) {
 
 function applyRetiredCopies(ctx, plan, journal, changes) {
   if (!plan.length) return
-  const manifest_ = readCopiedFilesManifest(ctx)
+  const manifest_ = IS_WINDOWS ? readWindowsManifest(ctx) : readCopiedFilesManifest(ctx)
   for (const item of plan) {
     if (item.action === 'unlink') {
       const st = lstatOrNull(item.dest)
-      if (!st || !st.isSymbolicLink() || fs.readlinkSync(item.dest) !== item.old) throw new InstallError(`${item.dest} changed while the installer was running`)
+      if (!st || !st.isSymbolicLink() || normaliseLinkTarget(fs.readlinkSync(item.dest)) !== item.old) throw new InstallError(`${item.dest} changed while the installer was running`)
       fs.unlinkSync(item.dest)
-      journal.add(`removed link ${item.dest}`, () => fs.symlinkSync(item.old, item.dest))
+      journal.add(`removed link ${item.dest}`, () => fs.symlinkSync(item.old, item.dest, IS_WINDOWS ? 'junction' : undefined))
       changes.push(`removed link ${item.dest} -> ${item.old} (no longer shipped)`)
       continue
     } else if (item.action === 'remove') {
@@ -1786,7 +1789,8 @@ function applyRetiredCopies(ctx, plan, journal, changes) {
     }
     delete manifest_[item.dest]
   }
-  writeCopiedFilesManifest(ctx, manifest_, journal)
+  if (IS_WINDOWS) writeWindowsManifest(ctx, manifest_, journal)
+  else writeCopiedFilesManifest(ctx, manifest_, journal)
 }
 
 // ── Windows link strategy ───────────────────────────────────────────────────
@@ -1846,11 +1850,11 @@ function desiredWindowsContent(ctx, spec) {
   return spec.kind === 'cmd-shim' ? cmdShimContent(ctx) : fs.readFileSync(spec.target)
 }
 
-function planLinksWindows(ctx) {
+function planLinksWindows(ctx, specs = linkSpecs(ctx)) {
   const manifest = readWindowsManifest(ctx)
   const plan = []
   const refused = []
-  for (const spec of linkSpecs(ctx)) {
+  for (const spec of specs) {
     const parentDir = path.dirname(spec.dest)
     const parent = lstatOrNull(parentDir)
     if (parent && !fs.statSync(parentDir).isDirectory()) {
@@ -1984,8 +1988,8 @@ function plannedAction(item) {
   return item.action === 'update' && item.content === null ? 'update if it differs' : item.action
 }
 
-function planLinks(ctx) {
-  return IS_WINDOWS ? planLinksWindows(ctx) : planLinksPosix(ctx)
+function planLinks(ctx, specs) {
+  return IS_WINDOWS ? planLinksWindows(ctx, specs) : planLinksPosix(ctx, specs)
 }
 
 function applyLinks(ctx, plan, journal, changes) {
@@ -2635,16 +2639,21 @@ function detailAppliedCodex(ctx, plan) {
 // One word of a cmd.exe command line. An npm-installed `claude` is a .cmd shim, which Windows starts only through
 // cmd.exe, and with `shell` Node joins the words with spaces and quotes nothing: "C:\Program Files\nodejs\node.exe",
 // Node's usual place, was registered as "C:\Program".
+// Quotes do not stop cmd.exe from expanding %NAME%, so such a word is refused rather than silently changed.
 function cmdWord(word) {
-  if (/["\r\n]/.test(word)) throw new InstallError(`cannot pass ${JSON.stringify(word)} to a Windows command line`)
+  if (/["\r\n]|%[^%]+%/.test(word)) throw new InstallError(`cannot pass ${JSON.stringify(word)} to a Windows command line`)
   return /^[\w.:\\/=@+-]+$/.test(word) ? word : `"${word.replace(/\\+$/, '$&$&')}"`
+}
+
+function spawnCli(bin, args, options) {
+  return IS_WINDOWS ? spawnSync([bin, ...args].map(cmdWord).join(' '), { ...options, shell: true }) : spawnSync(bin, args, options)
 }
 
 function spawnClaude(ctx, args, { cwd, configDir }) {
   // configDir: which account's settings this call reads and writes. Claude Code
   // takes it from CLAUDE_CONFIG_DIR, so one registration per directory.
   const options = { cwd, env: childEnv(configDir ? { CLAUDE_CONFIG_DIR: configDir } : {}), encoding: 'utf8', timeout: 120_000 }
-  return IS_WINDOWS ? spawnSync([ctx.claudeBin, ...args].map(cmdWord).join(' '), { ...options, shell: true }) : spawnSync(ctx.claudeBin, args, options)
+  return spawnCli(ctx.claudeBin, args, options)
 }
 
 function runClaude(ctx, args, configDir = null) {
@@ -3374,7 +3383,7 @@ function planAdapterRegistration(ctx, adapter) {
 function verifyAdapter(ctx, adapter) {
   if (!adapter.registration.verify) return // a catalog entry whose vendor has no command that lists its servers
   const [bin, ...args] = adapter.registration.verify.argv
-  const run = spawnSync(bin, args, { encoding: 'utf8', timeout: 30000, env: childEnv({ HOME: ctx.home, USERPROFILE: ctx.home }), stdio: ['ignore', 'pipe', 'pipe'] })
+  const run = spawnCli(bin, args, { encoding: 'utf8', timeout: 30000, env: childEnv({ HOME: ctx.home, USERPROFILE: ctx.home }), stdio: ['ignore', 'pipe', 'pipe'] })
   const text = `${run.stdout || ''}\n${run.stderr || ''}`
   if (run.error || run.status !== 0 || !(run.stdout || '').includes(adapter.registration.verify.expect)) {
     const why = run.error ? run.error.message : run.status !== 0 ? `it exited with ${run.status}` : `"${adapter.registration.verify.expect}" is not in its output`
@@ -4046,11 +4055,11 @@ function rollback(baseCtx) {
   }
   // What the target release ships, asked of its own installer: its copies are put back in every config directory
   // this rollback manages, and the newer copies it lacks are retired while they are as installed.
-  const targetSpecs = IS_WINDOWS ? null : releaseLinkSpecs(ctx, target, releasePersonal(ctx, target))
+  const targetSpecs = releaseLinkSpecs(ctx, target, releasePersonal(ctx, target))
   const targetAll = targetSpecs && releaseLinkSpecs(ctx, target, { ...allAdapters(ctx), ...releasePersonal(ctx, target) })
-  const links = targetSpecs ? planLinksPosix(ctx, targetSpecs) : planLinks(ctx)
+  const links = planLinks(ctx, targetSpecs || undefined)
   const retired = targetAll ? planRetiredCopies(ctx, targetAll) : []
-  if (!targetSpecs && !IS_WINDOWS) out(`note: the installer of release ${target} cannot say what it ships: copies follow this installer's list, and none is removed`)
+  if (!targetSpecs) out(`note: the installer of release ${target} cannot say what it ships: copies follow this installer's list, and none is removed`)
   const missing = REQUIRED_PATHS.filter((rel) => !lstatOrNull(path.join(ctx.releasesDir, target, rel)))
 
   // settings.json keeps calling hooks through `current`: without this, a release that lacks a module

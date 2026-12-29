@@ -6,7 +6,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { createHash } from 'node:crypto'
-import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readdirSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { createRequire } from 'node:module'
 import { tmpdir } from 'node:os'
 import { delimiter, dirname, join } from 'node:path'
@@ -14,23 +14,29 @@ import { fileURLToPath } from 'node:url'
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..')
 const lib = createRequire(import.meta.url)(join(ROOT, 'bin', 'agent-collab-kit-install'))
-const skipWindows = process.platform === 'win32'
+const WINDOWS = process.platform === 'win32'
 
 function world({ checkPrints = 'settings' } = {}) {
-  const base = mkdtempSync(join(tmpdir(), 'kit-adapters-'))
+  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'kit-adapters-')))
   const home = join(base, 'home')
   const bin = join(base, 'bin')
   mkdirSync(join(home, '.fixture-vendor'), { recursive: true })
   mkdirSync(bin)
   // `fixture-vendor mcp list`: the settings under $HOME as they are on disk — so the check proves it ran against THIS home —
   // or nothing, or the right words with a failing exit code.
-  const printed = {
+  const printed = WINDOWS ? {
+    settings: 'type "%USERPROFILE%\\.fixture-vendor\\*" 2>nul',
+    nothing: 'rem',
+    'settings-then-fail': 'type "%USERPROFILE%\\.fixture-vendor\\*" 2>nul\r\nexit /b 1'
+  }[checkPrints] : {
     settings: 'cat "$HOME/.fixture-vendor"/* 2>/dev/null',
     nothing: 'true',
     'settings-then-fail': 'cat "$HOME/.fixture-vendor"/* 2>/dev/null; exit 1'
   }[checkPrints]
-  writeFileSync(join(bin, 'fixture-vendor'), `#!/bin/sh\n${printed}\n`)
-  chmodSync(join(bin, 'fixture-vendor'), 0o755)
+  // On Windows a vendor installed by npm is a .cmd file.
+  const program = join(bin, WINDOWS ? 'fixture-vendor.cmd' : 'fixture-vendor')
+  writeFileSync(program, WINDOWS ? `@echo off\r\n${printed}\r\n` : `#!/bin/sh\n${printed}\n`)
+  chmodSync(program, 0o755)
   const savedPath = process.env.PATH
   process.env.PATH = `${bin}${delimiter}${savedPath}`
   const ctx = (profileFile, answer) => ({
@@ -69,7 +75,7 @@ const writeProfile = (w, value) => {
 }
 const backups = (w) => readdirSync(join(w.home, '.fixture-vendor')).filter((name) => name.includes('.backup-'))
 
-test('json: after "да" the adapter is written, collab is merged in, the vendor\'s other settings stay, a backup is kept', { skip: skipWindows }, async () => {
+test('json: after "да" the adapter is written, collab is merged in, the vendor\'s other settings stay, a backup is kept', async () => {
   const w = world()
   try {
     const settings = join(w.home, '.fixture-vendor', 'settings.json')
@@ -88,7 +94,7 @@ test('json: after "да" the adapter is written, collab is merged in, the vendor
   }
 })
 
-test('without "да", or without a terminal, nothing is written', { skip: skipWindows }, async () => {
+test('without "да", or without a terminal, nothing is written', async () => {
   const w = world()
   try {
     const settings = join(w.home, '.fixture-vendor', 'settings.json')
@@ -104,7 +110,7 @@ test('without "да", or without a terminal, nothing is written', { skip: skipWi
   }
 })
 
-test('a check that does not confirm collab puts the settings file back and writes no adapter', { skip: skipWindows }, async () => {
+test('a check that does not confirm collab puts the settings file back and writes no adapter', async () => {
   const w = world({ checkPrints: 'nothing' })
   try {
     const settings = join(w.home, '.fixture-vendor', 'settings.json')
@@ -119,7 +125,7 @@ test('a check that does not confirm collab puts the settings file back and write
   }
 })
 
-test('toml: collab gets its own table; the tables around it stay byte for byte', { skip: skipWindows }, async () => {
+test('toml: collab gets its own table; the tables around it stay byte for byte', async () => {
   const w = world()
   try {
     const settings = join(w.home, '.fixture-vendor', 'config.toml')
@@ -136,7 +142,7 @@ test('toml: collab gets its own table; the tables around it stay byte for byte',
   }
 })
 
-test('refused: an unproven registration, a check that runs another program, no registration, a cli registration, a built-in vendor, a path out of the home', { skip: skipWindows }, async () => {
+test('refused: an unproven registration, a check that runs another program, no registration, a cli registration, a built-in vendor, a path out of the home', async () => {
   const w = world()
   try {
     const cases = [
@@ -157,7 +163,7 @@ test('refused: an unproven registration, a check that runs another program, no r
   }
 })
 
-test('a later install keeps an adopted vendor in sync, and refuses a hand-broken adapter by name', { skip: skipWindows }, async () => {
+test('a later install keeps an adopted vendor in sync, and refuses a hand-broken adapter by name', async () => {
   const w = world()
   try {
     assert.equal(await lib.adoptProfile(w.ctx(writeProfile(w, profile(JSON_REG)), true)), 0)
@@ -173,7 +179,7 @@ test('a later install keeps an adopted vendor in sync, and refuses a hand-broken
 
 // Review finding 1 (blocker): an adapter written by hand must never get a program run at a normal install — not
 // without the approval mark, and not with a mark either when its "vendor" is a shell.
-test('a hand-made adapter runs nothing: without the approval mark it is refused, and a shell is never a vendor', { skip: skipWindows }, async () => {
+test('a hand-made adapter runs nothing: without the approval mark it is refused, and a shell is never a vendor', async () => {
   const w = world()
   try {
     const pwned = join(w.base, 'pwned')
@@ -190,7 +196,7 @@ test('a hand-made adapter runs nothing: without the approval mark it is refused,
   }
 })
 
-test('the check must exit 0 with the words on stdout; an error that names collab does not confirm it', { skip: skipWindows }, async () => {
+test('the check must exit 0 with the words on stdout; an error that names collab does not confirm it', async () => {
   const w = world({ checkPrints: 'settings-then-fail' })
   try {
     const settings = join(w.home, '.fixture-vendor', 'settings.json')
@@ -203,13 +209,13 @@ test('the check must exit 0 with the words on stdout; an error that names collab
   }
 })
 
-test('refused before anything is written: a link out of the home, a built-in vendor\'s program, an id collab would not read, a check that says nothing', { skip: skipWindows }, async () => {
+test('refused before anything is written: a link out of the home, a built-in vendor\'s program, an id collab would not read, a check that says nothing', async () => {
   const w = world()
   try {
     const outside = join(w.base, 'outside')
     mkdirSync(outside)
     rmSync(join(w.home, '.fixture-vendor'), { recursive: true })
-    symlinkSync(outside, join(w.home, '.fixture-vendor'))
+    symlinkSync(outside, join(w.home, '.fixture-vendor'), 'junction')
     await assert.rejects(lib.adoptProfile(w.ctx(writeProfile(w, profile(JSON_REG)), true)), /resolves outside the home/)
     assert.deepEqual(readdirSync(outside), [], 'nothing written through the link')
     const cases = [
@@ -239,7 +245,7 @@ function catalogWorld(entries) {
 const CATALOG_JSON = { id: 'fixture-vendor', detect: 'fixture-vendor', adapter: { kind: 'manual', mcp_registration: { kind: 'json-file', config_path: '~/.fixture-vendor/mcp.json', servers_key: 'mcp.servers' } } }
 const CATALOG_TOML = { id: 'fixture-toml', detect: 'fixture-vendor', adapter: { kind: 'manual', mcp_registration: { kind: 'toml-file', config_path: '~/.fixture-vendor/config.toml', servers_key: 'mcp_servers' } } }
 
-test('catalog: collab is written by the entry, a second run changes nothing, and an install that fails puts the file back', { skip: skipWindows }, () => {
+test('catalog: collab is written by the entry, a second run changes nothing, and an install that fails puts the file back', () => {
   const w = catalogWorld([CATALOG_JSON])
   try {
     const file = join(w.home, '.fixture-vendor', 'mcp.json')
@@ -262,7 +268,7 @@ test('catalog: collab is written by the entry, a second run changes nothing, and
   }
 })
 
-test('catalog: toml is written in its own table', { skip: skipWindows }, () => {
+test('catalog: toml is written in its own table', () => {
   const w = catalogWorld([CATALOG_TOML])
   try {
     const file = join(w.home, '.fixture-vendor', 'config.toml')
@@ -277,7 +283,7 @@ test('catalog: toml is written in its own table', { skip: skipWindows }, () => {
   }
 })
 
-test('catalog: a vendor nobody has here gets no settings file', { skip: skipWindows }, () => {
+test('catalog: a vendor nobody has here gets no settings file', () => {
   const absent = { id: 'ghost-vendor', detect: 'ghost-vendor-cli', adapter: { kind: 'manual', mcp_registration: { kind: 'json-file', config_path: '~/.ghost-vendor/mcp.json', servers_key: 'mcpServers' } } }
   const w = catalogWorld([absent])
   try {
@@ -290,7 +296,7 @@ test('catalog: a vendor nobody has here gets no settings file', { skip: skipWind
   }
 })
 
-test('catalog: an unusable entry stops the install by name, and a client the installer writes itself is never taken from the catalog', { skip: skipWindows }, () => {
+test('catalog: an unusable entry stops the install by name, and a client the installer writes itself is never taken from the catalog', () => {
   const outside = { ...CATALOG_JSON, adapter: { kind: 'manual', mcp_registration: { ...CATALOG_JSON.adapter.mcp_registration, config_path: '~/../elsewhere.json' } } }
   assert.throws(() => lib.planAdapters(catalogWorld([outside]).ctx()), /catalog agent fixture-vendor.*config_path/)
   const own = { id: 'cursor', detect: 'cursor', adapter: { kind: 'manual', mcp_registration: CATALOG_JSON.adapter.mcp_registration } }
@@ -299,14 +305,14 @@ test('catalog: an unusable entry stops the install by name, and a client the ins
 
 // ── review findings: one writer per file, a vendor's own directory, a check that is only `<vendor> mcp …` ──────────────
 
-test('catalog: two entries for one file, or an entry for a file a built-in client owns, stop the install naming both', { skip: skipWindows }, () => {
+test('catalog: two entries for one file, or an entry for a file a built-in client owns, stop the install naming both', () => {
   const same = { ...CATALOG_JSON, id: 'fixture-twin', detect: 'fixture-twin-cli' }
   assert.throws(() => lib.planAdapters(catalogWorld([CATALOG_JSON, same]).ctx()), /one file has one writer/)
   const w = catalogWorld([{ ...CATALOG_JSON, id: 'fixture-codex', adapter: { kind: 'manual', mcp_registration: { kind: 'toml-file', config_path: '~/.codex/config.toml', servers_key: 'mcp_servers' } } }])
   assert.throws(() => lib.planAdapters({ ...w.ctx(), codexConfig: join(w.home, '.codex', 'config.toml') }), /also written for codex/)
 })
 
-test('catalog: a shared directory is no proof the vendor is here — no file next to `~/.config` or in the home itself', { skip: skipWindows }, () => {
+test('catalog: a shared directory is no proof the vendor is here — no file next to `~/.config` or in the home itself', () => {
   const ghost = (config_path) => ({ id: 'ghost-vendor', detect: 'ghost-vendor-cli', adapter: { kind: 'manual', mcp_registration: { kind: 'json-file', config_path, servers_key: 'mcpServers' } } })
   for (const config_path of ['~/.config/ghost.json', '~/.ghost.json']) {
     const w = catalogWorld([ghost(config_path)])
@@ -322,7 +328,7 @@ test('catalog: a shared directory is no proof the vendor is here — no file nex
   }
 })
 
-test('catalog: a vendor adopted as a machine adapter before the catalog knew it moves to the catalog, no double entry and no refusal', { skip: skipWindows }, async () => {
+test('catalog: a vendor adopted as a machine adapter before the catalog knew it moves to the catalog, no double entry and no refusal', async () => {
   const w = catalogWorld([CATALOG_JSON])
   try {
     assert.equal(await lib.adoptProfile(w.baseCtx(writeProfile(w, profile(JSON_REG)), true)), 0)
@@ -334,7 +340,7 @@ test('catalog: a vendor adopted as a machine adapter before the catalog knew it 
   }
 })
 
-test('catalog: a check that is not the vendor\'s own `mcp` command is refused (a program named rm passes argv[0] === binary), and entry_extra must be an object', { skip: skipWindows }, () => {
+test('catalog: a check that is not the vendor\'s own `mcp` command is refused (a program named rm passes argv[0] === binary), and entry_extra must be an object', () => {
   const rm = { id: 'fixture-rm', detect: 'rm', adapter: { kind: 'manual', mcp_registration: { ...CATALOG_JSON.adapter.mcp_registration, verify: { argv: ['rm', '-v', '/tmp/victim'], expect: 'victim' } } } }
   assert.throws(() => lib.planAdapters(catalogWorld([rm]).ctx()), /mcp. subcommand/)
   for (const entry_extra of ['xy', 7, ['xy']]) {

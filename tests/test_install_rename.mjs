@@ -12,7 +12,6 @@ import { join } from 'node:path'
 import { setup, IS_WINDOWS, makeWorld, makeSource, commitChange, mutating } from './helpers/install-world.mjs'
 
 const world = setup()
-const skip = IS_WINDOWS
 
 // The managed block's markers exactly as the old installer wrote them.
 const NEW_BEGIN = '<!-- agent-collab-kit: begin — managed by agent-collab-kit-install; edit ~/agent-collab-kit, not this block -->'
@@ -53,7 +52,7 @@ function makeOld(W) {
 
 const occurrences = (text, needle) => text.split(needle).length - 1
 
-test('an install over a machine installed as agent-kit moves it and rewrites what the old name registered', { skip }, () => {
+test('an install over a machine installed as agent-kit moves it and rewrites what the old name registered', { skip: IS_WINDOWS && 'platform: under the old name the kit was never installed on Windows' }, () => {
   const W = makeWorld('rename-move')
   const source = makeSource('rename-move')
   let r = W.run(['--source', source, '--skip-kit-tests'])
@@ -115,19 +114,21 @@ test('an install over a machine installed as agent-kit moves it and rewrites wha
   assert.match(r.stderr, /predates the rename/)
 })
 
-test('a ~/.agent-kit that is not this kit\'s link is never taken for ours', { skip }, () => {
+test('a ~/.agent-kit that is not this kit\'s link is never taken for ours', () => {
   const W = makeWorld('rename-foreign')
   const foreign = join(W.root, 'foreign')
   mkdirSync(join(foreign, 'current', 'bin'), { recursive: true })
-  symlinkSync(foreign, join(W.home, '.agent-kit'))
+  symlinkSync(foreign, join(W.home, '.agent-kit'), 'junction')
   // A launcher already in the bindir, pointing through that foreign ~/.agent-kit.
-  symlinkSync(join(W.home, '.agent-kit', 'current', 'bin', 'collab'), join(W.bindir, 'collab'))
+  const launcher = join(W.home, '.agent-kit', 'current', 'bin', 'collab')
+  if (IS_WINDOWS) writeFileSync(join(W.bindir, 'collab.cmd'), `@echo off\r\nnode "${launcher}" %*\r\n`)
+  else symlinkSync(launcher, join(W.bindir, 'collab'))
   const r = W.run(['--source', world.source, '--skip-kit-tests'])
   assert.notEqual(r.status, 0, 'refused, not rewritten')
-  assert.match(r.all, /not inside/)
+  assert.match(r.all, IS_WINDOWS ? /collab\.cmd exists and was not created by this installer/ : /not inside/)
 })
 
-test('both names present is refused, and nothing is moved', { skip }, () => {
+test('both names present is refused, and nothing is moved', () => {
   const W = makeWorld('rename-both')
   let r = W.run(['--source', world.source, '--skip-kit-tests'])
   assert.equal(r.status, 0, r.all)

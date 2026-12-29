@@ -7,13 +7,10 @@ import assert from 'node:assert/strict'
 import { cpSync, existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { spawnSync } from 'node:child_process'
-import { setup, lib, NODE, KIT, makeSource, commitChange, makeWorld } from './helpers/install-world.mjs'
+import { setup, IS_WINDOWS, lib, NODE, KIT, makeSource, commitChange, makeWorld } from './helpers/install-world.mjs'
 
 setup()
 
-// Retiring what a release no longer ships is POSIX only: Windows keeps its install as is (owner's decision of
-// 16.11.2026, docs/plans/2026-11-16-kit-slim.md). The launcher test holds everywhere.
-const posix = { skip: process.platform === 'win32' && 'POSIX only by the owner\'s decision of 16.11.2026' }
 
 const lstatOrNull = (p) => {
   try {
@@ -35,7 +32,7 @@ test('launcher: a retired hook answers 0 without running; a missing live one sti
   assert.equal(missing.status, 2, 'a hook that is not retired and cannot load is still a block')
 })
 
-test('an install over an older one removes every retired hook from both Claude directories and keeps the person\'s', posix, () => {
+test('an install over an older one removes every retired hook from both Claude directories and keeps the person\'s', () => {
   const W = makeWorld('transition-hooks')
   const second = join(W.home, '.claude-account-2')
   mkdirSync(second, { recursive: true })
@@ -62,32 +59,36 @@ test('an install over an older one removes every retired hook from both Claude d
   }
 })
 
-test('a retired copy is removed while it is as installed, left when the person changed it; nothing else is touched', posix, () => {
+test('a retired copy is removed while it is as installed, left when the person changed it; nothing else is touched', () => {
   const W = makeWorld('transition-copies')
   const source = makeSource('transition-copies')
   assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)
   const skills = join(W.home, '.claude', 'skills')
-  const manifestFile = W.kit('posix-copies.json')
+  const manifestFile = W.kit(IS_WINDOWS ? 'windows-links.json' : 'posix-copies.json')
+  // A copy is a skill folder; on Windows skills are junctions and the copies are single files.
+  const copies = IS_WINDOWS ? join(W.home, '.claude', 'rules') : skills
+  const live = IS_WINDOWS ? 'development.md' : 'handoff'
+  const text = (name) => (IS_WINDOWS ? join(copies, name) : join(copies, name, 'SKILL.md'))
   const manifest = JSON.parse(readFileSync(manifestFile, 'utf8'))
   // Two copies an earlier release shipped: same content as a live skill, so the recorded hash is the live one's.
   for (const name of ['zz-retired', 'zz-retired-changed']) {
-    cpSync(join(skills, 'handoff'), join(skills, name), { recursive: true })
-    manifest[join(skills, name)] = manifest[join(skills, 'handoff')]
+    cpSync(join(copies, live), join(copies, name), { recursive: true })
+    manifest[join(copies, name)] = manifest[join(copies, live)]
   }
-  writeFileSync(join(skills, 'zz-retired-changed', 'SKILL.md'), 'edited by the person\n')
+  writeFileSync(text('zz-retired-changed'), 'edited by the person\n')
   manifest[join(W.home, '.claude', 'rules', 'zz-gone.md')] = 'deadbeef' // recorded, already deleted by hand
   writeFileSync(manifestFile, JSON.stringify(manifest))
 
   const dry = W.run(['--source', source, '--skip-kit-tests', '--dry-run'])
   assert.equal(dry.status, 0, dry.all)
   assert.match(dry.stdout, /remove .*zz-retired \(no longer shipped\)/)
-  assert.ok(existsSync(join(skills, 'zz-retired')), 'a dry run removes nothing')
+  assert.ok(existsSync(join(copies, 'zz-retired')), 'a dry run removes nothing')
 
   commitChange(source, 'rules/orchestration.md', 'rule v2\n')
   const r = W.run(['--source', source, '--skip-kit-tests'])
   assert.equal(r.status, 0, r.all)
-  assert.ok(!existsSync(join(skills, 'zz-retired')), 'ours as installed: removed')
-  assert.equal(readFileSync(join(skills, 'zz-retired-changed', 'SKILL.md'), 'utf8'), 'edited by the person\n', 'changed: left')
+  assert.ok(!existsSync(join(copies, 'zz-retired')), 'ours as installed: removed')
+  assert.equal(readFileSync(text('zz-retired-changed'), 'utf8'), 'edited by the person\n', 'changed: left')
   assert.match(r.stdout, /left .*zz-retired-changed: no longer shipped, but changed/)
   assert.ok(existsSync(join(skills, 'my-own-skill', 'SKILL.md')), 'a skill the installer never wrote is not looked at')
   assert.ok(existsSync(join(skills, 'handoff', 'SKILL.md')), 'live copies stay')
@@ -99,7 +100,7 @@ test('a retired copy is removed while it is as installed, left when the person c
   assert.doesNotMatch(again.stdout, /zz-retired/, 'a second run has nothing to say about them')
 })
 
-test('a link an older release made through current to what is no longer shipped is removed; a link of the person\'s stays and is named', posix, () => {
+test('a link an older release made through current to what is no longer shipped is removed; a link of the person\'s stays and is named', () => {
   const W = makeWorld('transition-links')
   const source = makeSource('transition-links')
   assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)
@@ -109,13 +110,13 @@ test('a link an older release made through current to what is no longer shipped 
   const oldInstaller = W.kit('releases', 'aaaaaaaaaaaa', 'bin', 'agent-collab-kit-install')
   mkdirSync(join(oldInstaller, '..'), { recursive: true })
   writeFileSync(oldInstaller, "const path = require('path')\nmodule.exports = { linkSpecs: (ctx) => ctx.claudeDirs.flatMap((dir) => ['feature-gone', 'feature-repointed'].map((n) => ({ dest: path.join(dir, 'skills', n), rel: 'skills/' + n, kind: 'dir', posixCopy: false, target: path.join(ctx.currentPath, 'skills', n) }))) }\n")
-  symlinkSync(join(cur, 'skills', 'feature-gone'), join(skills, 'feature-gone'))
+  symlinkSync(join(cur, 'skills', 'feature-gone'), join(skills, 'feature-gone'), 'junction')
   // Under a name that release used, but repointed by the person to another skill of the kit: theirs.
-  symlinkSync(join(cur, 'skills', 'handoff'), join(skills, 'feature-repointed'))
+  symlinkSync(join(cur, 'skills', 'handoff'), join(skills, 'feature-repointed'), 'junction')
   // The person's links: one into the kit under a name no release ships, one elsewhere.
-  symlinkSync(join(cur, 'skills', 'handoff'), join(skills, 'my-handoff'))
+  symlinkSync(join(cur, 'skills', 'handoff'), join(skills, 'my-handoff'), 'junction')
   mkdirSync(join(W.home, 'elsewhere'), { recursive: true })
-  symlinkSync(join(W.home, 'elsewhere'), join(skills, 'my-link'))
+  symlinkSync(join(W.home, 'elsewhere'), join(skills, 'my-link'), 'junction')
 
   const r = W.run(['--source', source, '--skip-kit-tests'])
   assert.equal(r.status, 0, r.all)
@@ -128,7 +129,7 @@ test('a link an older release made through current to what is no longer shipped 
   assert.ok(lstatOrNull(join(skills, 'my-link')), 'a link outside the kit is the person\'s')
 })
 
-test('a config directory this run was not given keeps its copies', posix, () => {
+test('a config directory this run was not given keeps its copies', () => {
   const W = makeWorld('transition-other-dir')
   const second = join(W.home, '.claude-account-2')
   mkdirSync(second, { recursive: true })
@@ -139,7 +140,7 @@ test('a config directory this run was not given keeps its copies', posix, () => 
   assert.doesNotMatch(r.stdout, /claude-account-2.*no longer shipped/, 'run without the flag: the second directory is not retired')
 })
 
-test('rollback to a release that has a retired hook registers it again as that release did; the next install removes it again', posix, () => {
+test('rollback to a release that has a retired hook registers it again as that release did; the next install removes it again', () => {
   const W = makeWorld('transition-hook-rollback')
   const source = makeSource('transition-hook-rollback')
   assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)
@@ -170,7 +171,7 @@ test('rollback to a release that has a retired hook registers it again as that r
 // stage 6 (orchestration, development, modules, parallel). Installed by its own installer, as on a real machine.
 const OLD_COMMIT = '1cd6a0c'
 
-test('old release (its own installer) → new → install again with other flags and a new account → rollback → install', posix, () => {
+test('old release (its own installer) → new → install again with other flags and a new account → rollback → install', { skip: IS_WINDOWS && 'platform: the installer of that commit cannot install on Windows' }, () => {
   const W = makeWorld('transition-chain')
   const old = makeSource('transition-chain-old', null, { commit: OLD_COMMIT })
   // The new source has a personal layer, the old release had none.
@@ -254,7 +255,39 @@ test('old release (its own installer) → new → install again with other flags
   person('forward', [first, second])
 })
 
-test('rollback writes Codex\'s index with the target release\'s own builder: a procedure only that release ships is listed again', posix, () => {
+test('a release that ships less → one that ships more → rollback → install: the difference is removed and comes back in both directories', () => {
+  const W = makeWorld('transition-less')
+  // Today's kit without one skill and one rule, installed by its own installer.
+  const less = makeSource('transition-less', (dir) => {
+    const installer = join(dir, 'bin', 'agent-collab-kit-install')
+    const before = readFileSync(installer, 'utf8')
+    const after = before.split('\n').filter((line) => !/rel: '(skills\/parallel|rules\/terminology\.md)'/.test(line)).join('\n')
+    assert.equal(before.split('\n').length - after.split('\n').length, 2, 'linkSpecs changed shape; update this test')
+    writeFileSync(installer, after)
+  })
+  const more = makeSource('transition-more')
+  const second = join(W.home, '.claude-account-2')
+  mkdirSync(second, { recursive: true })
+  const dirs = [join(W.home, '.claude'), second]
+  const flags = ['--skip-kit-tests', '--claude-config-dir', second]
+  const shipped = (label, expected) => {
+    for (const dir of dirs) {
+      for (const rel of ['skills/parallel', 'rules/terminology.md']) assert.equal(Boolean(lstatOrNull(join(dir, rel))), expected, `${label} ${dir}: ${rel}`)
+      for (const rel of ['skills/handoff/SKILL.md', 'agents/verifier.md', 'rules/orchestration.md']) assert.ok(existsSync(join(dir, rel)), `${label} ${dir}: ${rel} stays`)
+    }
+  }
+  const run = (label, r) => assert.equal(r.status, 0, `${label}: ${r.all}`)
+  run('less', W.runWith(join(less, 'bin', 'agent-collab-kit-install'), ['--source', less, ...flags]))
+  shipped('less', false)
+  run('more', W.run(['--source', more, ...flags]))
+  shipped('more', true)
+  run('rollback', W.run(['--rollback', '--skip-kit-tests']))
+  shipped('rollback', false)
+  run('forward', W.run(['--source', more, ...flags]))
+  shipped('forward', true)
+})
+
+test('rollback writes Codex\'s index with the target release\'s own builder: a procedure only that release ships is listed again', () => {
   const W = makeWorld('transition-codex-index')
   const source = makeSource('transition-codex-index')
   assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)
@@ -271,10 +304,10 @@ test('rollback writes Codex\'s index with the target release\'s own builder: a p
   assert.doesNotMatch(readFileSync(agents, 'utf8'), /zz-old-procedure/, 'the new release does not list it')
   const back = W.run(['--rollback', '--skip-kit-tests'])
   assert.equal(back.status, 0, back.all)
-  assert.match(readFileSync(agents, 'utf8'), /skills\/zz-old-procedure\/SKILL\.md/, 'after the rollback the old release\'s procedure is listed again')
+  assert.match(readFileSync(agents, 'utf8'), /skills[\\/]zz-old-procedure[\\/]SKILL\.md/, 'after the rollback the old release\'s procedure is listed again')
 })
 
-test('rollback rebuilds Codex\'s index for the release it goes to', posix, () => {
+test('rollback rebuilds Codex\'s index for the release it goes to', () => {
   const W = makeWorld('transition-codex-rollback')
   const source = makeSource('transition-codex-rollback')
   assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)

@@ -117,6 +117,8 @@ test('a word of a Windows command line: a path with a space stays one word, a qu
   assert.equal(lib.cmdWord('a&b'), '"a&b"')
   assert.equal(lib.cmdWord('C:\\my dir\\'), '"C:\\my dir\\\\"', 'the closing quote is not escaped by the path')
   assert.throws(() => lib.cmdWord('a" & del x'), /cannot pass/)
+  assert.throws(() => lib.cmdWord('C:\\%TEMP%\\x'), /cannot pass/, 'cmd.exe expands it inside quotes too')
+  assert.equal(lib.cmdWord('100%'), '"100%"')
 })
 
 test('node for registrations: stable candidate path as-is, else realpath of the PATH node with a warning', () => {
