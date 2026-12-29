@@ -8,11 +8,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { WINDOWS_ENV } from './helpers/hook-env.mjs';
 
 const LAUNCHER = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agent-collab-kit-hook');
 
 function launch(name, stdin, home, extraEnv = {}) {
-  const env = { HOME: home, USERPROFILE: home, PATH: process.env.PATH ?? '', SystemRoot: process.env.SystemRoot ?? '', ...extraEnv };
+  const env = { HOME: home, USERPROFILE: home, PATH: process.env.PATH ?? '', SystemRoot: process.env.SystemRoot ?? '', ...WINDOWS_ENV, ...extraEnv };
   const input = typeof stdin === 'string' ? stdin : JSON.stringify(stdin);
   const proc = spawnSync(process.execPath, [LAUNCHER, name], { input, env, encoding: 'utf8', timeout: 30_000 });
   return { code: proc.status, out: proc.stdout, err: proc.stderr };

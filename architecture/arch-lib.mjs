@@ -95,9 +95,12 @@ export function git(cwd, args, { allowFail = false, input } = {}) {
 // Every command the engine runs for minutes (a check, the reviewer) goes through run-child.mjs, which puts it in
 // a process group of its own and kills the whole group on a timeout, on a signal, and when this process dies.
 // A bare spawnSync would only ever reach the first process: the shell, not what the shell started.
+// On Windows Node ends its own children together with itself: run-child would die with the engine before it could stop
+// what the command had started. Detached, it stays to do that.
+const OUTLIVES_ENGINE = process.platform === 'win32' ? { detached: true, windowsHide: true } : {}
 export function runOwned(argv, { cwd, timeoutS }) {
   const ms = timeoutS * 1000
-  const r = spawnSync(process.execPath, [path.join(HERE, 'run-child.mjs'), String(ms), String(process.pid), '--', ...argv], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: ms + 15000, maxBuffer: 256 * 1024 * 1024 })
+  const r = spawnSync(process.execPath, [path.join(HERE, 'run-child.mjs'), String(ms), String(process.pid), '--', ...argv], { cwd, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'], timeout: ms + 15000, maxBuffer: 256 * 1024 * 1024, ...OUTLIVES_ENGINE })
   const timedOut = r.status === 124 || r.error?.code === 'ETIMEDOUT'
   return { status: r.status, stdout: r.stdout || '', stderr: r.stderr || '', timedOut, error: r.error ? r.error.message : r.status === 125 && /\[run-child\]/.test(r.stderr || '') ? (r.stderr.match(/\[run-child\] (.*)/) || [])[1] : null }
 }
@@ -1213,7 +1216,8 @@ function callReviewer(ctx, id, kind, who, cwd, vars) {
   const logFile = out.replace(/\.json$/, '.log')
   const args = ['exec', '--skip-git-repo-check', '-s', 'read-only', '-C', cwd, '-m', model, '-c', `model_reasoning_effort="${cfg.effort}"`, '-c', 'mcp_servers.collab.enabled=false', '--output-schema', path.join(HERE, 'review.schema.json'), '-o', out, reviewPrompt(kind, vars)]
   const started = Date.now()
-  const r = runOwned([bin, ...args], { cwd, timeoutS: cfg.timeout_s })
+  // A stand-in is a Node script; Windows starts no script by its first line.
+  const r = runOwned([...(/\.c?js$/.test(bin) ? [process.execPath] : []), bin, ...args], { cwd, timeoutS: cfg.timeout_s })
   fs.writeFileSync(logFile, `${r.stdout}${r.stderr}${r.error ? `\n[engine] ${r.error}\n` : ''}`)
   const record = { kind, model, model_ref: ref, reviewer: bin, stand_in: Boolean(process.env.ARCH_REVIEWER_BIN), exit: r.status, ms: Date.now() - started, at: nowIso(), output: out, log: logFile, used_percent_before: used, verdict: 'failed', findings: [], summary: null }
   if (r.status !== 0 || !fs.existsSync(out)) return { ...record, error: r.timedOut ? `reviewer timed out after ${cfg.timeout_s} s` : r.error || `reviewer exited ${r.status}` }

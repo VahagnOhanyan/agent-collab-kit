@@ -176,6 +176,8 @@ export function renderSpec(ctx, data) {
   return lines.join('\n').replace(/\n{3,}/g, '\n\n').trimEnd() + '\n'
 }
 
+const slashed = (p) => p.split(path.sep).join('/')
+
 // Validates the specifications (one, or all) and writes the readable .md beside each valid json.
 export function specCheck(ctx, feature) {
   const specs = readSpecs(ctx).filter((s) => !feature || s.feature === feature)
@@ -186,7 +188,7 @@ export function specCheck(ctx, feature) {
     const md = s.file.replace(/\.json$/, '.md')
     const rendered = renderSpec(ctx, s.data)
     if (!fs.existsSync(md) || fs.readFileSync(md, 'utf8') !== rendered) fs.writeFileSync(md, rendered)
-    return { feature: s.feature, rules: s.data.rules.length, usecases: s.data.usecases.length, md: path.relative(ctx.root, md) }
+    return { feature: s.feature, rules: s.data.rules.length, usecases: s.data.usecases.length, md: slashed(path.relative(ctx.root, md)) }
   })
 }
 
@@ -329,12 +331,12 @@ export function archiveSources(ctx, { owner = false } = {}) {
       const hash = ctx.state.sources[row.path].verdict_hash
       // Looked at again at the moment of the move: the list the owner approved was made a moment ago.
       if (sha256(fs.readFileSync(from)) !== hash) fail(`${row.path} changed while the archive was being made`, 65)
-      if (fs.existsSync(to)) fail(`${path.relative(ctx.root, to)} already exists`, 65)
+      if (fs.existsSync(to)) fail(`${slashed(path.relative(ctx.root, to))} already exists`, 65)
       // Whether git knew the file matters for undoing by hand: an untracked one exists nowhere else.
       const tracked = git(ctx.root, ['ls-files', '--error-unmatch', '--', row.path], { allowFail: true }).code === 0
       fs.mkdirSync(path.dirname(to), { recursive: true })
       fs.renameSync(from, to)
-      moved.push({ ...row, to: path.relative(ctx.root, to), hash, tracked })
+      moved.push({ ...row, to: slashed(path.relative(ctx.root, to)), hash, tracked })
     }
     if (moved.length) fs.writeFileSync(path.join(dir, `MANIFEST-${new Date().toISOString().replace(/[:.]/g, '-')}.json`), JSON.stringify({ at: new Date().toISOString(), moved }, null, 2) + '\n')
   } catch (error) {

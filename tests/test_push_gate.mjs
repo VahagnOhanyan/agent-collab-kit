@@ -8,11 +8,12 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { WINDOWS_ENV } from './helpers/hook-env.mjs';
 
 const LAUNCHER = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agent-collab-kit-hook');
 
 function run(stdin, home = join(tmpdir(), 'agent-collab-kit-no-such-home'), extraEnv = {}) {
-  const env = { HOME: home, USERPROFILE: home, PATH: process.env.PATH ?? '', SystemRoot: process.env.SystemRoot ?? '', ...extraEnv };
+  const env = { HOME: home, USERPROFILE: home, PATH: process.env.PATH ?? '', SystemRoot: process.env.SystemRoot ?? '', ...WINDOWS_ENV, ...extraEnv };
   const input = typeof stdin === 'string' ? stdin : JSON.stringify(stdin);
   const proc = spawnSync(process.execPath, [LAUNCHER, 'push-gate'], { input, env, encoding: 'utf8', timeout: 30_000 });
   return { code: proc.status, err: proc.stderr };
@@ -116,7 +117,7 @@ scenario('обходы блокируются до запуска гейта', {
     `${P} --delete origin main`,
     `${P} -d origin main`,
     `${P} origin :main`,
-    `git -C /tmp push ${FORCE}`,
+    `git -C "${dirname(w.root).replaceAll('\\', '/')}" push ${FORCE}`,
     `git p""ush ${FORCE}`,
     `${P} --de origin main`,
   ];

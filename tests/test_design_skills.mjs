@@ -91,9 +91,15 @@ test('a git source is fetched by its pinned commit, not by branch head', async (
   write(path.join(repo, 'skills/x/SKILL.md'), '# changed later\n')
   git('commit', '-qam', 'two')
   const s = skill('x', { source: { kind: 'git', repo, commit, path: 'skills/x' } })
-  s.digest = vs.syncSkill(s, { record: true }).digest
-  const r = vs.syncSkill(s)
-  assert.match(fs.readFileSync(path.join(r.dir, 'SKILL.md'), 'utf8'), /^---\nname: skills\/x/, 'content of the pinned commit, not of HEAD')
+  // A machine whose git writes CRLF (the Git for Windows default) still gets the audited bytes.
+  Object.assign(process.env, { GIT_CONFIG_COUNT: '1', GIT_CONFIG_KEY_0: 'core.autocrlf', GIT_CONFIG_VALUE_0: 'true' })
+  try {
+    s.digest = vs.syncSkill(s, { record: true }).digest
+    const r = vs.syncSkill(s)
+    assert.match(fs.readFileSync(path.join(r.dir, 'SKILL.md'), 'utf8'), /^---\nname: skills\/x/, 'content of the pinned commit, not of HEAD')
+  } finally {
+    for (const name of ['GIT_CONFIG_COUNT', 'GIT_CONFIG_KEY_0', 'GIT_CONFIG_VALUE_0']) delete process.env[name]
+  }
 })
 
 // ---------- selection ----------
@@ -309,6 +315,7 @@ test('travel design intelligence is in the kit registry for every vendor and is 
 
 // ---------- skills shipped inside Xcode (`xcrun agent skills export`) ----------
 
+const noXcode = process.platform === 'win32' ? 'platform: Xcode exists only on macOS, and its stand-in is a shell script' : false
 // A stand-in for xcrun: `xcodebuild -version` prints FAKE_XCODE_BUILD, `agent skills export --output-dir D`
 // copies FAKE_XCODE_SKILLS/* into D; every call appends its DEVELOPER_DIR to FAKE_XCODE_LOG.
 function fakeXcrun(root, build, skills) {
@@ -327,7 +334,7 @@ exit 64
   return bin
 }
 const xcodeSkill = (over = {}) => skill('app-resizability', { source: { kind: 'xcode', xcode: 'beta', build: '27A9269', path: 'app-resizability' }, license: { spdx: 'LicenseRef-Apple-Xcode', file: null, notice: 'Published by Apple inside Xcode' }, ...over })
-test('an Xcode source is exported from the named Xcode, pinned by its build and digest, and says where it came from', async () => {
+test('an Xcode source is exported from the named Xcode, pinned by its build and digest, and says where it came from', { skip: noXcode }, async () => {
   const root = tmp()
   const vs = await lib(path.join(root, 'cache'))
   const shipped = path.join(root, 'shipped')
@@ -348,7 +355,7 @@ test('an Xcode source is exported from the named Xcode, pinned by its build and 
   assert.doesNotMatch(log, /--replace-existing/, 'the export never overwrites a directory')
 })
 
-test('another Xcode build is stale and an Xcode without the skill is unavailable; the audited cache stays', async () => {
+test('another Xcode build is stale and an Xcode without the skill is unavailable; the audited cache stays', { skip: noXcode }, async () => {
   const root = tmp()
   const vs = await lib(path.join(root, 'cache'))
   const shipped = path.join(root, 'shipped')
@@ -368,7 +375,7 @@ test('another Xcode build is stale and an Xcode without the skill is unavailable
   assert.match(vs.registryProblems(registry([{ ...xcodeSkill({ source: { kind: 'xcode', xcode: 'beta', path: 'app-resizability' } }), digest: 'x' }])).join(';'), /names xcode main\|beta and the build/)
 })
 
-test('an Xcode export that orders frontmatter keys differently on each run keeps the same digest', async () => {
+test('an Xcode export that orders frontmatter keys differently on each run keeps the same digest', { skip: noXcode }, async () => {
   const root = tmp()
   const vs = await lib(path.join(root, 'cache'))
   const a = path.join(root, 'run-a')
@@ -384,7 +391,7 @@ test('an Xcode export that orders frontmatter keys differently on each run keeps
   assert.match(fs.readFileSync(path.join(r.dir, 'NOTICE.design-skills'), 'utf8'), /frontmatter keys sorted/)
 })
 
-test('an Xcode cache is stale for status and install once that Xcode changes build; --record names the real build; main ignores an inherited beta DEVELOPER_DIR', async () => {
+test('an Xcode cache is stale for status and install once that Xcode changes build; --record names the real build; main ignores an inherited beta DEVELOPER_DIR', { skip: noXcode }, async () => {
   const root = tmp()
   const vs = await lib(path.join(root, 'cache'))
   const shipped = path.join(root, 'shipped')

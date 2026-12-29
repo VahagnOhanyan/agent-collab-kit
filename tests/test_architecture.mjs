@@ -26,8 +26,7 @@ const sh = (cwd, cmd, ...args) => {
 }
 
 // The stand-in reviewer: takes the next answer from a queue file and writes it where `-o` says.
-const STAND_IN = `#!/usr/bin/env node
-const fs = require('fs')
+const STAND_IN = `const fs = require('fs')
 const q = process.env.FAKE_QUEUE
 const lines = fs.readFileSync(q, 'utf8').split('\\n').filter(Boolean)
 const answer = lines.shift() || 'approved'
@@ -69,8 +68,8 @@ function repo({ config = {}, files = {} } = {}) {
   sh(dir, 'git', 'add', '-A')
   sh(dir, 'git', 'commit', '-q', '-m', 'init')
   const aux = fs.mkdtempSync(path.join(os.tmpdir(), 'arch-aux-'))
-  const bin = path.join(aux, 'reviewer')
-  fs.writeFileSync(bin, STAND_IN, { mode: 0o755 })
+  const bin = path.join(aux, 'reviewer.cjs')
+  fs.writeFileSync(bin, STAND_IN)
   fs.writeFileSync(path.join(aux, 'queue'), '')
   fs.mkdirSync(path.join(aux, 'sessions'))
   const cfg = path.join(aux, 'architecture.json')
@@ -694,11 +693,22 @@ const until = async (fn, ms = 8000) => {
   return fn()
 }
 
+// A command with a child of its own: the child is what a bare kill of the command would leave running. Node, not a
+// shell: Git Bash on Windows numbers processes its own way. Detached there, because Node on Windows takes its other
+// children down with itself and a bare kill would look sufficient.
+function treeCommand(aux, pidFile) {
+  const script = path.join(aux, 'tree.cjs')
+  fs.writeFileSync(script, `const c = require('child_process').spawn(process.execPath, ['-e', 'setTimeout(() => {}, 60000)'], { stdio: 'inherit', detached: process.platform === 'win32', windowsHide: true })
+require('fs').writeFileSync(process.argv[2], String(c.pid))
+setTimeout(() => {}, 60000)
+`)
+  return [process.execPath, script, pidFile]
+}
+
 test('a check that times out takes its whole process tree with it', () => {
   const aux = fs.mkdtempSync(path.join(os.tmpdir(), 'arch-tree-'))
   const pidFile = path.join(aux, 'grandchild.pid')
-  // The shell is what the engine starts; the sleep is what a bare kill of the shell would leave running.
-  const r = repo({ config: { checks: { unit: { argv: ['sh', '-c', `sleep 60 & echo $! > ${pidFile}; wait`], timeout_s: 1 } } } })
+  const r = repo({ config: { checks: { unit: { argv: treeCommand(aux, pidFile), timeout_s: 1 } } } })
   running(r, [task('a', { level: 'L1' })])
   r.ok('plan', 'a', '--file', r.put('p.md', PLAN))
   commit(r.ok('start', 'a').worktree, 'src/a.js', 'export const a = 10\n')
@@ -717,12 +727,14 @@ test('a command does not outlive the engine that started it', async () => {
   // A stand-in for the engine: it starts the command through run-child and is then killed outright.
   const engine = spawnSync(process.execPath, ['-e', `
     const { spawn } = require('child_process')
-    const c = spawn(process.execPath, [${JSON.stringify(runner)}, '60000', String(process.pid), '--', 'sh', '-c', 'sleep 60 & echo $! > ${pidFile}; wait'], { stdio: 'ignore' })
+    const c = spawn(process.execPath, [${JSON.stringify(runner)}, '60000', String(process.pid), '--', ...${JSON.stringify(treeCommand(aux, pidFile))}], { stdio: 'ignore', detached: process.platform === 'win32', windowsHide: true })
     const fs = require('fs')
     c.on('exit', () => process.exit(3)) // the command must still be running when the engine is killed
     const t = setInterval(() => { if (fs.existsSync(${JSON.stringify(pidFile)}) && fs.readFileSync(${JSON.stringify(pidFile)}, 'utf8').trim()) { clearInterval(t); process.kill(process.pid, 'SIGKILL') } }, 50)
   `], { encoding: 'utf8', timeout: 20000 })
-  assert.equal(engine.signal, 'SIGKILL')
+  // Windows reports a killed process by its exit code, not by a signal.
+  if (process.platform === 'win32') assert.equal(engine.status, 1, engine.stderr)
+  else assert.equal(engine.signal, 'SIGKILL')
   // An engine that was already gone when the command was to start: nothing is run at all.
   const late = spawnSync(process.execPath, [runner, '60000', '1', '--', 'sh', '-c', `echo ran > ${path.join(aux, 'ran')}`], { encoding: 'utf8' })
   assert.equal(late.status, 125)

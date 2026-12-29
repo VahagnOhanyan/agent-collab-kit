@@ -6,9 +6,10 @@ import assert from 'node:assert/strict';
 import { spawnSync } from 'node:child_process';
 import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from 'node:fs';
 import { tmpdir } from 'node:os';
-import { dirname, join } from 'node:path';
+import { dirname, join, resolve } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { WINDOWS_ENV } from './helpers/hook-env.mjs';
 import { dangerousGitCalls } from '../hooks/stash-guard.mjs';
 
 const LAUNCHER = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agent-collab-kit-hook');
@@ -24,7 +25,7 @@ const git = (cwd, ...args) => {
 };
 
 function runHook(stdin, { home, cwd }) {
-  const env = { HOME: home, USERPROFILE: home, PATH: process.env.PATH ?? '', SystemRoot: process.env.SystemRoot ?? '' };
+  const env = { HOME: home, USERPROFILE: home, PATH: process.env.PATH ?? '', SystemRoot: process.env.SystemRoot ?? '', ...WINDOWS_ENV };
   const proc = spawnSync(process.execPath, [LAUNCHER, 'stash-guard'], { input: typeof stdin === 'string' ? stdin : JSON.stringify(stdin), env, cwd, encoding: 'utf8', timeout: 25_000 });
   return { code: proc.status, err: proc.stderr ?? '' };
 }
@@ -81,7 +82,8 @@ const withWorld = (name, body) =>
 // ── разбор команды ─────────────────────────────────────────────────────────
 
 const HOME = '/home/u';
-const CWD = '/w/copy';
+// Не однобуквенный корень: `/w/…` в Git Bash — это диск W.
+const CWD = '/work/copy';
 const blocked = (command) => dangerousGitCalls(command, CWD, HOME);
 
 test('разбор: опасные формы git находятся', () => {
@@ -190,12 +192,12 @@ test('разбор: checkout, который перезаписывает фай
     assert.ok(blocked(command).length > 0, `должно находиться: ${command}`);
   }
   // одно слово — ветка или путь: перезапись, только если такой путь есть в каталоге вызова
-  const onDisk = { pathExists: (p) => p === '/w/copy/a.txt' || p === '/w/copy/src' };
+  const onDisk = { pathExists: (p) => p === resolve('/work/copy/a.txt') || p === resolve('/work/copy/src') };
   assert.ok(dangerousGitCalls('git checkout a.txt', CWD, HOME, onDisk).length > 0);
   assert.ok(dangerousGitCalls('git checkout src', CWD, HOME, onDisk).length > 0);
-  assert.ok(dangerousGitCalls('cd /w/copy/src && git checkout ../a.txt', CWD, HOME, onDisk).length > 0);
+  assert.ok(dangerousGitCalls('cd /work/copy/src && git checkout ../a.txt', CWD, HOME, onDisk).length > 0);
   assert.deepEqual(dangerousGitCalls('git checkout main', CWD, HOME, onDisk), []);
-  assert.deepEqual(dangerousGitCalls('git checkout a.txt', '/w/other', HOME, onDisk), [], 'путь считается от каталога вызова');
+  assert.deepEqual(dangerousGitCalls('git checkout a.txt', '/work/other', HOME, onDisk), [], 'путь считается от каталога вызова');
   for (const command of ['git checkout main', 'git checkout -b feature', 'git checkout -b feature origin/main', 'git checkout -B feature origin/main', 'git checkout --orphan clean', 'git checkout --detach HEAD~1', 'git switch main', 'git switch -c new', 'git switch -c new origin/main', 'git switch --detach HEAD']) {
     assert.deepEqual(blocked(command), [], `не должно находиться: ${command}`);
   }
@@ -295,8 +297,8 @@ test('разбор: --pathspec-from-file, bash -ce и алиас через --co
 
 test('разбор: несколько -C подряд — каждый от предыдущего', () => {
   assert.equal(blocked('git -C hooks -C .. reset --hard')[0].dir, CWD);
-  assert.equal(blocked('git -C /abs -C rel stash')[0].dir, '/abs/rel');
-  assert.equal(blocked('git -C rel -C /abs stash')[0].dir, '/abs');
+  assert.equal(blocked('git -C /abs -C rel stash')[0].dir, resolve('/abs/rel'));
+  assert.equal(blocked('git -C rel -C /abs stash')[0].dir, resolve('/abs'));
 });
 
 test('разбор: опасная подкоманда, которой аргументы даёт оболочка, — находится; чтение и создание ветки — нет', () => {
@@ -326,7 +328,7 @@ test('разбор: опасная подкоманда, которой аргу
 });
 
 test('разбор: стартовая ревизия новой ветки — не путь, даже если такой каталог есть', () => {
-  const onDisk = { pathExists: (p) => p === '/w/copy/main' };
+  const onDisk = { pathExists: (p) => p === resolve('/work/copy/main') };
   for (const command of ['git checkout -b feature main', 'git checkout -B feature main', 'git checkout -bfeature main', 'git checkout --orphan clean main', 'git checkout --detach main']) {
     assert.deepEqual(dangerousGitCalls(command, CWD, HOME, onDisk), [], `не должно находиться: ${command}`);
   }
@@ -334,12 +336,37 @@ test('разбор: стартовая ревизия новой ветки — 
   assert.ok(dangerousGitCalls('git checkout main', CWD, HOME, onDisk).length > 0);
 });
 
+test('Git Bash на Windows: /c/… — это диск C, на других системах путь не меняется', async () => {
+  const { fromGitBash } = await import('../hooks/lib/paths.mjs');
+  assert.equal(fromGitBash('/c/work/copy', 'win32'), 'C:/work/copy');
+  assert.equal(fromGitBash('/d', 'win32'), 'D:/');
+  assert.equal(fromGitBash('/work/copy', 'win32'), '/work/copy');
+  assert.equal(fromGitBash('/c/work/copy', 'darwin'), '/c/work/copy');
+});
+
+test('окружение хука на Windows: git и его bash находятся раньше System32, а collab получает переменные, по которым ищет git', async () => {
+  const { cleanEnv, windowsGitCandidates } = await import('../hooks/lib/paths.mjs');
+  const before = process.env.ProgramFiles;
+  process.env.ProgramFiles = 'C:\\Program Files';
+  try {
+    const env = cleanEnv('C:\\Users\\u', 'win32');
+    assert.equal(env.ProgramFiles, 'C:\\Program Files');
+    const parts = env.PATH.split(';');
+    const git = parts.indexOf('C:\\Program Files\\Git\\bin');
+    assert.ok(git > 0 && git < parts.findIndex((p) => /System32$/i.test(p)), env.PATH);
+  } finally {
+    if (before === undefined) delete process.env.ProgramFiles;
+    else process.env.ProgramFiles = before;
+  }
+  assert.ok(windowsGitCandidates({ LOCALAPPDATA: 'C:\\L' }).includes('C:\\L\\Programs\\Git\\cmd\\git.exe'));
+});
+
 test('разбор: каталог вызова учитывает cd и git -C', () => {
-  assert.equal(dangerousGitCalls('git stash', '/w/copy', HOME)[0].dir, '/w/copy');
-  assert.equal(dangerousGitCalls('cd ../other && git stash', '/w/copy', HOME)[0].dir, '/w/other');
-  assert.equal(dangerousGitCalls('git -C /abs/dir stash pop', '/w/copy', HOME)[0].dir, '/abs/dir');
-  assert.equal(dangerousGitCalls('git -C rel stash pop', '/w/copy', HOME)[0].dir, '/w/copy/rel');
-  assert.equal(dangerousGitCalls('cd ~/x && git reset --hard', '/w/copy', HOME)[0].dir, '/home/u/x');
+  assert.equal(dangerousGitCalls('git stash', '/work/copy', HOME)[0].dir, resolve('/work/copy'));
+  assert.equal(dangerousGitCalls('cd ../other && git stash', '/work/copy', HOME)[0].dir, resolve('/work/other'));
+  assert.equal(dangerousGitCalls('git -C /abs/dir stash pop', '/work/copy', HOME)[0].dir, resolve('/abs/dir'));
+  assert.equal(dangerousGitCalls('git -C rel stash pop', '/work/copy', HOME)[0].dir, resolve('/work/copy/rel'));
+  assert.equal(dangerousGitCalls('cd ~/x && git reset --hard', '/work/copy', HOME)[0].dir, resolve('/home/u/x'));
 });
 
 test('разбор: команда с незакрытой кавычкой и опасным словом считается вызовом в текущем каталоге', () => {

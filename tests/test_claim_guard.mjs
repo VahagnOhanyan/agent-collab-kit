@@ -9,6 +9,7 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { WINDOWS_ENV } from './helpers/hook-env.mjs';
 
 const LAUNCHER = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agent-collab-kit-hook');
 const WINDOWS = process.platform === 'win32';
@@ -24,7 +25,7 @@ const git = (cwd, ...args) => {
 
 function runHook(stdin, { home, cwd }) {
   const input = typeof stdin === 'string' ? stdin : JSON.stringify(stdin);
-  const env = { HOME: home, USERPROFILE: home, PATH: process.env.PATH ?? '', SystemRoot: process.env.SystemRoot ?? '' };
+  const env = { HOME: home, USERPROFILE: home, PATH: process.env.PATH ?? '', SystemRoot: process.env.SystemRoot ?? '', ...WINDOWS_ENV };
   const proc = spawnSync(process.execPath, [LAUNCHER, 'claim-guard'], { input, env, cwd, encoding: 'utf8', timeout: 25_000 });
   return { code: proc.status, err: proc.stderr ?? '' };
 }

@@ -34,7 +34,7 @@ import {
 } from 'node:fs'
 import { createRequire } from 'node:module'
 import { homedir, tmpdir } from 'node:os'
-import { delimiter, dirname, join } from 'node:path'
+import { basename, delimiter, dirname, join } from 'node:path'
 import { fileURLToPath } from 'node:url'
 
 const IS_WINDOWS = process.platform === 'win32'
@@ -344,7 +344,7 @@ export function setup() {
     // kit-test assertions that have nothing to do with the test being run
     // (found 2026-09-16 writing the project-registry copy test below).
     const skip = new Set(['.git', 'node_modules', '.collab', 'projects', '.DS_Store', '__pycache__'])
-    cpSync(KIT, TEMPLATE, { recursive: true, verbatimSymlinks: true, filter: (src) => !skip.has(src.split('/').pop()) })
+    cpSync(KIT, TEMPLATE, { recursive: true, verbatimSymlinks: true, filter: (src) => !skip.has(basename(src)) })
     // ~/agent-collab-kit/agents may still be empty while Ф4 is in progress.
     mkdirSync(join(TEMPLATE, 'agents'), { recursive: true })
     for (const agent of ['implementer', 'verifier']) {

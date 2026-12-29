@@ -23,7 +23,7 @@
 // выяснить (git не ответил) — тоже блок, иначе сбой git снимал бы границу.
 import { readFileSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { CapTimeout, cleanEnv, killActiveChildren, realpathLoose, runCapped } from './lib/paths.mjs';
+import { CapTimeout, cleanEnv, killActiveChildren, realpathLoose, runCapped, windowsGitCandidates } from './lib/paths.mjs';
 
 export const failClosed = true;
 
@@ -78,9 +78,7 @@ function gitCandidates(env) {
       '/Applications/Xcode.app/Contents/Developer/usr/bin/git',
     ];
   }
-  return [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs')]
-    .filter(Boolean)
-    .flatMap((base) => [path.join(base, 'Git', 'cmd', 'git.exe'), path.join(base, 'Git', 'bin', 'git.exe')]);
+  return windowsGitCandidates(env);
 }
 
 export function existingParent(p) {

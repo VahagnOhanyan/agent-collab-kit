@@ -24,7 +24,7 @@
 import { lstatSync } from 'node:fs';
 import path from 'node:path';
 import { Blocked, existingParent, gitRoots, readJsonOrNull, safeRealpath } from './claim-guard.mjs';
-import { killActiveChildren, realpathLoose, shellCommand } from './lib/paths.mjs';
+import { fromGitBash, killActiveChildren, realpathLoose, shellCommand } from './lib/paths.mjs';
 import { parseCommand } from './lib/shellparse.mjs';
 
 export const failClosed = true;
@@ -217,7 +217,7 @@ function scan(command, cwd, home, pathExists, depth) {
   if (!parsed) return mentions(command, /\bgit\b/) ? [{ dir: cwd, reason: REASONS.unparsed }] : [];
   const found = [];
   const resolveDir = (base, p) => {
-    const expanded = p === '~' || p.startsWith('~/') ? `${home}${p.slice(1)}` : p;
+    const expanded = p === '~' || p.startsWith('~/') ? `${home}${p.slice(1)}` : fromGitBash(p);
     return path.resolve(base, expanded);
   };
   let dir = cwd;

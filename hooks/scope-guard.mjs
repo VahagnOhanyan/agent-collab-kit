@@ -35,7 +35,7 @@ import { existsSync, lstatSync, readFileSync, statSync, accessSync, constants } 
 import { tmpdir, userInfo } from 'node:os';
 import path from 'node:path';
 import {
-  CapTimeout, IS_WINDOWS, cleanEnv, killActiveChildren, realpathLoose, runCapped,
+  CapTimeout, IS_WINDOWS, cleanEnv, killActiveChildren, realpathLoose, runCapped, windowsGitCandidates
 } from './lib/paths.mjs';
 
 export const failClosed = true;
@@ -128,9 +128,7 @@ function parsePatterns(value, key, scopesPath) {
 
 function gitCandidates(env) {
   if (!IS_WINDOWS) return ['/usr/bin/git', '/opt/homebrew/bin/git'];
-  return [env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA && path.join(env.LOCALAPPDATA, 'Programs')]
-    .filter(Boolean)
-    .flatMap((base) => [path.join(base, 'Git', 'cmd', 'git.exe'), path.join(base, 'Git', 'bin', 'git.exe')]);
+  return windowsGitCandidates(env);
 }
 
 function isExecutableFile(file) {

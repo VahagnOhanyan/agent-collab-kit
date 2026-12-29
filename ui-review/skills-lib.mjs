@@ -263,7 +263,8 @@ export function syncSkill(skill, { record = false, gitBin = 'git', xcrunBin = pr
   }
   else {
     tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'vd-skill-src-'))
-    const run = (args) => spawnSync(gitBin, args, { cwd: tmp, encoding: 'utf8', timeout: 180000 })
+    // The files are compared with the audited digest byte for byte: no CRLF from the machine's git settings.
+    const run = (args) => spawnSync(gitBin, ['-c', 'core.autocrlf=false', '-c', 'core.eol=lf', ...args], { cwd: tmp, encoding: 'utf8', timeout: 180000 })
     let r = run(['init', '-q'])
     if (r.status === 0) r = run(['fetch', '-q', '--depth', '1', skill.source.repo, skill.source.commit])
     if (r.status === 0) r = run(['checkout', '-q', 'FETCH_HEAD'])

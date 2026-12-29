@@ -10,7 +10,7 @@ import {
 import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
-import { fileURLToPath } from 'node:url';
+import { fileURLToPath, pathToFileURL } from 'node:url';
 
 const ROOT = join(dirname(fileURLToPath(import.meta.url)), '..');
 const LAUNCHER = join(ROOT, 'bin', 'agent-collab-kit-hook');
@@ -590,7 +590,7 @@ test('незакрытый stdin — блок раньше таймаута хо
 });
 
 async function callMain(context) {
-  const { main } = await import(HOOK);
+  const { main } = await import(pathToFileURL(HOOK).href);
   const out = [];
   const code = await main({ stdinBuffer: Buffer.from(JSON.stringify(bash('git status'))), env: ENV, cwd: DEFAULT_CWD, stderr: (t) => out.push(t), ...context });
   return { code, err: out.join('') };

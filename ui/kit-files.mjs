@@ -60,7 +60,7 @@ export function readKitFiles(kitRoot, { home = homedir(), project = null } = {})
   })
   const rules = filesAt(join(kitRoot, 'rules'), (entry) => entry.isFile() && entry.name.endsWith('.md')).map((entry) => ({
     name: basename(entry.name, '.md'),
-    path: relative(kitRoot, join(kitRoot, 'rules', entry.name))
+    path: `rules/${entry.name}`
   }))
   return { skills, agents, rules, mcp: [...mcpRows(readMcpServers(home)), ...projectMcpRows(home, project)] }
 }

@@ -13,15 +13,18 @@ import { tmpdir } from 'node:os';
 import { dirname, join } from 'node:path';
 import test from 'node:test';
 import { fileURLToPath } from 'node:url';
+import { WINDOWS_ENV } from './helpers/hook-env.mjs';
 
 const LAUNCHER = join(dirname(fileURLToPath(import.meta.url)), '..', 'bin', 'agent-collab-kit-hook');
 const WINDOWS = process.platform === 'win32';
 const GIT = ['/usr/bin/git', '/opt/homebrew/bin/git'].find((g) => !WINDOWS && spawnSync(g, ['--version']).status === 0) ?? (WINDOWS ? 'git' : null);
+// На Linux каталог временных файлов — сам /tmp, где у хука исключение: миры тестов там кладутся в /var/tmp.
+const WORLDS = process.platform === 'linux' ? '/var/tmp' : tmpdir();
 const skipNoSymlink = WINDOWS ? 'symlink на Windows требует прав' : false;
 const skipNoGit = GIT ? false : 'git не найден';
 
 function envFor(home, agent) {
-  const env = { HOME: home, USERPROFILE: home, PATH: process.env.PATH ?? '', SystemRoot: process.env.SystemRoot ?? '' };
+  const env = { HOME: home, USERPROFILE: home, PATH: process.env.PATH ?? '', SystemRoot: process.env.SystemRoot ?? '', ...WINDOWS_ENV };
   if (agent) env.KIT_AGENT = agent;
   return env;
 }
@@ -35,7 +38,7 @@ function runHook(stdin, { home, agent = 'implementer', cwd, extraEnv = {}, timeo
 }
 
 function world() {
-  const base = realpathSync.native(mkdtempSync(join(tmpdir(), 'scope-guard-')));
+  const base = realpathSync.native(mkdtempSync(join(WORLDS, 'scope-guard-')));
   const dirs = { home: join(base, 'home'), code: join(base, 'code'), registry: join(base, 'registry') };
   for (const d of Object.values(dirs)) mkdirSync(d);
   mkdirSync(join(dirs.registry, 'demo'));
@@ -317,7 +320,8 @@ withApp('каталог как цель — блок', (w) => {
 scenario('/tmp вне git — проходит без collab', (w) => {
   const d = w.tmpDir();
   for (const target of [join(d, 'notes.txt'), join(d, 'deeper', 'not-yet', 'file.txt')]) {
-    const r = w.run({ tool_name: 'Write', tool_input: { file_path: target }, cwd: w.code });
+    const extraEnv = WINDOWS ? { TEMP: process.env.TEMP } : {};
+    const r = w.run({ tool_name: 'Write', tool_input: { file_path: target }, cwd: w.code }, { extraEnv });
     assert.equal(r.code, 0, `${target}: ${r.err}`);
   }
 });

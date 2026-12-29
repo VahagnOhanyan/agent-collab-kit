@@ -102,7 +102,7 @@ test('red check: the refusal names the failing tests even when they are far from
     'for (let i = 3; i < 3000; i++) console.log("ok " + i + " - fine");',
     'console.log("✘ paths in agent instructions");',
     'console.log("# fail 2");',
-    'process.exit(1)'
+    'process.exitCode = 1' // not exit(): it drops what the pipe has not taken yet
   ].join('')]
   const error = refuses(() => integrateWorktree(w.args({ commands: [noisy] })), CODES.GUARD_FAILED)
   assert.match(error.details.failures, /not ok 2 - the negative control detects a missing invalidation/)

@@ -46,13 +46,28 @@ export function relativeSlashed(root, p) {
   return path.relative(root, p).split(path.sep).join('/');
 }
 
+// Где ставится Git for Windows: для всех (Program Files) или для одного пользователя (%LOCALAPPDATA%\Programs).
+const WINDOWS_GIT_ENV = ['ProgramW6432', 'ProgramFiles', 'ProgramFiles(x86)', 'LOCALAPPDATA'];
+const windowsGitRoots = (env) =>
+  [...new Set([env.ProgramW6432, env.ProgramFiles, env['ProgramFiles(x86)'], env.LOCALAPPDATA && path.win32.join(env.LOCALAPPDATA, 'Programs')].filter(Boolean))]
+    .map((base) => path.win32.join(base, 'Git'));
+export const windowsGitCandidates = (env) => windowsGitRoots(env).flatMap((root) => [path.win32.join(root, 'cmd', 'git.exe'), path.win32.join(root, 'bin', 'git.exe')]);
+
+// Каталог из команды Git Bash: `/c/work` там — диск C, а для Node это каталог `c` в корне текущего диска.
+export function fromGitBash(p, platform = process.platform) {
+  return platform === 'win32' ? p.replace(/^\/([A-Za-z])(?=\/|$)/, (_, drive) => `${drive.toUpperCase()}:`).replace(/^([A-Z]:)$/, '$1/') : p;
+}
+
 // Окружение для дочерних процессов хука: без чужого PATH, но с тем же Node, что запустил хук.
 export function cleanEnv(home, platform = process.platform) {
   const nodeDir = path.dirname(process.execPath);
   if (platform === 'win32') {
     const root = process.env.SystemRoot || 'C:\\Windows';
     return {
-      PATH: [nodeDir, path.join(root, 'System32'), root].join(';'),
+      // Git\bin — раньше System32: там же лежит `bash`, а bash.exe в System32 — это WSL. Сами переменные нужны
+      // `collab`: по ним он ищет git.
+      ...Object.fromEntries(WINDOWS_GIT_ENV.filter((name) => process.env[name]).map((name) => [name, process.env[name]])),
+      PATH: [nodeDir, ...windowsGitRoots(process.env).map((git) => path.win32.join(git, 'bin')), path.join(root, 'System32'), root].join(';'),
       HOME: home,
       USERPROFILE: home,
       SystemRoot: root,

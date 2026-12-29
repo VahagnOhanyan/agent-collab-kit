@@ -9,7 +9,7 @@
 // its own process group, and the group is killed as one on a timeout, when this process is told to stop, and when
 // the engine that started it is gone. Exit code: the command's own; 124 on a timeout; 125 if it could not start.
 
-import { spawn } from 'node:child_process'
+import { spawn, spawnSync } from 'node:child_process'
 
 const sep = process.argv.indexOf('--')
 const timeoutMs = Number(process.argv[2])
@@ -30,8 +30,10 @@ const child = spawn(argv[0], argv.slice(1), { stdio: 'inherit', detached: !windo
 
 function killGroup() {
   try {
-    if (windows) child.kill('SIGKILL')
-    else process.kill(-child.pid, 'SIGKILL')
+    // Windows has no process groups: taskkill walks the tree, which it can only do while its root is alive.
+    if (windows) {
+      if (child.exitCode === null) spawnSync('taskkill', ['/pid', String(child.pid), '/T', '/F'], { windowsHide: true, timeout: 5000 })
+    } else process.kill(-child.pid, 'SIGKILL')
   } catch (error) {
     if (error.code !== 'ESRCH') {
       try {
@@ -48,8 +50,18 @@ function stop(code, why) {
 
 const timer = setTimeout(() => stop(124, `timed out after ${Math.round(timeoutMs / 1000)} s — the whole process group was killed`), timeoutMs)
 // An orphan is re-parented, so a changed parent means the engine died (a SIGKILL gives it no chance to say so).
+// Windows does not re-parent: ppid stays the dead engine's, so there the engine itself is looked for.
+const engineGone = () => {
+  if (!windows) return process.ppid !== parent
+  try {
+    process.kill(parent, 0)
+    return false
+  } catch (error) {
+    return error.code !== 'EPERM'
+  }
+}
 const watch = setInterval(() => {
-  if (process.ppid !== parent) stop(125, 'the engine that started this command is gone — the whole process group was killed')
+  if (engineGone()) stop(125, 'the engine that started this command is gone — the whole process group was killed')
 }, 200)
 for (const signal of ['SIGTERM', 'SIGINT', 'SIGHUP']) process.on(signal, () => stop(125, `${signal} — the whole process group was killed`))
 
@@ -62,7 +74,8 @@ child.on('error', (error) => {
 child.on('exit', (code, signal) => {
   clearTimeout(timer)
   clearInterval(watch)
-  // The command is done; anything it left running in its group is not allowed to outlive it either.
+  // The command is done; anything it left running in its group is not allowed to outlive it either (not on Windows:
+  // the tree cannot be walked from a root that has exited).
   killGroup()
   process.exit(signal ? 125 : code ?? 125)
 })
