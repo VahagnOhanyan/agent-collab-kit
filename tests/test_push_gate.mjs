@@ -406,6 +406,31 @@ scenario('push из PowerShell с обратным слешем в -C запус
   assert.equal(w.gateRan(), true);
 });
 
+// Настоящий путь Git Bash; на других системах — обычный путь, поэтому сценарий держит обе.
+const gitBashPath = (p) => p.replace(/^([A-Za-z]):/, (_, drive) => `/${drive.toLowerCase()}`).replaceAll('\\', '/');
+scenario('путь Git Bash `/c/…` в cd и -C запускает гейт того каталога', { gateExit: 1 }, (w) => {
+  for (const command of [`cd ${gitBashPath(w.root)} && git push`, `git -C ${gitBashPath(w.root)} push`]) {
+    const r = w.bashAt(command, dirname(w.root));
+    assert.equal(r.code, 2, command);
+    assert.match(r.err, /красная строка из гейта/, `${command}: отказал гейт, а не разбор пути`);
+  }
+});
+
+test('Git Bash на Windows: путь от `/` без буквы диска — каталог неизвестен', async () => {
+  const { analyzePushes } = await import('../hooks/push-gate.mjs');
+  assert.match(analyzePushes('cd / && git push', tmpdir(), tmpdir(), { platform: 'win32' }).reject, /не определить/);
+  assert.match(analyzePushes('git -C / push', tmpdir(), tmpdir(), { platform: 'win32' }).reject, /не определить/);
+  assert.equal(analyzePushes('git -C / push', tmpdir(), tmpdir(), { platform: 'linux' }).pushes.length, 1);
+});
+
+scenario('гейт на .sh находит grep и find из Git', {}, (w) => {
+  writeFileSync(join(w.root, 'gate.sh'), "#!/bin/bash\nset -e\nprintf 'a\\n' | grep -q a\nfind . -maxdepth 0 > /dev/null\n");
+  chmodSync(join(w.root, 'gate.sh'), 0o755);
+  w.writeProject('gate.sh');
+  const r = w.bash('git push');
+  assert.equal(r.code, 0, r.err);
+});
+
 test('PowerShell: обратный слеш — часть пути, в Bash команда не меняется', async () => {
   const { shellCommand } = await import('../hooks/lib/paths.mjs');
   const command = 'git -C C:\\work\\app status';

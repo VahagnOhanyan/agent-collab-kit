@@ -7,7 +7,7 @@
 import { test } from 'node:test'
 import assert from 'node:assert/strict'
 import { spawnSync } from 'node:child_process'
-import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, rmSync, writeFileSync } from 'node:fs'
+import { existsSync, lstatSync, mkdirSync, readFileSync, readdirSync, readlinkSync, realpathSync, renameSync, rmSync, writeFileSync } from 'node:fs'
 import { join } from 'node:path'
 import { setup, IS_WINDOWS, LAUNCHER_NAME, readLink, currentTarget, lib, NODE, git, cleanEnv, makeSource, commitChange, shaOf, makeWorld, snapshot, mutating, expectedBlock, CODEX_FIXTURE } from './helpers/install-world.mjs'
 
@@ -183,6 +183,32 @@ test('reinstalling the same commit changes nothing', () => {
   assert.deepEqual(A.snapshot(), before)
   const newCalls = A.claudeCalls().slice(callsBefore)
   assert.ok(newCalls.length > 0 && newCalls.every((argv) => argv[1] === 'get'), JSON.stringify(newCalls))
+})
+
+test('a server that answers and then exits with an error fails the smoke test', () => {
+  const W = makeWorld('exit-code')
+  const broken = makeSource('exit-code', (dir) => {
+    const file = join(dir, 'collab', 'src', 'mcp', 'server.mjs')
+    writeFileSync(file, `${readFileSync(file, 'utf8')}\nprocess.on('exit', () => { process.exitCode = 3 })\n`)
+  })
+  const r = W.run(['--source', broken, '--skip-kit-tests'])
+  assert.notEqual(r.status, 0, r.all)
+  assert.match(r.stderr, /exited with code 3/)
+})
+
+test('an interrupted switch is repaired: the release that stepped aside is current again', () => {
+  const W = makeWorld('interrupted')
+  const source = makeSource('interrupted')
+  const first = shaOf(source)
+  assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)
+  const second = commitChange(source, 'rules/orchestration.md', 'rule v2\n')
+  assert.equal(W.run(['--source', source, '--skip-kit-tests']).status, 0)
+  assert.equal(readLink(W.kit('current')), currentTarget(W.home, second))
+  renameSync(W.kit('current'), W.kit('.current.agent-collab-kit-previous'))
+  const r = W.run(['--rollback'])
+  assert.equal(r.status, 0, r.all)
+  assert.match(r.stdout, /restored .*current/)
+  assert.equal(readLink(W.kit('current')), currentTarget(W.home, first), 'the rollback went on from the restored release')
 })
 
 test('rollback switches current and the links follow; repeated rollback walks back; old releases are pruned', () => {

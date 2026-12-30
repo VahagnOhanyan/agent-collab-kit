@@ -121,6 +121,34 @@ test('a word of a Windows command line: a path with a space stays one word, a qu
   assert.equal(lib.cmdWord('100%'), '"100%"')
 })
 
+test('Git for Windows is found for everybody and for one user', () => {
+  const found = lib.windowsGitCandidates({ ProgramFiles: 'D:\\Programs', LOCALAPPDATA: 'C:\\Users\\x\\AppData\\Local' })
+  for (const git of ['D:\\Programs\\Git\\bin\\git.exe', 'C:\\Program Files\\Git\\cmd\\git.exe', 'C:\\Users\\x\\AppData\\Local\\Programs\\Git\\bin\\git.exe']) assert.ok(found.includes(git), git)
+})
+
+test('a CLI gets its arguments whole: a program as they are, a .cmd shim through cmd.exe', () => {
+  const windows = process.platform === 'win32'
+  const dir = join(mkdtempSync(join(tmpdir(), 'kit-cli-')), 'with space')
+  try {
+    mkdirSync(dir)
+    const script = join(dir, 'argv.cjs')
+    writeFileSync(script, 'console.log(JSON.stringify(process.argv.slice(2)))\n')
+    const shim = join(dir, windows ? 'tool.cmd' : 'tool')
+    writeFileSync(shim, windows ? `@"${process.execPath}" "%~dp0argv.cjs" %*\r\n` : `#!/bin/sh\nexec "${process.execPath}" "${script}" "$@"\n`, { mode: 0o755 })
+    const words = ['C:\\Program Files\\nodejs\\node.exe', 'a&b', 'KEY=v', 'C:\\my dir\\']
+    const url = 'https://example.invalid/mcp%20test%20server'
+    const run = (bin, args) => {
+      const r = lib.spawnCli(bin, args, { encoding: 'utf8' })
+      assert.equal(r.status, 0, r.stderr || r.error?.message)
+      return JSON.parse(r.stdout)
+    }
+    assert.deepEqual(run(process.execPath, [script, ...words, url]), [...words, url])
+    assert.deepEqual(run(shim, words), words)
+  } finally {
+    rmSync(dirname(dir), { recursive: true, force: true })
+  }
+})
+
 test('node for registrations: stable candidate path as-is, else realpath of the PATH node with a warning', () => {
   const dir = realpathSync.native(mkdtempSync(join(tmpdir(), 'agent-collab-kit-node-')))
   try {

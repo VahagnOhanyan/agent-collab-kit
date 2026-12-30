@@ -64,10 +64,11 @@ export function cleanEnv(home, platform = process.platform) {
   if (platform === 'win32') {
     const root = process.env.SystemRoot || 'C:\\Windows';
     return {
-      // Git\bin — раньше System32: там же лежит `bash`, а bash.exe в System32 — это WSL. Сами переменные нужны
+      // Git\bin — раньше System32: там же лежит `bash`, а bash.exe в System32 — это WSL. Git\usr\bin — grep, find и
+      // прочее для гейтов на .sh; `find` в System32 — другая программа. Сами переменные нужны
       // `collab`: по ним он ищет git.
       ...Object.fromEntries(WINDOWS_GIT_ENV.filter((name) => process.env[name]).map((name) => [name, process.env[name]])),
-      PATH: [nodeDir, ...windowsGitRoots(process.env).map((git) => path.win32.join(git, 'bin')), path.join(root, 'System32'), root].join(';'),
+      PATH: [nodeDir, ...windowsGitRoots(process.env).flatMap((git) => [path.win32.join(git, 'bin'), path.win32.join(git, 'usr', 'bin')]), path.join(root, 'System32'), root].join(';'),
       HOME: home,
       USERPROFILE: home,
       SystemRoot: root,

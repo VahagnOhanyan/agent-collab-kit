@@ -135,9 +135,15 @@ const NODE_CANDIDATES = Object.freeze(
     ? ['C:\\Program Files\\nodejs\\node.exe', 'C:\\Program Files (x86)\\nodejs\\node.exe']
     : ['/opt/homebrew/bin/node', '/usr/local/bin/node', '/usr/bin/node']
 )
+// Git for Windows installs for everybody (Program Files) or, without administrator rights, for one user
+// (%LOCALAPPDATA%\Programs) — the same places the hooks and the journal look in.
+function windowsGitCandidates(env) {
+  const bases = [env.ProgramW6432, env.ProgramFiles, 'C:\\Program Files', env['ProgramFiles(x86)'], env.LOCALAPPDATA && path.win32.join(env.LOCALAPPDATA, 'Programs')]
+  return [...new Set(bases.filter(Boolean))].flatMap((base) => ['bin', 'cmd'].map((dir) => path.win32.join(base, 'Git', dir, 'git.exe')))
+}
 const GIT_CANDIDATES = Object.freeze(
   IS_WINDOWS
-    ? ['C:\\Program Files\\Git\\bin\\git.exe', 'C:\\Program Files\\Git\\cmd\\git.exe', 'C:\\Program Files (x86)\\Git\\bin\\git.exe']
+    ? windowsGitCandidates(process.env)
     : ['/usr/bin/git', '/opt/homebrew/bin/git', '/usr/local/bin/git']
 )
 // %WINDIR%\System32\tar.exe (shipped since Windows 10 1803) is a bsdtar
@@ -318,21 +324,23 @@ function resolveBindir(explicit, { candidates = BINDIR_CANDIDATES } = {}) {
 // never as an extension-less file). Used to decide whether a vendor's CLI is
 // even present before planning to touch its config — a vendor with no CLI
 // installed yet should not be told apart from one that errored.
-function commandExists(cmd) {
-  if (!cmd) return false
+const commandExists = (cmd) => findCommand(cmd) !== null
+function findCommand(cmd) {
+  if (!cmd) return null
   const hasSep = cmd.includes(path.sep) || (IS_WINDOWS && cmd.includes('/'))
   const candidatesFor = (base) => {
     if (!IS_WINDOWS) return [base]
     const lower = base.toLowerCase()
     if (PATHEXT.some((ext) => lower.endsWith(ext))) return [base]
-    return [base, ...PATHEXT.map((ext) => base + ext)]
+    return [...PATHEXT.map((ext) => base + ext), base]
   }
-  if (hasSep) return candidatesFor(cmd).some(isExecutableFile)
+  if (hasSep) return candidatesFor(cmd).find(isExecutableFile) || null
   for (const dir of (process.env[pathKeyOf(process.env)] || '').split(path.delimiter)) {
     if (!dir) continue
-    if (candidatesFor(path.join(dir, cmd)).some(isExecutableFile)) return true
+    const found = candidatesFor(path.join(dir, cmd)).find(isExecutableFile)
+    if (found) return found
   }
-  return false
+  return null
 }
 
 // ── undo journal ───────────────────────────────────────────────────────────
@@ -391,7 +399,9 @@ function atomicSymlink(target, dest, type) {
   try {
     if (IS_WINDOWS && lstatOrNull(dest)?.isSymbolicLink()) {
       // Windows renames nothing over a junction: the old one steps aside first and comes back if the switch fails.
-      const old = `${tmp}-old`
+      // Its name is known, so an interrupted switch can be repaired (restoreCurrent).
+      const old = previousLinkPath(dest)
+      if (lstatOrNull(old)?.isSymbolicLink()) fs.rmSync(old, { force: true })
       fs.renameSync(dest, old)
       try {
         fs.renameSync(tmp, dest)
@@ -936,7 +946,11 @@ function mcpHandshake(node, server, cwd, expectedNames) {
         error.message += stderr ? `\nserver stderr:\n${tail(stderr, 15)}` : ''
         // Rejected once the server is gone: until then Windows does not let its folder be removed.
         if (child.pid === undefined || child.exitCode !== null || child.signalCode !== null) return reject(error)
-        child.once('exit', () => reject(error))
+        const givenUp = setTimeout(() => reject(error), 5000)
+        child.once('exit', () => {
+          clearTimeout(givenUp)
+          reject(error)
+        })
         child.kill('SIGKILL')
       } else resolve(value)
     }
@@ -1009,6 +1023,7 @@ function mcpHandshake(node, server, cwd, expectedNames) {
       child.stdin.end()
       const exit = await Promise.race([exited, new Promise((res) => setTimeout(() => res(null), 5000))])
       if (!exit) throw new InstallError('the MCP server did not exit within 5s after stdin closed')
+      if (exit.code !== 0) throw new InstallError(`the MCP server exited with code ${exit.code}, signal ${exit.signal} after stdin closed`)
       if (stray.length) {
         throw new InstallError(`the MCP server wrote unexpected stdout lines (a reply to a notification, or a log line): ${stray.slice(0, 3).join(' | ')}`)
       }
@@ -1143,6 +1158,17 @@ function normaliseLinkTarget(raw) {
   if (s.startsWith('\\\\?\\')) s = s.slice(4)
   if (s.length > 3 && (s.endsWith('\\') || s.endsWith('/'))) s = s.slice(0, -1)
   return s
+}
+
+const previousLinkPath = (dest) => path.join(path.dirname(dest), `.${path.basename(dest)}.agent-collab-kit-previous`)
+
+// A switch on Windows is two renames. If the process died between them there is no `current` at all, and every hook
+// is started through it: the link that stepped aside goes back before anything else is planned.
+function restoreCurrent(ctx) {
+  const previous = previousLinkPath(ctx.currentPath)
+  if (lstatOrNull(ctx.currentPath) || !lstatOrNull(previous)?.isSymbolicLink()) return
+  fs.renameSync(previous, ctx.currentPath)
+  out(`restored ${ctx.currentPath}: an earlier run was interrupted while switching the release`)
 }
 
 function readCurrent(ctx) {
@@ -1707,8 +1733,7 @@ function applyLinksPosix(ctx, plan, journal, changes) {
 // never retires anything. Only destinations inside a directory this run manages (the Claude config directories
 // and Gemini's config) are considered: a config directory this run was not given keeps its copies.
 // A rollback retires too, against what the target release's own installer ships (releaseLinkSpecs); when that
-// installer cannot say, nothing is retired. POSIX only: the Windows manifest is left as it is (owner's decision of
-// 16.11.2026).
+// installer cannot say, nothing is retired.
 function planRetiredCopies(ctx, shippedSpecs = linkSpecs({ ...ctx, ...allAdapters(ctx) })) {
   const manifest_ = IS_WINDOWS ? readWindowsManifest(ctx) : readCopiedFilesManifest(ctx)
   const shipped = new Set(shippedSpecs.map((spec) => spec.dest))
@@ -2646,7 +2671,11 @@ function cmdWord(word) {
 }
 
 function spawnCli(bin, args, options) {
-  return IS_WINDOWS ? spawnSync([bin, ...args].map(cmdWord).join(' '), { ...options, shell: true }) : spawnSync(bin, args, options)
+  if (!IS_WINDOWS) return spawnSync(bin, args, options)
+  // A real program takes its arguments as they are; only a .cmd shim has to go through cmd.exe.
+  const file = findCommand(bin)
+  if (file && /\.exe$/i.test(file)) return spawnSync(file, args, options)
+  return spawnSync([bin, ...args].map(cmdWord).join(' '), { ...options, shell: true })
 }
 
 function spawnClaude(ctx, args, { cwd, configDir }) {
@@ -2665,7 +2694,12 @@ function runClaude(ctx, args, configDir = null) {
     if (r.error) throw new InstallError(`could not run ${ctx.claudeBin} ${args.join(' ')}: ${r.error.message}`)
     return r
   } finally {
-    fs.rmSync(cwd, REMOVE_TEMP)
+    try {
+      fs.rmSync(cwd, REMOVE_TEMP)
+    } catch {
+      // The command may already have changed the registration: an empty folder left in TEMP must not hide its result,
+      // or the caller would not record how to undo it.
+    }
   }
 }
 
@@ -4148,6 +4182,7 @@ async function main(argv) {
   if (opts.adoptProfile && (opts.rollback || opts.dryRun)) throw new InstallError('--adopt-profile is its own step: not with --rollback or --dry-run')
   const release = opts.dryRun ? () => {} : acquireLock(ctx)
   try {
+    if (!opts.dryRun) restoreCurrent(ctx)
     if (opts.adoptProfile) return await adoptProfile(ctx)
     if (opts.rollback) rollback(ctx)
     else await install(ctx)
@@ -4167,6 +4202,8 @@ module.exports = {
   mergeClaudeHooks,
   claudeHookCommand,
   cmdWord,
+  spawnCli,
+  windowsGitCandidates,
   replaceManagedBlock,
   codexRulesBlock,
   CODEX_RULES_SOURCES,

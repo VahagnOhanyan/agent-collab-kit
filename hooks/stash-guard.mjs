@@ -207,17 +207,17 @@ const mentions = (command, word) => word.test(command) || asBashReadsIt(command)
 // Все опасные вызовы git в команде → [{ dir, reason }]. Чистая функция: диск она видит только через `pathExists`
 // (абсолютный путь → есть ли он), и только для `git checkout <одно слово>`, где слово — ветка или путь. Без
 // `pathExists` такое слово считается веткой.
-export function dangerousGitCalls(command, cwd, home, { pathExists = () => false } = {}) {
-  return scan(command, cwd, home, pathExists, 0);
+export function dangerousGitCalls(command, cwd, home, { pathExists = () => false, shell = 'Bash', platform = process.platform } = {}) {
+  return scan(command, cwd, home, pathExists, 0, shell, platform);
 }
 
-function scan(command, cwd, home, pathExists, depth) {
+function scan(command, cwd, home, pathExists, depth, shell, platform) {
   if (!mentions(command, MAYBE_DANGEROUS)) return [];
   const parsed = parseCommand(command);
   if (!parsed) return mentions(command, /\bgit\b/) ? [{ dir: cwd, reason: REASONS.unparsed }] : [];
   const found = [];
   const resolveDir = (base, p) => {
-    const expanded = p === '~' || p.startsWith('~/') ? `${home}${p.slice(1)}` : fromGitBash(p);
+    const expanded = p === '~' || p.startsWith('~/') ? `${home}${p.slice(1)}` : shell === 'Bash' ? fromGitBash(p, platform) : p; // в PowerShell `/c/x` — папка `c` на текущем диске
     return path.resolve(base, expanded);
   };
   let dir = cwd;
@@ -252,11 +252,11 @@ function scan(command, cwd, home, pathExists, depth) {
     } else if (SHELLS.has(name) && depth < MAX_DEPTH) {
       // `-c` может стоять в слитной записи с другими флагами (`-ce`): команда — следующее слово
       const c = words.findIndex((w) => /^-[A-Za-z]*c[A-Za-z]*$/.test(w));
-      if (c > 0 && words[c + 1]) found.push(...scan(words[c + 1], dir, home, pathExists, depth + 1));
-      for (const body of segment.heredocs) found.push(...scan(body, dir, home, pathExists, depth + 1));
+      if (c > 0 && words[c + 1]) found.push(...scan(words[c + 1], dir, home, pathExists, depth + 1, 'Bash', platform));
+      for (const body of segment.heredocs) found.push(...scan(body, dir, home, pathExists, depth + 1, 'Bash', platform));
     } else if (name === 'eval' && depth < MAX_DEPTH) {
       // eval склеивает свои слова через пробел и исполняет результат как команду
-      found.push(...scan(words.slice(1).join(' '), dir, home, pathExists, depth + 1));
+      found.push(...scan(words.slice(1).join(' '), dir, home, pathExists, depth + 1, shell, platform));
     } else if (name === 'git') {
       let call = classify(words);
       let substituted = opensSubstitution(parsed.segments[k + 1]);
@@ -281,7 +281,7 @@ function scan(command, cwd, home, pathExists, depth) {
   for (let k = 0; k < parsed.segments.length; k += 1) {
     const segment = parsed.segments[k];
     if (depth < MAX_DEPTH) {
-      for (const sub of [...segment.subs, ...segment.heredocSubs]) found.push(...scan(sub, dir, home, pathExists, depth + 1));
+      for (const sub of [...segment.subs, ...segment.heredocSubs]) found.push(...scan(sub, dir, home, pathExists, depth + 1, shell, platform));
     }
     run(segment.words, k);
   }
@@ -317,7 +317,7 @@ async function decide({ stdinBuffer, env, cwd: hostCwd }) {
       return false;
     }
   };
-  const calls = dangerousGitCalls(command, cwd, home, { pathExists });
+  const calls = dangerousGitCalls(command, cwd, home, { pathExists, shell: event.tool_name });
   if (calls.length === 0) return { pass: true, why: 'нет опасных вызовов git' };
 
   const maps = new Map(); // корень журнала → worktrees.json (читается один раз)

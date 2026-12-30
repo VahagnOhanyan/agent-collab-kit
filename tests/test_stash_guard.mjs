@@ -342,6 +342,10 @@ test('Git Bash на Windows: /c/… — это диск C, на других с�
   assert.equal(fromGitBash('/d', 'win32'), 'D:/');
   assert.equal(fromGitBash('/work/copy', 'win32'), '/work/copy');
   assert.equal(fromGitBash('/c/work/copy', 'darwin'), '/c/work/copy');
+  const dirIn = (shell, command = 'git -C /c/work/copy reset --hard') => dangerousGitCalls(command, CWD, HOME, { shell, platform: 'win32' })[0].dir;
+  assert.equal(dirIn('Bash'), resolve(CWD, 'C:/work/copy'));
+  assert.equal(dirIn('PowerShell'), resolve('/c/work/copy'), 'в PowerShell это папка `c` на текущем диске');
+  assert.equal(dirIn('PowerShell', "bash -c 'git -C /c/work/copy reset --hard'"), resolve(CWD, 'C:/work/copy'), 'bash внутри PowerShell — снова Bash');
 });
 
 test('окружение хука на Windows: git и его bash находятся раньше System32, а collab получает переменные, по которым ищет git', async () => {

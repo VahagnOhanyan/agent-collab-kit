@@ -21,7 +21,7 @@
 // Границы (алиасы из конфигурации git, команда, собранная из переменных без слова push) — SECURITY-hooks.md.
 import { existsSync, realpathSync, statSync } from 'node:fs';
 import path from 'node:path';
-import { CapTimeout, cleanEnv, homeDir, runCapped, shellCommand } from './lib/paths.mjs';
+import { CapTimeout, cleanEnv, fromGitBash, homeDir, runCapped, shellCommand } from './lib/paths.mjs';
 import { gateArgv, gitRoot, projectSettingStrict } from './lib/project.mjs';
 import { parseCommand } from './lib/shellparse.mjs';
 
@@ -132,7 +132,14 @@ function existingDir(base, raw, home, { physical = false } = {}) {
 }
 
 // Все push в команде → { pushes: [{ bypass, dir }] } или { reject: причина }. Пустой список — push нет.
-export function analyzePushes(command, cwd, home) {
+export function analyzePushes(command, cwd, home, { shell = 'Bash', platform = process.platform } = {}) {
+  // Git Bash на Windows: `/c/work` — диск C. Прочие пути от `/` ведут внутрь установки Git, Node прочёл бы их как
+  // папку на текущем диске: каталог считается неизвестным, push — отказ.
+  const dirAt = (base, raw, options) => {
+    const native = shell === 'Bash' ? fromGitBash(raw, platform) : raw;
+    if (shell === 'Bash' && platform === 'win32' && /^\/(?!\/)/.test(native)) return null;
+    return existingDir(base, native, home, options);
+  };
   if (!mayPush(command)) return { pushes: [] };
   if (/[$`]/.test(command)) return { reject: 'подстановка (`$`, обратные кавычки) в команде с push' };
   if (/autocorrect/i.test(command)) return { reject: 'автоисправление подкоманд git в команде с push' };
@@ -186,7 +193,7 @@ export function analyzePushes(command, cwd, home) {
       if (odd !== undefined) return { reject: `\`cd ${odd}\` — опция, с которой каталог не определить` };
       if (words.length > at + 1) return { reject: '`cd` с несколькими аргументами в команде с push' };
       const target = words[at] ?? '~';
-      const moved = target === '-' ? null : existingDir(dir, target, home, { physical: options.join('').lastIndexOf('P') > options.join('').lastIndexOf('L') }); // последняя из -P/-L
+      const moved = target === '-' ? null : dirAt(dir, target, { physical: options.join('').lastIndexOf('P') > options.join('').lastIndexOf('L') }); // последняя из -P/-L
       if (moved === null) return { reject: `каталог \`cd ${target}\` не определить или его нет` };
       dir = moved;
       if (!startsList) listMovedConditionally = true;
@@ -199,7 +206,7 @@ export function analyzePushes(command, cwd, home) {
       const otherGlobals = [];
       while (i < words.length && words[i].startsWith('-')) {
         if (words[i] === '-C' && i + 1 < words.length) {
-          pushDir = pushDir === null ? null : existingDir(pushDir, words[i + 1], home, { physical: true });
+          pushDir = pushDir === null ? null : dirAt(pushDir, words[i + 1], { physical: true });
           i += 2;
         } else {
           if (!GIT_HARMLESS_GLOBALS.has(words[i])) otherGlobals.push(words[i]);
@@ -236,7 +243,7 @@ export async function main({ stdinText, env, cwd: hostCwd, stderr }) {
   const cwd = typeof event.cwd === 'string' && event.cwd ? event.cwd : hostCwd;
 
   try {
-    const result = analyzePushes(command, cwd, home);
+    const result = analyzePushes(command, cwd, home, { shell: event.tool_name === 'PowerShell' ? 'PowerShell' : 'Bash' });
     if (result.reject) {
       stderr(`push-gate: ${result.reject} — push заблокирован. ${SIMPLE_HINT}\n`);
       return 2;
